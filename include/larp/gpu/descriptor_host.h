@@ -581,6 +581,10 @@ struct MadeView {
 // A null view of the kind `view` is, for a slot whose view the host cannot
 // make. Writes to it are dropped, reads give zeros.
 void null_for(const View& view, usize at);
+// null_for, for a staging slot whose view ended (upstream larp #5145): the
+// title object `view` names may be freed already, so whether it is a buffer is
+// asked of `resource`, the host resource the slot still holds.
+void null_for_retired(const View& view, usize at, ID3D12Resource* resource);
 // A view that reads zeros, for slots whose view the host cannot make.
 void null_view(usize at);
 

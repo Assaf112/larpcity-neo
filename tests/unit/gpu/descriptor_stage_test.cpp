@@ -10,6 +10,7 @@
 
 #include "check.h"
 #include "larp/gpu/descriptor_stage.h"
+#include "larp/gpu/frame.h"
 
 using namespace larp;
 namespace ds = larp::gpu::descriptor;
@@ -350,6 +351,174 @@ TEST(gpu_stage_a_staged_view_on_the_host) {
   second.end();
 
   heap->Release();
+  st::set_stage_hooks({});
+  dh::set_host_hooks({});
+  ds::detail::reset();
+}
+
+namespace {
+
+// What CreateShaderResourceView wrote, in order, while a SeenViews lives: the device's own entry is called through.
+struct Wrote {
+  usize at = 0;
+  bool null = false;
+  // At the write: the references on the test's buffer, and the slots given back.
+  u32 references = 0;
+  usize back = 0;
+};
+std::vector<Wrote> g_wrote;
+ID3D12Resource* g_buffer = nullptr;
+
+u32 references(IUnknown* o) {
+  o->AddRef();
+  return o->Release();
+}
+
+using CreateSrv = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*,
+                                           D3D12_CPU_DESCRIPTOR_HANDLE);
+CreateSrv g_real_srv = nullptr;
+void STDMETHODCALLTYPE seen_srv(ID3D12Device* self, ID3D12Resource* resource, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc,
+                                D3D12_CPU_DESCRIPTOR_HANDLE at) {
+  g_wrote.push_back({at.ptr, resource == nullptr, references(g_buffer), st::detail::slots_now().back});
+  g_real_srv(self, resource, desc, at);
+}
+
+// The device's table with its CreateShaderResourceView (entry 18) seen by the test, put back at the end.
+class SeenViews {
+ public:
+  SeenViews() : entry_(*reinterpret_cast<void***>(g_device) + 18) {
+    g_real_srv = reinterpret_cast<CreateSrv>(*entry_);
+    put(reinterpret_cast<void*>(&seen_srv));
+  }
+  ~SeenViews() { put(reinterpret_cast<void*>(g_real_srv)); }
+  SeenViews(const SeenViews&) = delete;
+  SeenViews& operator=(const SeenViews&) = delete;
+
+ private:
+  void put(void* function) {
+    DWORD was = 0;
+    if (VirtualProtect(entry_, sizeof(void*), PAGE_EXECUTE_READWRITE, &was) == 0) return;
+    *entry_ = function;
+    VirtualProtect(entry_, sizeof(void*), was, &was);
+  }
+  void** entry_;
+};
+
+}  // namespace
+
+// Upstream larp #5145: a slot that goes back while its descriptor names a released resource is read after free by a
+// shader that reads it before it is used again.
+TEST(gpu_stage_retired_slots_are_made_null_before_they_go_back) {
+  if (!host_device()) {
+    std::printf("  (no host D3D12 device: retired slots not tested)\n");
+    return;
+  }
+  ds::detail::reset();
+  ds::set_host_side({});
+  ds::set_descriptor_hooks({});
+
+  const D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN,
+                                    1, 1};
+  D3D12_RESOURCE_DESC rd{};
+  rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  rd.Width = 4096;
+  rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
+  rd.SampleDesc.Count = 1;
+  rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  RQ(SUCCEEDED(g_device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                 __uuidof(ID3D12Resource), reinterpret_cast<void**>(&g_buffer))));
+  dh::HostHooks host_hooks;
+  host_hooks.device = [] { return g_device; };
+  // Every title address is found in the one copy, at its start.
+  static const int copy = 0;
+  host_hooks.shadow_found = host_hooks.shadow_find = [](u64, u64) { return dh::Shadow(&copy, [](const void*) {}); };
+  host_hooks.shadow_buffer = [](const void*) { return g_buffer; };
+  host_hooks.shadow_host_shape = [](const void*, u64* width, u32* flags) { *width = 4096, *flags = 0; };
+  dh::set_host_hooks(host_hooks);
+  static u64 told = 1;
+  st::StageHooks hooks;
+  hooks.host_retire_release = [](dh::Kept) {};  // (Let go here.)
+  hooks.regions_told = [] { return ++told; };
+  // Views of memory in here are per-frame sets' views, others kept ones.
+  hooks.regions_graphics_heap = [] { return std::vector<std::pair<u64, u64>>{{0x5100'0000, 0x5200'0000}}; };
+  st::set_stage_hooks(hooks);
+
+  // (The region is the process's: the first test to make one made it for all.)
+  if (st::detail::slots_now().slots == 0) {
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    hd.NumDescriptors = 1024;
+    ID3D12DescriptorHeap* heap = nullptr;
+    RQ(SUCCEEDED(g_device->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&heap))));
+    st::use_region(heap, heap->GetCPUDescriptorHandleForHeapStart().ptr,
+                   g_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV), 256, 768, nullptr);
+    heap->Release();
+  }
+
+  // The record of a structured view of a buffer the title placed at `address`, as a slot of the title's holds it.
+  const auto record_at = [](u32 address) {
+    ds::Placed placed;
+    placed.resource[0] = 1;
+    placed.resource[4] = 0x1000;
+    placed.desc[1] = 1;
+    placed.desc[2] = 0x1688;
+    placed.desc[6] = 4;
+    placed.desc[7] = 16;
+    placed.desc[10] = address;
+    alignas(32) std::array<u32, 8> slot{};
+    ds::write_mip_view(reinterpret_cast<u64>(slot.data()), placed);
+    return ds::staged_record(reinterpret_cast<u64>(slot.data())).value_or(ds::Record{});
+  };
+  const u32 held_before = references(g_buffer);
+  {
+    const SeenViews seen;
+    // A kept view: the title writes the memory, so a bind makes it again and the old one ends.
+    g_wrote.clear();
+    const ds::Record kept = record_at(0x5000'0000);
+    st::Live live;
+    live.begin();
+    const st::Got made = st::take(kept, live);
+    RQ(made.kind == st::Got::Kind::Staged && g_wrote.size() == 1 && !g_wrote[0].null);
+    const usize slot = g_wrote[0].at;
+    CK(references(g_buffer) == held_before + 1);
+    st::changed(0x5000'0000, 0x5000'0040);
+    const st::Got again = st::take(kept, live);
+    RQ(again.kind == st::Got::Kind::Staged && g_wrote.size() == 2 && !g_wrote[1].null && g_wrote[1].at != slot);
+    // The list that may name the slot is live: nothing is touched.
+    const usize back = st::detail::slots_now().back;
+    CK(g_wrote.size() == 2);
+    live.end();
+    RQ(g_wrote.size() == 3);
+    CK(g_wrote[2].null && g_wrote[2].at == slot);
+    // Made null while the resource was held and the slot was not yet back.
+    CK(g_wrote[2].references == held_before + 2 && g_wrote[2].back == back);
+    CK(references(g_buffer) == held_before + 1 && st::detail::slots_now().back == back + 1);
+  }
+  {
+    const SeenViews seen;
+    // A view of per-frame memory: its set ends when the thread begins another in a new frame.
+    g_wrote.clear();
+    const ds::Record framed = record_at(0x5100'1000);
+    const u32 held = references(g_buffer);
+    st::Live live;
+    live.begin();
+    RQ(st::take(framed, live).kind == st::Got::Kind::Staged && g_wrote.size() == 1 && !g_wrote[0].null);
+    const usize slot = g_wrote[0].at;
+    CK(references(g_buffer) == held + 1);
+    const u64 frame = larp::gpu::frame::current();
+    u64 token = 0;
+    for (int tries = 0; tries < 100 && larp::gpu::frame::current() == frame; ++tries)
+      (void)larp::gpu::frame::wait(nullptr, larp::gpu::frame::kOrigin, 100, nullptr, 0, &token);
+    RQ(larp::gpu::frame::current() != frame);
+    RQ(st::take(framed, live).kind == st::Got::Kind::Staged && g_wrote.size() == 2 && g_wrote[1].at != slot);
+    const usize back = st::detail::slots_now().back;
+    live.end();
+    RQ(g_wrote.size() == 3);
+    CK(g_wrote[2].null && g_wrote[2].at == slot);
+    CK(g_wrote[2].references == held + 2 && g_wrote[2].back == back);
+    CK(references(g_buffer) == held + 1 && st::detail::slots_now().back == back + 1);
+  }
+
   st::set_stage_hooks({});
   dh::set_host_hooks({});
   ds::detail::reset();

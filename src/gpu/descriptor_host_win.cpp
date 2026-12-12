@@ -1331,10 +1331,13 @@ std::optional<TextureUse> texture_use(const View& v) {
   return TextureUse{std::move(placed), std::move(side)};
 }
 
-void null_for(const View& v, usize at) {
+namespace {
+
+// null_for, with `buffer_object(title object)`: whether it is a buffer.
+template <class F>
+void write_null(const View& v, usize at, F&& buffer_object) {
   ID3D12Device* const dev = device();
   if (dev == nullptr) return;
-  const auto buffer_object = [](usize r) { return resource::buffer_bytes(object_of(r)).has_value(); };
   // Unordered views: whether a buffer, and the title's view dimension.
   bool buffer;
   std::optional<u32> dimension;
@@ -1369,6 +1372,16 @@ void null_for(const View& v, usize at) {
       buffer ? null_uav_buffer_desc(v) : null_uav_desc(dimension, unordered_format(v));
   // A slot of our heap; a null resource is allowed with a desc.
   dev->CreateUnorderedAccessView(nullptr, nullptr, &desc, cpu_handle(at));
+}
+
+}  // namespace
+
+void null_for(const View& v, usize at) {
+  write_null(v, at, [](usize r) { return resource::buffer_bytes(object_of(r)).has_value(); });
+}
+
+void null_for_retired(const View& v, usize at, ID3D12Resource* resource) {
+  write_null(v, at, [resource](usize) { return resource->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER; });
 }
 
 // shortcut: slots with no view at all (kind unknown) get this null 2D view;

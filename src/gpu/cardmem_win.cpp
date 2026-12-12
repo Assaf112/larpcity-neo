@@ -180,8 +180,13 @@ std::string line_text(const std::optional<Figures>& figures, const hostmem::Acco
   std::string heaps;
   if (blocks) {
     const auto& [count, pooled, all] = *blocks;
-    heaps = std::format("; the streamed textures' heaps: {} of {} MB, {} MB in heaps of one texture", count,
-                        mb(texheap::kBlock), mb(all > pooled ? all - pooled : 0));
+    if (pooled != count * texheap::kBlock) {
+      heaps = std::format("; the streamed textures' heaps: {} totaling {} MB, {} MB in heaps of one texture", count,
+                          mb(pooled), mb(all > pooled ? all - pooled : 0));
+    } else {
+      heaps = std::format("; the streamed textures' heaps: {} of {} MB, {} MB in heaps of one texture", count,
+                          mb(texheap::kBlock), mb(all > pooled ? all - pooled : 0));
+    }
   }
   const u64 target = f.target();
   return std::format(

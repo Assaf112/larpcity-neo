@@ -377,8 +377,8 @@ std::optional<Job> job(u64 dest, u64 inputs) {
     if (!g) return refuse(g.error());
     const usize index = j.geometries.size();
     if (g->decode) {
-      const auto& [source, triangles, swap] = *g->decode;
-      j.decodes.push_back(Decode{index, source, triangles, swap});
+      const auto& [source, triangles, swap, bytes] = *g->decode;
+      j.decodes.push_back(Decode{index, source, triangles, swap, bytes});
     }
     if (g->positions) j.positions.push_back(Positions{index, g->positions->first, g->desc.vertex_count, g->positions->second});
     if (g->transform) j.transforms.push_back(Transform{index, g->transform->first, g->transform->second});
@@ -469,12 +469,14 @@ std::expected<Geometry, Refusal> geometry(u64 g, std::vector<std::tuple<Copy, u6
     default: {
       // 53 (describe takes no other)
       const u64 len = g_calls.packed_indices != nullptr ? g_calls.packed_indices(d.ib) : 0;
-      if (len == 0) return std::unexpected(Refusal::Unreadable);
+      // (its bytes go to the decoder as 32 bits, its bias of up to 15 added to offsets in it)
+      if (len == 0 || len > ~u32{0} - 16) return std::unexpected(Refusal::Unreadable);
       const std::expected<u64, Refusal> c = copy_of(d.ib, len);
       if (!c) return std::unexpected(c.error());
       if (*c % 4 != 0) return std::unexpected(Refusal::Alignment);
       // (the decoded buffer's address is set when it is made)
-      out.decode = std::tuple<std::pair<u64, u64>, u32, bool>({*c & ~u64{15}, *c & 15}, d.indices / 3, d.swap);
+      out.decode = std::tuple<std::pair<u64, u64>, u32, bool, u32>({*c & ~u64{15}, *c & 15}, d.indices / 3, d.swap,
+                                                                   static_cast<u32>(len));
       break;
     }
   }

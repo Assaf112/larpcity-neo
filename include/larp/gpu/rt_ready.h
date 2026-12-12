@@ -53,7 +53,8 @@ struct RootShape {
   u32 srvs = 0;
   u32 uavs = 0;
 };
-inline constexpr RootShape kDecodeRoot{4, 1, 1};
+inline constexpr RootShape kDecodeRoot{5, 1, 1};
+inline constexpr RootShape kPositionsRoot{4, 1, 1};
 // kInstances: the copies' offsets beside the table (t2), the instance array (u2).
 inline constexpr RootShape kInstancesRoot{4, 3, 3};
 inline constexpr RootShape kTrianglesRoot{16, 3, 1};

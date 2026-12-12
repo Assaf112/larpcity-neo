@@ -60,7 +60,7 @@ TEST(gpu_rt_ready_constants_and_texts) {
   CK(rt::decoded_indices(0) == 0 && rt::decoded_indices(1) == 256 && rt::decoded_indices(42) == 256 &&
      rt::decoded_indices(43) == 512);
   const std::string_view texts[] = {rt::kDecode, rt::kPositions, rt::kInstances, rt::kTriangles, rt::kCopy};
-  const usize sizes[] = {1287, 694, 1719, 3653, 521};
+  const usize sizes[] = {1920, 970, 1719, 3653, 521};
   for (usize k = 0; k < 5; ++k) {
     CK(texts[k].size() == sizes[k]);
     CK(texts[k].starts_with("\ncbuffer C : register(b0)") && texts[k].ends_with("}\n"));

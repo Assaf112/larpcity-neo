@@ -154,7 +154,8 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
     if (std::ranges::any_of(jobs, [](const Job& j) { return !j.decodes.empty(); })) bind_pass(ready.decode, l);
     for (Job& job : jobs) {
       for (const Decode& d : job.decodes) {
-        const std::array<u32, 4> k{d.triangles, d.swap ? 1u : 0u, static_cast<u32>(d.source.second), 0};
+        const std::array<u32, 5> k{d.triangles, d.swap ? 1u : 0u, static_cast<u32>(d.source.second),
+                                   job.geometries[d.geometry].vertex_count, d.bytes};
         constants(l, k);
         root_srv(l, 1, d.source.first);
         root_uav(l, 2, base + at);

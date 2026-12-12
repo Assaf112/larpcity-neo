@@ -85,7 +85,7 @@ std::optional<Ready> make_ready() {
   if (!device) return std::nullopt;
   std::optional<Pass> decode = pass(host, "packed indices", kDecode, kDecodeRoot);
   if (!decode) return std::nullopt;
-  std::optional<Pass> positions = pass(host, "quantised positions", kPositions, kDecodeRoot);
+  std::optional<Pass> positions = pass(host, "quantised positions", kPositions, kPositionsRoot);
   if (!positions) return std::nullopt;
   const u64 size = pool_bytes();
   std::optional<Copies> copies = make_copies(host, size);

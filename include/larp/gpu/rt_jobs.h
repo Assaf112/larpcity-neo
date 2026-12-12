@@ -55,12 +55,13 @@ struct Copy {
 };
 
 // A packed index buffer to decode: the geometry, the source (host address on 16 and its bias), its triangles, the
-// corner swap.
+// corner swap, the bytes of the buffer.
 struct Decode {
   usize geometry = 0;
   std::pair<u64, u64> source;
   u32 triangles = 0;
   bool swap = false;
+  u32 bytes = 0;
 };
 // Quantised positions (vertex format 16) to decode: the geometry, the source of the header and vertices, the
 // vertices, the stride.
@@ -123,7 +124,7 @@ void size_job(const Ready& ready, Job& job);
 // host copies it reads go into `copies`.
 struct Geometry {
   GeometryDesc desc;
-  std::optional<std::tuple<std::pair<u64, u64>, u32, bool>> decode;
+  std::optional<std::tuple<std::pair<u64, u64>, u32, bool, u32>> decode;
   std::optional<std::pair<std::pair<u64, u64>, u32>> positions;
   std::optional<std::pair<u64, std::array<u32, 12>>> transform;
 };

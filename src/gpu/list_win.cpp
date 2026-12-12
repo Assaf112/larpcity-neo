@@ -860,54 +860,43 @@ Hresult reset(This self, This allocator, This pipeline) {
 // does not have (buffers so far), or is a transition of a texture: recorded
 // here as the texture barrier it stands for (barriers::title_transition).
 std::optional<Barrier> host_barrier(const HostList* list, const Barrier& b) {
+  if (b.kind == 0) {
+    // A split barrier's first half: its second half transitions.
+    constexpr u32 kBeginOnly = 1;
+    if ((b.flags & kBeginOnly) != 0) return std::nullopt;
+    if (resource::host_side(b.first)) {
+      const u32 subresource = static_cast<u32>(b.second);
+      const u32 before = static_cast<u32>(b.second >> 32);
+      if (const auto f = hooks().barriers_title_transition)
+        f(list, reinterpret_cast<usize>(b.first), subresource, before, static_cast<u32>(b.last));
+    }
+    return std::nullopt;
+  }
   // A title texture's host texture is named by enhanced barriers alone: a
   // legacy barrier that names one names no resource on the host, which is
   // every resource. A texture of the layer's own (an object at a loaded
-  // handle) is named as it is. False: no host side.
-  const auto host = [](This r, This* out) {
-    const resource::Made made = resource::host_side(r);
-    if (!made) return false;
-    *out = made.host->rest().has_value() ? reinterpret_cast<This>(made.host->texture) : nullptr;
-    return true;
-  };
-  switch (b.kind) {
-    case 0: {
-      // A split barrier's first half: its second half transitions.
-      constexpr u32 kBeginOnly = 1;
-      if ((b.flags & kBeginOnly) != 0) return std::nullopt;
-      if (resource::host_side(b.first)) {
-        const u32 subresource = static_cast<u32>(b.second);
-        const u32 before = static_cast<u32>(b.second >> 32);
-        if (const auto f = hooks().barriers_title_transition)
-          f(list, reinterpret_cast<usize>(b.first), subresource, before, static_cast<u32>(b.last));
-      }
-      return std::nullopt;
-    }
-    case 1: {
-      Barrier out = b;
-      if (b.first != nullptr && !host(b.first, &out.first)) return std::nullopt;
-      if (b.second != 0) {
-        This second = nullptr;
-        if (!host(reinterpret_cast<This>(static_cast<uptr>(b.second)), &second)) return std::nullopt;
-        out.second = reinterpret_cast<u64>(second);
-      }
-      return out;
-    }
-    case 2: {
-      Barrier out = b;
-      if (b.first != nullptr) {
-        // A depth texture's unordered access is its colour twin's (the host
-        // gives the depth texture none): the barrier is on the texture
-        // shaders write, one of the layer's own.
-        if (ID3D12Resource* const twin = resource::twin_resource(b.first))
-          out.first = reinterpret_cast<This>(twin);
-        else if (!host(b.first, &out.first))
-          return std::nullopt;
-      }
-      return out;
-    }
-    default: return std::nullopt;
-  }
+  // handle) is named as it is, and a depth texture's unordered access is its
+  // colour twin's (the host gives the depth texture none): the barrier is on
+  // the texture shaders write. The list holds either until its reset.
+  return legacy_barrier(
+      b,
+      [](This r, bool prefer_twin) -> std::optional<LegacyNamed> {
+        resource::Made made = resource::host_side(r);
+        if (!made) return std::nullopt;
+        if (prefer_twin && made.twin != nullptr) {
+          const This named = reinterpret_cast<This>(made.twin->colour->texture);
+          return LegacyNamed{named, std::move(made.twin), nullptr};
+        }
+        if (!made.host->rest().has_value()) return LegacyNamed{};
+        const This named = reinterpret_cast<This>(made.host->texture);
+        return LegacyNamed{named, nullptr, std::move(made.host)};
+      },
+      [list](const std::shared_ptr<resource::Twin>& twin) {
+        if (const auto f = hooks().host_list_holds_twin) f(list, twin);
+      },
+      [list](std::shared_ptr<resource::HostTexture> texture) {
+        if (const auto f = hooks().host_list_hold) f(list, std::move(texture));
+      });
 }
 
 // An unordered access barrier on every resource: earlier shader writes

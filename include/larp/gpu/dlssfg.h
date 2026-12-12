@@ -391,6 +391,12 @@ using Instant = std::chrono::steady_clock::time_point;
 
 // Why a generation failed where NGX's evaluation returned `result`.
 [[nodiscard]] std::string evaluation_failure(u32 result);
+// Whether NGX's `result` for making the frame generation feature says this system cannot run it at any size or format
+// (FeatureNotSupported, FeatureNotFound): it is then given up for the run, where other refusals are kept for the
+// pictures they were for, as other ones may be made (upstream larp #3280).
+[[nodiscard]] constexpr bool refused_at_any_size(u32 result) noexcept {
+  return result == 0xBAD0'0001u || result == 0xBAD0'0004u;
+}
 // `generator` goes off at the next present and stays off; `to_try` is asked only by the call that gives it up.
 void give_up(Generator generator, std::string why, const std::function<std::optional<std::string>()>& to_try);
 [[nodiscard]] std::string give_up_line(Generator generator, std::string_view why, bool named,

@@ -41,10 +41,11 @@ u32 destroy(dl::Params*) {
   g_said.emplace_back("destroy");
   return 1;
 }
+u32 g_create_result = 1;
 u32 create(void*, i32 feature, dl::Params*, void** handle) {
   g_said.push_back("create " + std::to_string(feature));
-  *handle = reinterpret_cast<void*>(usize{0x77});
-  return 1;
+  *handle = g_create_result == 1 ? reinterpret_cast<void*>(usize{0x77}) : nullptr;
+  return g_create_result;
 }
 u32 evaluate(void*, const void* handle, const dl::Params*, const void*) {
   g_said.push_back("evaluate " + std::to_string(reinterpret_cast<usize>(handle)));
@@ -152,6 +153,42 @@ TEST(dlssfg_feature_ngx_made_evaluated_and_let_go) {
   g_said.clear();
   feature.reset();
   CK(g_said.size() == 2 && g_said[0] == "release 119" && g_said[1] == "destroy");
+}
+
+// DLSS is given up for the run where NGX says the system cannot run it, and only there (upstream larp #3280).
+TEST(dlssfg_feature_ngx_refusing_it_at_any_size_gives_dlss_up) {
+  Calls calls;
+  fg::detail::State& s = fg::detail::state();
+  fg::Made made;
+  made.generator = fg::Generator::Dlss;
+  made.picture = fg::PictureKey{1920, 1080, 10};
+  made.render = {1280, 720};
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(usize{0x10});
+  const auto given_up = [&] { return s.gave_up[fg::index(fg::Generator::Dlss)].get(); };
+  const auto off_lines = [] {
+    usize n = 0;
+    for (const std::string& x : g_said) n += x.starts_with("DLSS frame generation is off for the rest of the run") ? 1 : 0;
+    return n;
+  };
+  // A success, and refusals of a picture's size, format or memory.
+  for (const u32 r : {0x1u, 0xBAD0'0000u, 0xBAD0'0005u, 0xBAD0'000Du, 0xBAD0'000Eu}) CK(!fg::refused_at_any_size(r));
+  for (const u32 refusal : {0xBAD0'0001u, 0xBAD0'0004u}) {
+    s.gave_up[fg::index(fg::Generator::Dlss)].reset_for_tests();
+    g_said.clear();
+    g_create_result = 0xBAD0'0005u;
+    CK(!fg::make_feature(list, made).has_value() && given_up() == nullptr && off_lines() == 0);
+    g_create_result = refusal;
+    CK(!fg::make_feature(list, made).has_value());
+    REQUIRE(given_up() != nullptr);
+    CK(given_up()->starts_with("NGX would not make the feature (0xbad0000") && off_lines() == 1);
+    // Said once; the parameters let go each time.
+    CK(!fg::make_feature(list, made).has_value() && off_lines() == 1);
+    usize destroyed = 0;
+    for (const std::string& x : g_said) destroyed += x == "destroy" ? 1 : 0;
+    CK(destroyed == 3);
+  }
+  g_create_result = 1;
+  s.gave_up[fg::index(fg::Generator::Dlss)].reset_for_tests();
 }
 
 TEST(dlssfg_feature_a_context_without_its_runtime_is_not_made) {

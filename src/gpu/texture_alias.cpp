@@ -59,13 +59,17 @@ u32 count(const resource::ResourceDesc& d) {
   return u32{d.mip_levels} * layers;
 }
 
-// The copy buffer for `placed`: the one made before, else one made now; null where none can be.
+// The copy buffer for `placed`: the one made before for textures as these are, else one made now; null where none
+// can be. (A list that copied through one let go of here keeps its buffer.)
 std::shared_ptr<Through> through_for(const AliasCalls& c, Held& h, usize placed, usize source, ID3D12Resource* to,
                                      ID3D12Resource* from) {
-  std::lock_guard lock(h.through_mu);
-  if (const auto it = h.through.find(placed); it != h.through.end()) return it->second;
   const resource::ResourceDesc of_from = c.desc(from);
   const resource::ResourceDesc of_to = c.desc(to);
+  std::lock_guard lock(h.through_mu);
+  if (const auto it = h.through.find(placed); it != h.through.end()) {
+    if (it->second->written == of_from && it->second->read == of_to) return it->second;
+    h.through.erase(it);
+  }
   const u32 parts = count(of_from);
   if (parts == 0 || parts > kAliasParts || parts != count(of_to)) return nullptr;
   std::vector<Footprint> rows[2] = {std::vector<Footprint>(parts), std::vector<Footprint>(parts)};
@@ -88,6 +92,8 @@ std::shared_ptr<Through> through_for(const AliasCalls& c, Held& h, usize placed,
   auto through = std::make_shared<Through>();
   through->buffer = buffer;
   through->let_go = c.let_go;
+  through->written = of_from;
+  through->read = of_to;
   c.name(buffer, std::format("alias copy {}x{} f{} to f{}", of_from.width, of_from.height,
                              static_cast<i32>(of_from.format), static_cast<i32>(of_to.format)));
   c.say(placed, source, of_from, parts, of_to);

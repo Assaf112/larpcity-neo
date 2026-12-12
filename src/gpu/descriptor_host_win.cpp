@@ -4,6 +4,8 @@
 #include <d3d12.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
@@ -13,6 +15,7 @@
 #include "larp/core/log.h"
 #include "larp/gpu/formats.h"
 #include "larp/gpu/frame.h"
+#include "larp/gpu/host_memory.h"
 #include "larp/gpu/perf_flags.h"
 #include "larp/gpu/sampler.h"
 
@@ -537,7 +540,9 @@ std::optional<MadeView> buffer_srv_on(const Shadow& shadow, u64 address, D3D12_S
                   log_arg("width", width));
     return std::nullopt;
   }
-  if (!buffer_view_ok(static_cast<u32>(desc.Format), first, count, stride, raw, width)) {
+  const bool in_format = !raw && stride == 0;
+  if (!buffer_view_ok(static_cast<u32>(desc.Format), first, count, stride, raw, width) ||
+      (in_format && !buffer_format_ok(static_cast<u32>(desc.Format), false))) {
     g_refused_views.fetch_add(1, std::memory_order_relaxed);
     LARP_LOG_ONCE(Warn, "gpu", "buffer view: the host would refuse it, left null",
                   log_arg("format", static_cast<u32>(desc.Format)), log_arg("first", first), log_arg("count", count),
@@ -623,7 +628,9 @@ std::optional<MadeView> buffer_uav(u64 address, u64 len, D3D12_UNORDERED_ACCESS_
                   log_arg("width", width));
     return std::nullopt;
   }
-  if (!buffer_view_ok(static_cast<u32>(desc.Format), first, count, stride, raw, width)) {
+  const bool in_format = !raw && stride == 0;
+  if (!buffer_view_ok(static_cast<u32>(desc.Format), first, count, stride, raw, width) ||
+      (in_format && !buffer_format_ok(static_cast<u32>(desc.Format), true))) {
     g_refused_views.fetch_add(1, std::memory_order_relaxed);
     LARP_LOG_ONCE(Warn, "gpu", "unordered buffer view: the host would refuse it, left null",
                   log_arg("format", static_cast<u32>(desc.Format)), log_arg("first", first), log_arg("count", count),
@@ -999,6 +1006,33 @@ bool buffer_view_ok(u32 format, u64 first, u32 count, u32 stride, bool raw, u64 
   const u64 last = first + count;
   if (last > most / element) return false;
   return last * element <= width;
+}
+
+bool buffer_support_ok(u32 support, bool uav, bool wine) noexcept {
+  u32 needed = D3D12_FORMAT_SUPPORT1_BUFFER;
+  if (uav && !wine) needed |= D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
+  return (support & needed) == needed;
+}
+
+bool buffer_format_ok(u32 format, bool uav) {
+  // Every format with an element size is below 256. No lock: two threads that ask at once store the same answer.
+  constexpr u64 kKnown = u64{1} << 32;
+  static std::array<std::atomic<u64>, 256> formats{};
+  if (format >= formats.size()) return false;
+  u64 support = formats[format].load(std::memory_order_relaxed);
+  if ((support & kKnown) == 0) {
+    ID3D12Device* const dev = device();
+    if (dev == nullptr) return false;
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT asked{};
+    asked.Format = static_cast<DXGI_FORMAT>(format);
+    // A plain query into a struct of its size.
+    support = kKnown;
+    if (SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &asked, sizeof asked)))
+      support |= static_cast<u32>(asked.Support1);
+    formats[format].store(support, std::memory_order_relaxed);
+  }
+  static const bool wine = ::larp::gpu::host::on_wine();
+  return buffer_support_ok(static_cast<u32>(support), uav, wine);
 }
 
 u32 elements_inside(u64 first, u32 count, u64 element, u64 width) noexcept {

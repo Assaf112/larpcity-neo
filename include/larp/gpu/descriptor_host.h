@@ -269,6 +269,13 @@ struct RawWindow {
 // Whether the host accepts a buffer view with these fields of a buffer of
 // `width` bytes (it removes the device for one it does not).
 [[nodiscard]] bool buffer_view_ok(u32 format, u64 first, u32 count, u32 stride, bool raw, u64 width) noexcept;
+// Whether a device whose D3D12_FORMAT_SUPPORT1 of a format is `support` takes a typed buffer view in it: a shader
+// resource view needs its buffer bit, an unordered access view its typed store bit too. Not on Wine: VKD3D-Proton
+// tells that bit from storage images, where a buffer's stores go through storage texel buffers.
+[[nodiscard]] bool buffer_support_ok(u32 support, bool uav, bool wine) noexcept;
+// The same of the host's device, asked once per format (upstream larp #4179). False with no device. An element size
+// alone (buffer_view_ok) does not say it: a depth or sRGB format has one.
+[[nodiscard]] bool buffer_format_ok(u32 format, bool uav);
 // How many of `count` elements of `element` bytes from `first` on lie in
 // `width` bytes; a view with no element inside keeps its count.
 [[nodiscard]] u32 elements_inside(u64 first, u32 count, u64 element, u64 width) noexcept;

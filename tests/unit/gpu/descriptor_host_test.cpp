@@ -115,6 +115,40 @@ TEST(gpu_descriptor_host_what_the_host_takes_for_a_buffer_view) {
   CK(dh::typeless_as_float(39) == 41u && !dh::typeless_as_float(27) && !dh::typeless_as_float(41));
 }
 
+// A typed buffer view is made only in a format the device takes one in (upstream larp #4179).
+TEST(gpu_descriptor_host_typed_buffer_views_in_formats_the_device_takes) {
+  constexpr u32 kBuffer = D3D12_FORMAT_SUPPORT1_BUFFER, kStore = D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
+  CK(dh::buffer_support_ok(kBuffer, false, false) && !dh::buffer_support_ok(kStore, false, false));
+  CK(dh::buffer_support_ok(kBuffer | kStore, true, false) && !dh::buffer_support_ok(kStore, true, false));
+  CK(!dh::buffer_support_ok(kBuffer, true, false) && dh::buffer_support_ok(kBuffer, true, true));
+  CK(!dh::buffer_support_ok(0, true, true) && !dh::buffer_support_ok(0, false, false));
+  if (!host_device()) {
+    std::printf("  (no host D3D12 device: its formats not tested)\n");
+    return;
+  }
+  dh::set_host_hooks({});
+  CK(!dh::buffer_format_ok(DXGI_FORMAT_R32_FLOAT, false));  // no device, and not remembered
+  dh::set_host_hooks(with_device());
+  // What D3D12 asks of every device.
+  for (const DXGI_FORMAT f : {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_SINT})
+    CK(dh::buffer_format_ok(f, false) && dh::buffer_format_ok(f, true));
+  // Formats with an element size, so buffer_view_ok takes them, and no buffer views.
+  for (const DXGI_FORMAT f : {DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB}) {
+    CK(dh::buffer_view_ok(f, 0, 16, 0, false, 4096));
+    CK(!dh::buffer_format_ok(f, false) && !dh::buffer_format_ok(f, true));
+  }
+  // The others as the device says, each time.
+  for (u32 f = 1; f < 120; ++f) {
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT s{static_cast<DXGI_FORMAT>(f), D3D12_FORMAT_SUPPORT1_NONE,
+                                        D3D12_FORMAT_SUPPORT2_NONE};
+    if (FAILED(g_host->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &s, sizeof s))) s.Support1 = {};
+    for (const bool uav : {false, true, false})
+      CK(dh::buffer_format_ok(f, uav) == dh::buffer_support_ok(static_cast<u32>(s.Support1), uav, false));
+  }
+  CK(!dh::buffer_format_ok(256, false) && !dh::buffer_format_ok(~0u, true));
+  dh::set_host_hooks({});
+}
+
 TEST(gpu_descriptor_host_the_memory_a_buffer_view_reads) {
   dh::set_host_hooks({});
   // A structured view of a buffer the title placed: 4 elements of 16 bytes from the third.

@@ -2098,6 +2098,12 @@ int lower_run(int argc, char** argv);
 int input_run(int argc, char** argv);
 
 int main(int argc, char** argv) {
+  // The goldens hold the system's error texts (FormatMessageW, std::system_category) in English; those
+  // follow the UI language, so pin it, or a non-English Windows fails every test that prints one: the
+  // process's for the threads the modes start (gpu-host-removal, gpu-host-window), the thread's for this one.
+  ULONG languages = 0;
+  SetProcessPreferredUILanguages(MUI_LANGUAGE_NAME, L"en-US\0", &languages);
+  SetThreadUILanguage(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US));
   if (const int input = input_run(argc, argv); input >= 0) return input;
   if (const int lower = lower_run(argc, argv); lower >= 0) return lower;
   if (argc >= 3 && std::strcmp(argv[1], "emit") == 0) return emit_run(argc, argv);

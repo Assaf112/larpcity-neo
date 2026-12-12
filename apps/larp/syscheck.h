@@ -43,7 +43,7 @@ struct Profile {
   std::string card;
   Vendor vendor = Vendor::Unknown;
   // What DXGI reports when it is not the card's own vendor (the kernel's): a DXGI wrapper such as OptiScaler
-  // spoofing it (#76). None when they agree or the kernel could not be asked.
+  // spoofing it (#158). None when they agree or the kernel could not be asked.
   std::optional<Vendor> dxgi_vendor;
   std::optional<u64> vram_mb;
   std::optional<u64> budget_mb;  // what Windows lets this process use of it now

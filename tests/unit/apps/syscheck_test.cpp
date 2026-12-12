@@ -297,7 +297,7 @@ TEST(syscheck_asks_this_pc_quickly_and_without_failing) {
   CHECK(item_of(report.advice, "graphics_mode") == nullptr && report.probe_ms >= 0.0);
 }
 
-// #76: OptiScaler as bin\dxgi.dll reports an RX 9070 XT as an RTX 4090. The check names the card's own
+// #158: OptiScaler as bin\dxgi.dll reports an RX 9070 XT as an RTX 4090. The check names the card's own
 // vendor and what DXGI says, and asks for the wrapper's spoofing off (in the AMD build, or the switch).
 TEST(syscheck_names_a_card_whose_vendor_dxgi_spoofs) {
   Profile pc = pc_with("NVIDIA GeForce RTX 4090", Vendor::Amd, 16191);

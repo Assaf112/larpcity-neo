@@ -97,12 +97,23 @@ struct Top {
 // of a slab): the map is not locked over the host's calls.
 struct Mapped {
   bool top = false;
-  bool updatable = false;
+  bool updatable = false;  // by this job: update_compatible
   u64 size = 0;
   HostRef resource;
   u64 gpu = 0;
   std::shared_ptr<Lease> lease;
 };
+
+// Where a build's scratch is (the title's, a host address: true; or an offset in the layer's buffer, for a rehydrate:
+// false), and the bytes it writes there and at its destination.
+struct Scratch {
+  bool title = false;
+  u64 at = 0;
+  u64 bytes = 0;
+  u64 dest_bytes = 0;
+};
+
+u64 end_of(u64 at, u64 bytes) noexcept { return bytes > ~u64{0} - at ? ~u64{0} : at + bytes; }
 
 // Where a build goes: (buffer, address, the structure's range of a slab).
 struct Placed {
@@ -132,6 +143,43 @@ Barrier transition_barrier(const HostRef& resource, u32 before, u32 after) noexc
 
 std::pair<u32, u32> transition_states(const Barrier& b) noexcept {
   return {static_cast<u32>(b.rest[0] >> 32), static_cast<u32>(b.rest[1])};
+}
+
+u64 geometry_signature(bool top, u32 count, std::span<const GeometryDesc> geometries) noexcept {
+  u64 h = 0xcbf2'9ce4'8422'2325;
+  const auto mix = [&h](u64 v) {
+    h = (h ^ v) * 0x9e37'79b9'7f4a'7c15;
+    h ^= h >> 32;
+  };
+  mix(top ? 1 : 0);
+  mix(count);
+  if (top) return h;
+  mix(geometries.size());
+  for (const GeometryDesc& g : geometries) {
+    mix(u64{static_cast<u32>(g.type)} << 32 | static_cast<u32>(g.flags));
+    mix(u64{static_cast<u32>(g.vertex_format)} << 32 | g.vertex_count);
+    mix(u64{static_cast<u32>(g.index_format)} << 32 | g.index_count);
+    mix(g.transform3x4 != 0 ? 1 : 0);
+  }
+  return h;
+}
+
+bool update_compatible(const Structure& s, bool top, u32 flags, u64 geometry) noexcept {
+  return s.top == top && s.updatable && s.build_flags == (flags & ~u32{0x20}) && s.geometry == geometry;
+}
+
+bool Writing::needs_barrier(std::pair<u64, u64> build_scratch, std::pair<u64, u64> build_dest) {
+  const auto meets = [](const std::vector<std::pair<u64, u64>>& written, std::pair<u64, u64> r) {
+    return std::ranges::any_of(written, [r](const auto& w) { return r.first < w.second && w.first < r.second; });
+  };
+  const bool needs = meets(scratch, build_scratch) || meets(dest, build_dest);
+  if (needs) {
+    scratch.clear();
+    dest.clear();
+  }
+  scratch.push_back(build_scratch);
+  dest.push_back(build_dest);
+  return needs;
 }
 
 bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> jobs, bool rehydrate) {
@@ -251,9 +299,8 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
   }
   // The builds.
   std::vector<BuildEntry> descs;
-  // Each build's scratch: the title's (a host address: true) or a range of the layer's buffer (an offset in it, for a
-  // rehydrate: false).
-  std::vector<std::pair<bool, u64>> scratch_at;
+  // Each build's scratch, beside `descs`.
+  std::vector<Scratch> scratch_at;
   u64 scratch_len = 0;
   // The bottom levels' copies to write (job, range).
   std::vector<std::pair<usize, std::shared_ptr<Range>>> writes;
@@ -281,16 +328,18 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
       gone_dest(job.dest);
       continue;
     }
+    const u64 geometry = geometry_signature(job.top, job.count, job.geometries);
     const std::optional<Mapped> mapped = with_map_read([&](const std::optional<Map>& m) -> std::optional<Mapped> {
       if (!m) return std::nullopt;
       const auto it = m->find(job.dest);
       if (it == m->end()) return std::nullopt;
       const Structure& s = it->second;
-      return Mapped{s.top, s.updatable, s.size, s.resource, s.gpu, s.lease};
+      return Mapped{s.top, update_compatible(s, job.top, job.flags, geometry), s.size, s.resource, s.gpu, s.lease};
     });
     u32 flags = job.flags;
     const bool update = (flags & 0x20) != 0;
-    if (update && !(mapped && mapped->top == job.top && mapped->updatable)) {
+    // (An update of other flags or geometry than the structure there was built with is made a full build.)
+    if (update && !(mapped && mapped->updatable)) {
       add(kCUpdateWithout);
       flags &= ~u32{0x20};
     }
@@ -343,13 +392,15 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
           (void)gone(m, job.dest);
           return true;
         }
-        scratch_at.emplace_back(true, job.scratch->first);
+        scratch_at.push_back(Scratch{true, job.scratch->first});
       } else {
-        scratch_at.emplace_back(false, scratch_len);
+        scratch_at.push_back(Scratch{false, scratch_len});
         scratch_len += next_multiple(std::max<u64>(need, 1), 256);
       }
       // (a range of a slab keeps its size; an update keeps the structure's)
       const u64 size = lease ? lease->len() : updating ? (found != nullptr ? found->size : info.result) : info.result;
+      scratch_at.back().bytes = std::max<u64>(need, 1);
+      scratch_at.back().dest_bytes = std::max<u64>(size, 1);
       keep(l, resource);
       const Held span = job.span ? job.span->first : Held{};
       keep_span(l, span);
@@ -405,6 +456,8 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
       s.span = span;
       s.top = job.top;
       s.updatable = (flags & 0x1) != 0;
+      s.build_flags = flags & ~u32{0x20};
+      s.geometry = geometry;
       s.holds = holds;
       s.range = range;
       s.ranges = ranges;
@@ -460,9 +513,17 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
   }
   zone_own(l, "layer: ray-tracing structure builds");
   const u64 post_gpu = post ? gpu_of(post->resource) : 0;
+  Writing writing;
   for (usize i = 0; i < descs.size() && i < scratch_at.size(); ++i) {
     BuildEntry& e = descs[i];
-    e.desc.scratch = scratch_at[i].first ? scratch_at[i].second : base + scratch_at[i].second;
+    const Scratch& s = scratch_at[i];
+    e.desc.scratch = s.title ? s.at : base + s.at;
+    // The title may give two builds of a call the same scratch or destination bytes: the later waits for the earlier.
+    if (writing.needs_barrier({e.desc.scratch, end_of(e.desc.scratch, s.bytes)},
+                              {e.desc.dest, end_of(e.desc.dest, s.dest_bytes)})) {
+      const std::array<Barrier, 1> between{uav_barrier()};
+      barriers4(l4, between);
+    }
     std::optional<PostbuildDesc> pinfo;
     if (e.slot) pinfo = PostbuildDesc{post_gpu + 8 * u64{*e.slot}, kPostCompactedSize};
     if (g_calls.build != nullptr) g_calls.build(l4, e.desc, pinfo ? &*pinfo : nullptr);

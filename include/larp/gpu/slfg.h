@@ -184,6 +184,9 @@ void resizing();
 [[nodiscard]] std::optional<std::string> status();
 // A line for the frame-rate report (debug).
 void line(f64 frames);
+// The SlfgCalls entries find_runtime reads (the environment, larp.exe's folder, files and paths) and no others, for a
+// caller that looks before install(): the mods loader asks for Streamline's folder before `run` switches the layer on.
+void install_lookup() noexcept;
 // The real SlfgCalls entries, and slfg's entries in PresentHooks, host's CreateCalls, PresentCalls and ShowCalls
 // (each table read, its slfg entries set, put back). Nothing calls it before host-21.
 void install();

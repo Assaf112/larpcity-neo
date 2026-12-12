@@ -504,6 +504,9 @@ uint8_t mfg_arch() { return static_cast<uint8_t>(gpu::mfg::arch()); }  // the in
 bool mfg_external_loaded() { return gpu::mfg::external_loaded(); }
 void mfg_set_external_loaded(bool loaded) { gpu::mfg::set_external_loaded(loaded); }
 size_t slfg_find_runtime(uint16_t* buf, size_t cap, bool* found) {
+  // The mods load before `run` switches the layer on (slfg::install): without its calls the lookup sees no
+  // variable, no folder and no file.
+  gpu::slfg::install_lookup();
   const std::expected<std::string, gpu::slfg::MissingFile> dir = gpu::slfg::find_runtime();
   std::wstring text;
   if (dir) {

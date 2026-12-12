@@ -9,6 +9,9 @@
 #include "larp/gpu/slfg.h"
 
 #include <cmath>
+#include <filesystem>
+#include <format>
+#include <fstream>
 #include <limits>
 
 #include <map>
@@ -394,6 +397,45 @@ TEST(slfg_f32_debug_as_rust) {
 }
 
 #ifdef _WIN32
+// The mods loader asks before install(): with no calls set nothing is found, whatever the folder (MFG Unlocker refused
+// with "looked in: no folder").
+TEST(slfg_the_runtime_is_found_before_install_once_the_lookup_is) {
+  namespace fs = std::filesystem;
+  const sl::SlfgCalls before = sl::slfg_calls();
+  wchar_t was[1024];
+  const DWORD was_len = GetEnvironmentVariableW(L"LARP_STREAMLINE_DIR", was, 1024);
+  const fs::path dir = fs::temp_directory_path() / std::format("larp-slfg-lookup-{}", GetCurrentProcessId());
+  fs::create_directories(dir);
+  SetEnvironmentVariableW(L"LARP_STREAMLINE_DIR", dir.c_str());
+
+  sl::set_slfg_calls(sl::SlfgCalls{});
+  const auto blind = sl::find_runtime();
+  CK(!blind && blind.error().searched.empty());
+
+  sl::install_lookup();
+  // The calls install() sets beside these stay unset.
+  CK(sl::slfg_calls().load_library == nullptr && sl::slfg_calls().model_folder == nullptr);
+  // An empty folder: it is named, with the first file missing.
+  const auto empty = sl::find_runtime();
+  CK(!empty && empty.error().file == sl::kInterposer && empty.error().searched.size() == 1);
+  // Each file it asks for next, until none is missing.
+  bool found = false;
+  for (int i = 0; i < 16 && !found; ++i) {
+    const auto now = sl::find_runtime();
+    if (now) {
+      found = fs::equivalent(fs::path(*now), dir);
+      break;
+    }
+    std::ofstream(dir / std::string(now.error().file)) << "x";
+  }
+  CK(found);
+
+  SetEnvironmentVariableW(L"LARP_STREAMLINE_DIR", was_len != 0 && was_len < 1024 ? was : nullptr);
+  sl::set_slfg_calls(before);
+  std::error_code ignored;
+  fs::remove_all(dir, ignored);
+}
+
 TEST(slfg_install_sets_only_its_entries_of_the_host_tables) {
   const sl::SlfgCalls calls = sl::slfg_calls();
   const larp::gpu::present::PresentHooks hooks = larp::gpu::present::present_hooks();

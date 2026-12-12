@@ -259,7 +259,7 @@ void real_release(void* object) { static_cast<IUnknown*>(object)->Release(); }
 
 }  // namespace
 
-void install() {
+void install_lookup() noexcept {
   SlfgCalls c = slfg_calls();
   c.env = &real_env;
   c.exe_dir = &real_exe_dir;
@@ -267,6 +267,12 @@ void install() {
   c.is_dir = &real_is_dir;
   c.absolute = &real_absolute;
   c.canonicalize = &real_canonicalize;
+  set_slfg_calls(c);
+}
+
+void install() {
+  install_lookup();
+  SlfgCalls c = slfg_calls();
   c.model_folder = &real_model_folder;
   c.verify_trust = &real_verify_trust;
   c.load_library = &real_load_library;

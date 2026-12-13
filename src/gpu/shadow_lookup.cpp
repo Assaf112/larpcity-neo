@@ -630,6 +630,10 @@ void memory_line() {
   const u64 now = g_hooks.now_ms ? g_hooks.now_ms() : 0;
   u64 next = next_at.load(kRelaxed);
   if (now < next || !next_at.compare_exchange_strong(next, now + kEveryMs, kRelaxed, kRelaxed)) return;
+  detail::memory_line_now();
+}
+
+void detail::memory_line_now() {
   std::array<u64, 6> windows;
   {
     std::lock_guard guard(g_loose_lock);
@@ -648,13 +652,18 @@ void memory_line() {
   if (!g_hooks.say) return;
   auto& c = counters();
   // Asked in the Rust's order (a call's arguments are evaluated in no set order).
-  const u64 resident = g_hooks.private_resident ? g_hooks.private_resident() : 0;
+  u64 committed = 0;
+  const u64 resident = g_hooks.private_resident ? g_hooks.private_resident(&committed) : 0;
   const u64 placed = g_hooks.placed_textures ? g_hooks.placed_textures() : 0;
-  g_hooks.say(std::format(
-      "memory: process {} MB private and resident; host copies of title memory {} alive {} MB; placed textures kept "
+  const auto working_set = resident ? std::format("{} MB private and resident", resident >> 20)
+                                    : "private working set unavailable";
+  auto line = std::format(
+      "memory: process {}; host copies of title memory {} alive {} MB; placed textures kept "
       "{}; snapshot buffers kept {} MB; submissions started and not finished {}; objects waiting for one to finish {}",
-      resident >> 20, c.live[0].load(kRelaxed), c.live[1].load(kRelaxed) >> 20, placed, kept >> 20,
-      started > finished ? started - finished : 0, waiting));
+      working_set, c.live[0].load(kRelaxed), c.live[1].load(kRelaxed) >> 20, placed, kept >> 20,
+      started > finished ? started - finished : 0, waiting);
+  if (committed != 0) line += std::format("; process private commit {} MB", committed >> 20);
+  g_hooks.say(line);
   g_hooks.say(std::format(
       "  windows of title memory outside buffers {} alive {} MB ({} MB mapped in the card's memory), {} of them {} MB "
       "held beside their table, {} of them {} MB shown by a view slot, {} let go so far {} MB",

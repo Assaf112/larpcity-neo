@@ -171,7 +171,7 @@ sh::LookupHooks lookup_hooks() {
     lg(" now");
     return g_cfg.now_ms;
   };
-  h.private_resident = [] {
+  h.private_resident = [](u64*) {
     lg(" resident");
     return u64{3} << 30;
   };

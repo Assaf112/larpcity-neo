@@ -525,7 +525,7 @@ void say_drained() {
   LARP_LOG(Debug, "gpu", "host pipelines: all made (the title's creations and the workers)",
            log_arg("created_graphics", g_created[0].load(kRelaxed)),
            log_arg("created_compute", g_created[1].load(kRelaxed)), log_arg("watchdog_feeds", g_feeds.load(kRelaxed)),
-           log_arg("resident_gb", static_cast<f64>(resident) / 1e9),
+           resident != 0 ? log_arg("resident_gb", static_cast<f64>(resident) / 1e9) : log_arg("resident_gb", "unavailable"),
            log_arg("workers_waiting_s", g_worker_ns[0].load(kRelaxed) / 1'000'000'000),
            log_arg("workers_making_s", g_worker_ns[1].load(kRelaxed) / 1'000'000'000));
   LARP_LOG(Debug, "gpu", "host pipelines: all made (the translations)",

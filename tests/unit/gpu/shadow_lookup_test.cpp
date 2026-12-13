@@ -81,6 +81,38 @@ void done() {
 
 }  // namespace
 
+TEST(gpu_shadow_memory_distinguishes_private_commit_and_residency) {
+  const auto before = sh::lookup_hooks();
+  static u64 resident, committed;
+  static std::string line;
+  static unsigned calls;
+  calls = 0;
+  sh::LookupHooks h;
+  h.private_resident = [](u64* bytes) {
+    ++calls;
+    *bytes = committed;
+    return resident;
+  };
+  h.say = [](const std::string& text) {
+    if (text.starts_with("memory: process ")) line = text;
+  };
+  sh::set_lookup_hooks(h);
+  resident = u64{321} << 20;
+  committed = u64{789} << 20;
+  sh::detail::memory_line_now();
+  CK(calls == 1 && line.starts_with("memory: process 321 MB private and resident; host copies"));
+  CK(line.ends_with("; process private commit 789 MB"));
+  resident = 0;
+  sh::detail::memory_line_now();
+  CK(calls == 2 && line.starts_with("memory: process private working set unavailable; host copies"));
+  CK(line.ends_with("; process private commit 789 MB"));
+  committed = 0;
+  sh::detail::memory_line_now();
+  CK(calls == 3 && line.find("private and resident") == std::string::npos);
+  CK(line.find("private commit") == std::string::npos);
+  sh::set_lookup_hooks(before);
+}
+
 TEST(gpu_shadow_lookup_null_page_ask_gets_none_and_counts) {
   fresh();
   CK(sh::find(0x100, 16) == nullptr);

@@ -69,7 +69,8 @@ struct LookupHooks {
   bool (*long_ago)(u64 used, u64 limit_ms, u64 frames) = nullptr;
   u64 (*ram_idle_ms)() = nullptr;
   u64 (*now_ms)() = nullptr;
-  u64 (*private_resident)() = nullptr;
+  // Private working set and commit in bytes, zero where unavailable.
+  u64 (*private_resident)(u64* committed) = nullptr;
   std::pair<u64, u64> (*submissions)() = nullptr;
   u64 (*retired_waiting)() = nullptr;
   void (*trail)(const std::string& text) = nullptr;
@@ -189,6 +190,8 @@ inline constexpr u64 kWindowMappedMost = u64{4096} << 20;
 void install();
 
 namespace detail {
+// Collect and print a sample without advancing the once-per-minute timer.
+void memory_line_now();
 // Tests: windows, uploads waiting, counts and hooks gone (not the zeros buffer).
 void lookup_reset();
 }  // namespace detail

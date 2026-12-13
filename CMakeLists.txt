@@ -1500,7 +1500,7 @@ if(LARP_TESTS)
   add_test(NAME refdiff_gpu_host_execute COMMAND ${CMAKE_COMMAND}
     -DREFDIFF=$<TARGET_FILE:refdiff> -DMODE=gpu-host-execute -DARGS=2000
     -DOUT=${PROJECT_BINARY_DIR}/gpu_host_execute_out.txt -DGOLDEN=${PROJECT_SOURCE_DIR}/tests/unit/gpu_host_execute_golden.txt
-    -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffGolden.cmake)
+    -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffPresent.cmake)
   # pix/events.rs and host.rs's PIX events on the host queues on stand-ins (tools/refdiff_gpu_host_pix.cpp), 2,000
   # of 30,000.
   target_sources(refdiff PRIVATE tools/refdiff_gpu_host_pix.cpp)

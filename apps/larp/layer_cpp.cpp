@@ -504,7 +504,8 @@ uint8_t mfg_arch() { return static_cast<uint8_t>(gpu::mfg::arch()); }  // the in
 bool mfg_external_loaded() { return gpu::mfg::external_loaded(); }
 void mfg_set_external_loaded(bool loaded) { gpu::mfg::set_external_loaded(loaded); }
 size_t slfg_find_runtime(uint16_t* buf, size_t cap, bool* found) {
-  const std::expected<std::string, gpu::slfg::MissingFile> dir = gpu::slfg::find_runtime();
+  // Mods load before the GPU layer starts. Probe files without installing the renderer's hooks.
+  const auto dir = gpu::slfg::find_runtime(gpu::slfg::runtime_lookup());
   std::wstring text;
   if (dir) {
     text = wide(*dir);

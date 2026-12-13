@@ -101,12 +101,14 @@ std::atomic<u64> g_log_said{0};
 
 std::optional<std::string> env(std::string_view name) { return calls().env ? calls().env(name) : std::nullopt; }
 // var_os(name).filter(|v| !v.is_empty()).
-std::optional<std::string> env_set(std::string_view name) {
-  auto v = env(name);
+std::optional<std::string> env_set(const SlfgCalls& lookup, std::string_view name) {
+  auto v = lookup.env ? lookup.env(name) : std::nullopt;
   if (v && v->empty()) v.reset();
   return v;
 }
-bool is_file(const std::string& p) { return calls().is_file && calls().is_file(p); }
+bool is_file(const std::string& p, const SlfgCalls& lookup = calls()) {
+  return lookup.is_file && lookup.is_file(p);
+}
 bool is_dir(const std::string& p) { return calls().is_dir && calls().is_dir(p); }
 std::expected<std::string, std::string> absolute(const std::string& p) {
   if (calls().absolute) return calls().absolute(p);
@@ -205,14 +207,22 @@ std::string utf16_lossy(std::u16string_view s) {
 std::string version_text(const abi::Version& v) { return std::format("{}.{}.{}", v.major, v.minor, v.build); }
 
 // The usual places of Streamline's folder, in the order they are tried.
-std::vector<std::string> usual_dirs() {
+std::vector<std::string> usual_dirs(const SlfgCalls& lookup) {
   std::vector<std::string> candidates;
-  if (const auto exe_dir = calls().exe_dir ? calls().exe_dir() : std::nullopt) {
+  if (const auto exe_dir = lookup.exe_dir ? lookup.exe_dir() : std::nullopt) {
     candidates.push_back(wpath::join(*exe_dir, "streamline"));
     candidates.push_back(wpath::join(*exe_dir, "dlss"));
   }
-  if (auto dlss = env_set("LARP_DLSS_PATH")) candidates.push_back(std::move(*dlss));
+  if (auto dlss = env_set(lookup, "LARP_DLSS_PATH")) candidates.push_back(std::move(*dlss));
   return candidates;
+}
+
+std::optional<std::string> runtime_dir(const SlfgCalls& lookup) {
+  if (auto v = env_set(lookup, "LARP_STREAMLINE_DIR")) return v;
+  for (std::string& d : usual_dirs(lookup)) {
+    if (is_file(wpath::join(d, kInterposer), lookup)) return std::move(d);
+  }
+  return std::nullopt;
 }
 
 std::string requirements(const Sl& sl, u32 feature) {
@@ -673,28 +683,24 @@ u32 buffers() {
   return *st.buffers;
 }
 
-std::optional<std::string> dir() {
-  if (auto v = env_set("LARP_STREAMLINE_DIR")) return v;
-  for (std::string& d : usual_dirs()) {
-    if (is_file(wpath::join(d, kInterposer))) return std::move(d);
-  }
-  return std::nullopt;
-}
+std::optional<std::string> dir() { return runtime_dir(calls()); }
 
-std::expected<std::string, MissingFile> find_runtime() {
-  auto found = dir();
-  if (found && !is_file(wpath::join(*found, kInterposer))) found.reset();
+std::expected<std::string, MissingFile> find_runtime() { return find_runtime(calls()); }
+
+std::expected<std::string, MissingFile> find_runtime(const SlfgCalls& lookup) {
+  auto found = runtime_dir(lookup);
+  if (found && !is_file(wpath::join(*found, kInterposer), lookup)) found.reset();
   if (!found) {
     std::vector<std::string> searched;
-    if (auto v = env_set("LARP_STREAMLINE_DIR")) {
+    if (auto v = env_set(lookup, "LARP_STREAMLINE_DIR")) {
       searched.push_back(std::move(*v));
     } else {
-      searched = usual_dirs();
+      searched = usual_dirs(lookup);
     }
     return std::unexpected(MissingFile{kInterposer, std::move(searched)});
   }
   for (const std::string_view file : kPlugins) {
-    if (!is_file(wpath::join(*found, file))) return std::unexpected(MissingFile{file, {*found}});
+    if (!is_file(wpath::join(*found, file), lookup)) return std::unexpected(MissingFile{file, {*found}});
   }
   return std::move(*found);
 }

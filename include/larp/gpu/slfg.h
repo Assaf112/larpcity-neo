@@ -149,7 +149,10 @@ struct MissingFile {
   std::vector<std::string> searched;
   friend bool operator==(const MissingFile&, const MissingFile&) = default;
 };
+// The three Windows callbacks used to locate the runtime. The mods loader needs them before install().
+[[nodiscard]] SlfgCalls runtime_lookup(SlfgCalls calls = {}) noexcept;
 // The folder dir() gives if the interposer and every plugin are in it, else the first file missing.
+[[nodiscard]] std::expected<std::string, MissingFile> find_runtime(const SlfgCalls& lookup);
 [[nodiscard]] std::expected<std::string, MissingFile> find_runtime();
 
 // Loads Streamline and asks for DLSS-G, Reflex and PCL; once, before the host device is made, and only with

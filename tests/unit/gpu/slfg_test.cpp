@@ -394,6 +394,45 @@ TEST(slfg_f32_debug_as_rust) {
 }
 
 #ifdef _WIN32
+// The mods loader asks before the render layer has installed its global calls (#304).
+TEST(slfg_mods_look_for_streamline_without_starting_the_renderer) {
+  const auto before = sl::slfg_calls();
+  auto lookup = sl::runtime_lookup();
+  CK(lookup.env && lookup.exe_dir && lookup.is_file);
+  CK(!lookup.load_library && !lookup.model_folder && !lookup.create_queue);
+  CK(sl::slfg_calls().env == before.env && sl::slfg_calls().is_file == before.is_file);
+  CK(sl::slfg_calls().load_library == before.load_library);
+
+  // A named directory takes priority even if the default folder is complete.
+  lookup.exe_dir = []() -> std::optional<std::string> { return R"(C:\bin)"; };
+  lookup.env = [](std::string_view key) -> std::optional<std::string> {
+    if (key == "LARP_STREAMLINE_DIR") return R"(D:\custom folder)";
+    return std::nullopt;
+  };
+  lookup.is_file = [](const std::string& file) { return file.starts_with(R"(C:\bin\streamline\)"); };
+  const auto missing = sl::find_runtime(lookup);
+  CK(!missing && missing.error() == sl::MissingFile{sl::kInterposer, {R"(D:\custom folder)"}});
+  lookup.is_file = [](const std::string& file) { return file != R"(D:\custom folder\sl.reflex.dll)"; };
+  const auto partial = sl::find_runtime(lookup);
+  CK(!partial && partial.error() == sl::MissingFile{"sl.reflex.dll", {R"(D:\custom folder)"}});
+  lookup.is_file = [](const std::string&) { return true; };
+  CK(sl::find_runtime(lookup) == R"(D:\custom folder)");
+
+  lookup.env = [](std::string_view) -> std::optional<std::string> { return std::nullopt; };
+  CK(sl::find_runtime(lookup) == R"(C:\bin\streamline)");
+  lookup.is_file = [](const std::string& file) { return file.starts_with(R"(C:\bin\dlss\)"); };
+  CK(sl::find_runtime(lookup) == R"(C:\bin\dlss)");
+  lookup.is_file = [](const std::string&) { return false; };
+  const auto absent = sl::find_runtime(lookup);
+  CK(!absent && absent.error() == sl::MissingFile{sl::kInterposer, {R"(C:\bin\streamline)", R"(C:\bin\dlss)"}});
+  lookup.env = [](std::string_view key) -> std::optional<std::string> {
+    if (key == "LARP_DLSS_PATH") return R"(D:\models)";
+    return std::nullopt;
+  };
+  lookup.is_file = [](const std::string& file) { return file.starts_with(R"(D:\models\)"); };
+  CK(sl::find_runtime(lookup) == R"(D:\models)");
+}
+
 TEST(slfg_install_sets_only_its_entries_of_the_host_tables) {
   const sl::SlfgCalls calls = sl::slfg_calls();
   const larp::gpu::present::PresentHooks hooks = larp::gpu::present::present_hooks();

@@ -160,6 +160,11 @@ struct Compiled {
   std::optional<std::string> errors;
 };
 
+namespace detail {
+// The host compiler adapter may retry the instance counter with indexed atomics.
+[[nodiscard]] Compiled compile_compatible(std::string_view source, Compiled (*compile)(std::string_view));
+}  // namespace detail
+
 struct ReadyCalls {
   // bvh::hooked().
   bool (*hooked)() = nullptr;

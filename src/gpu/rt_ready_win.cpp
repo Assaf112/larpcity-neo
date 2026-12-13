@@ -80,6 +80,30 @@ D3D12_ROOT_PARAMETER param_of(const RootParam& p) {
   return out;
 }
 
+Compiled compile_pass(std::string_view source) {
+  Compiled out;
+  const Compile compile = compiler();
+  if (compile == nullptr) {
+    out.failed = true;
+    return out;
+  }
+  ID3DBlob* code = nullptr;
+  ID3DBlob* errors = nullptr;
+  const HRESULT hr =
+      compile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "cs_5_1", 0, 0, &code, &errors);
+  if (FAILED(hr)) {
+    out.failed = true;
+    if (errors != nullptr) {
+      out.errors = std::string(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize());
+    }
+    if (code != nullptr) code->Release();
+  } else {
+    out.code = held(code);
+  }
+  if (errors != nullptr) errors->Release();
+  return out;
+}
+
 }  // namespace
 
 ReadyCalls real_ready_calls() noexcept {
@@ -162,29 +186,7 @@ ReadyCalls real_ready_calls() noexcept {
     as<ID3D12GraphicsCommandList4>(l4)->BuildRaytracingAccelerationStructure(
         reinterpret_cast<const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC*>(&desc), 0, nullptr);
   };
-  c.compile = [](std::string_view source) {
-    Compiled out;
-    const Compile compile = compiler();
-    if (compile == nullptr) {
-      out.failed = true;
-      return out;
-    }
-    ID3DBlob* code = nullptr;
-    ID3DBlob* errors = nullptr;
-    const HRESULT hr =
-        compile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "cs_5_1", 0, 0, &code, &errors);
-    if (FAILED(hr)) {
-      out.failed = true;
-      if (errors != nullptr) {
-        out.errors = std::string(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize());
-      }
-      if (code != nullptr) code->Release();
-    } else {
-      out.code = held(code);
-    }
-    if (errors != nullptr) errors->Release();
-    return out;
-  };
+  c.compile = [](std::string_view source) { return detail::compile_compatible(source, compile_pass); };
   c.root_signature = [](const HostRef& d, std::span<const RootParam> params) -> HostRef {
     std::vector<D3D12_ROOT_PARAMETER> ps;
     ps.reserve(params.size());

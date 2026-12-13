@@ -233,14 +233,12 @@ HostRef buffer(u64 size, u32 state, const char* what) {
   return nullptr;
 }
 
-std::optional<Pass> pass(const HostRef& device, const char* what, std::string_view source, const RootShape& shape) {
-  Compiled compiled;
-  if (g_calls.compile != nullptr) compiled = g_calls.compile(source);
-  else compiled.failed = true;
+Compiled detail::compile_compatible(std::string_view source, Compiled (*compile)(std::string_view)) {
+  Compiled compiled = compile(source);
   // Some vkd3d compilers reject RWByteAddressBuffer.InterlockedAdd.
   // The instances pass binds u1 directly to the first miss counter, so byte offset 0 is uint index 0.
   // Keep the normal source and its diagnostic unless this single alternate compiles successfully.
-  if (compiled.failed && g_calls.compile && source == kInstances) {
+  if (compiled.failed && source == kInstances) {
     constexpr std::string_view decl = "RWByteAddressBuffer misses : register(u1);";
     constexpr std::string_view add = "misses.InterlockedAdd(0, 1u, was);";
     const auto declaration = source.find(decl);
@@ -249,10 +247,17 @@ std::optional<Pass> pass(const HostRef& device, const char* what, std::string_vi
       std::string indexed(source);
       indexed.replace(call, add.size(), "InterlockedAdd(misses[0], 1u, was);");
       indexed.replace(declaration, decl.size(), "RWStructuredBuffer<uint> misses : register(u1);");
-      Compiled retry = g_calls.compile(indexed);
+      Compiled retry = compile(indexed);
       if (!retry.failed && retry.code) compiled = std::move(retry);
     }
   }
+  return compiled;
+}
+
+std::optional<Pass> pass(const HostRef& device, const char* what, std::string_view source, const RootShape& shape) {
+  Compiled compiled;
+  if (g_calls.compile != nullptr) compiled = g_calls.compile(source);
+  else compiled.failed = true;
   if (compiled.failed) {
     if (g_calls.said_compile != nullptr) g_calls.said_compile(what, compiled.errors.value_or(std::string()));
     return std::nullopt;

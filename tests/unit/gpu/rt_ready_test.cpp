@@ -80,6 +80,8 @@ TEST(gpu_rt_ready_constants_and_texts) {
 TEST(gpu_rt_ready_instance_counter_compiler_fallback) {
   const auto saved = rt::ready_calls();
   auto calls = stand_ins();
+  static rt::Compiled (*compiler)(std::string_view) = nullptr;
+  calls.compile = [](std::string_view source) { return rt::detail::compile_compatible(source, compiler); };
   const auto instances = [] { return rt::pass(obj(), "instances", rt::kInstances, rt::kInstancesRoot); };
   const auto reject = [](std::string_view source) {
     g_seen.emplace_back(source);
@@ -92,7 +94,7 @@ TEST(gpu_rt_ready_instance_counter_compiler_fallback) {
 
   // A compiler accepting the original sees just that source. The root signature has seven parameters.
   g_seen.clear();
-  calls.compile = [](std::string_view source) {
+  compiler = [](std::string_view source) {
     g_seen.emplace_back(source);
     return stand_ins().compile(source);
   };
@@ -102,7 +104,7 @@ TEST(gpu_rt_ready_instance_counter_compiler_fallback) {
 
   // Reject the raw atomic, but accept the indexed form. Only the miss counter has a different view.
   g_seen.clear();
-  calls.compile = [](std::string_view source) {
+  compiler = [](std::string_view source) {
     g_seen.emplace_back(source);
     return stand_ins().compile(source == rt::kInstances ? std::string_view() : source);
   };
@@ -115,11 +117,17 @@ TEST(gpu_rt_ready_instance_counter_compiler_fallback) {
     CK(retry.contains("InterlockedAdd(misses[0], 1u, was);") && !retry.contains("misses.InterlockedAdd"));
     CK(retry.contains("RWByteAddressBuffer outb : register(u0);"));
     CK(retry.contains("RWByteAddressBuffer arrayb : register(u2);"));
+    // Also compile the alternate source on the host when its HLSL compiler is available.
+    const auto native = rt::real_ready_calls();
+    if (native.compile && native.compile(rt::kCopy).code) {
+      const auto indexed = native.compile(retry);
+      CK(!indexed.failed && indexed.code);
+    }
   }
 
   // A second rejection reports the first failure. Other passes get no retry.
   g_seen.clear();
-  calls.compile = reject;
+  compiler = reject;
   rt::set_ready_calls(calls);
   CK(!instances());
   CK(g_seen.size() == 3 && g_seen[0] == rt::kInstances && g_seen[2] == "original error");
@@ -127,6 +135,7 @@ TEST(gpu_rt_ready_instance_counter_compiler_fallback) {
   CK(!rt::pass(obj(), "copy", rt::kCopy, rt::kCopyRoot));
   CK(g_seen.size() == 2 && g_seen[0] == rt::kCopy && g_seen[1] == "other error");
   rt::set_ready_calls(saved);
+  compiler = nullptr;
 }
 
 TEST(gpu_rt_ready_buffers_passes_empty) {

@@ -41,6 +41,7 @@
 #include "larp/gpu/descriptor.h"
 #include "larp/gpu/draw.h"
 #include "larp/gpu/draw_dispatch.h"
+#include "larp/gpu/hud_layout.h"
 
 namespace larp::gpu::draw {
 
@@ -110,7 +111,7 @@ template <class A, class St>
   const std::array<u64, 3> desc = a.texture_desc(*resource);
   if (st.viewports.size() != 1) return std::nullopt;
   const Viewport viewport = st.viewports[0];
-  if (!(desc[0] == 3840 && desc[1] == 2160 && desc[2] == 28) ||
+  if (!hud_layout::draw_target(desc[0], desc[1], desc[2]) ||
       !(viewport.x == 0.0f && viewport.y == 0.0f && viewport.width == 3840.0f && viewport.height == 2160.0f)) {
     return std::nullopt;
   }

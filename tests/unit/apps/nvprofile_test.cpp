@@ -586,6 +586,61 @@ TEST(nvprofile_a_path_in_no_profile_is_not_read_as_the_bare_names) {
   CHECK(driver.sets == 0 && driver.saves == 0);
 }
 
+// Two copies of larp.exe in separate folders: each one's heap is its own profile's, found by its own path,
+// and a profile that names one copy's path is never read for the other copy.
+TEST(nvprofile_two_copies_with_one_name_read_their_own_profiles) {
+  const std::string first = "C:\\Games\\larp.exe";
+  const std::string second = "D:\\Other Games\\larp.exe";
+  const auto both_by_path = [] {
+    driver = {};
+    driver.apps[u"C:\\Games\\larp.exe"] = {kPathProfile, u"C:\\Games\\larp.exe"};
+    driver.apps[u"D:\\Other Games\\larp.exe"] = {kOther, u"D:\\Other Games\\larp.exe"};
+    driver.apps[u"larp.exe"] = {kOursByApp, u"larp.exe"};
+    driver.heaps[kPathProfile] = 0x4000'0000u;
+    driver.heaps[kOther] = 0x8000'0000u;
+  };
+  both_by_path();
+  std::string out, warn;
+  REQUIRE(nv::status(kApi, first, std::vector<std::string>{second}, out, warn).has_value());
+  CHECK(out == "C:\\Games\\larp.exe: profile \"Game by path\", matched application \"C:\\Games\\larp.exe\" (lookup "
+               "\"C:\\Games\\larp.exe\"), shader heap 1024 MiB (0x40000000)\n"
+               "D:\\Other Games\\larp.exe: profile \"Existing game\", matched application \"D:\\Other "
+               "Games\\larp.exe\" (lookup \"D:\\Other Games\\larp.exe\"), shader heap 2048 MiB (0x80000000)\n");
+  CHECK(has(warn, "C:\\Games\\larp.exe: the basename lookup did not identify the same profile."));
+  CHECK(has(warn, "D:\\Other Games\\larp.exe: the basename lookup did not identify the same profile."));
+  CHECK(driver.sets == 0 && driver.saves == 0);
+
+  // The start of each copy reads its own.
+  for (const auto& [own, mb] : {std::pair<std::string, u32>{first, 1024}, std::pair<std::string, u32>{second, 2048}}) {
+    both_by_path();
+    out.clear();
+    warn.clear();
+    const nv::StartHeap heap = nv::startup_heap(kApi, own, out, warn);
+    CHECK(heap.read == nv::HeapRead(std::optional<u32>(mb)));
+    CHECK(!heap.same_profile);
+    CHECK(!driver.lookups.empty() &&
+          driver.lookups.front() == (own == first ? std::u16string(u"C:\\Games\\larp.exe")
+                                                  : std::u16string(u"D:\\Other Games\\larp.exe")));
+  }
+
+  // Only the first copy is named by its path: the second is in no profile by its own, so it reads the
+  // driver's 512 MiB, not the first copy's 1024 MiB nor the bare name's 2048 MiB.
+  both_by_path();
+  driver.apps[u"D:\\Other Games\\larp.exe"] = {};
+  driver.heaps[kOursByApp] = 0x8000'0000u;
+  out.clear();
+  warn.clear();
+  const nv::StartHeap other = nv::startup_heap(kApi, second, out, warn);
+  CHECK(other.read == nv::HeapRead(std::optional<u32>()));
+  CHECK(!other.same_profile);
+  CHECK(has(out, "in no profile, shader heap not set (the driver's 512 MiB); lookup \"D:\\Other Games\\larp.exe\""));
+  out.clear();
+  warn.clear();
+  const nv::StartHeap mine = nv::startup_heap(kApi, first, out, warn);
+  CHECK(mine.read == nv::HeapRead(std::optional<u32>(1024)));
+  CHECK(driver.sets == 0 && driver.saves == 0);
+}
+
 // The start says when it could not read the heap, and reads nothing then.
 TEST(nvprofile_the_start_says_an_unknown_heap) {
   driver = {};

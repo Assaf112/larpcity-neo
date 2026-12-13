@@ -460,7 +460,12 @@ TEST(switch_on_cpp_fills_every_entry) {
   CK(!t.differs_by_diagnostics(std::span<const u8>(junk)));
   (void)t.live_quads_fell_back();
   std::array<u8, 32> id{}, again{};
-  CK(t.build(&id) && t.build(&again) && id == again && id != std::array<u8, 32>{});
+  // The first request can also choose the adapter while probing its heap.
+  CK(t.build(&id));
+  const auto selected = shader::emit::host_vendor();
+  CK(t.build(&again));
+  CK(shader::emit::host_vendor() == selected);
+  CK(id == again && id != std::array<u8, 32>{});
   CK(id == lg::switch_on_detail::build_digest());
 
   const auto saved = shader::emit::host_vendor();

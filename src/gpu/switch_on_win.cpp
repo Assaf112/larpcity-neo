@@ -230,6 +230,10 @@ bool cpp_gpu_selected() noexcept {
 }
 
 std::array<u8, 32> switch_on_detail::build_digest() {
+  // Probing the view heap may create the first device. Resolve the adapter
+  // before selecting a digest slot, including on the very first request.
+  static std::once_flag probed;
+  std::call_once(probed, descriptor::host::probe_view_limit);
   const auto vendor = em::host_vendor();
   const auto build = [vendor] {
     if (em::table_cbv_limit() != 0) {
@@ -247,7 +251,6 @@ std::array<u8, 32> switch_on_detail::build_digest() {
       hash.update(source.text.data(), source.text.size());
     }
     hash.pod(limit);
-    descriptor::host::probe_view_limit();
     hash.pod(em::shader::view_heap_limit());
     hash.pod(em::shader::view_title_limit());
     hash.pod(static_cast<u8>(em::host_uses_wave32()));

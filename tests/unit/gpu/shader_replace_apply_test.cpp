@@ -105,7 +105,7 @@ TEST(gpu_shader_replace_intel_compute_build_tracks_the_adapter_and_heap_after_op
   static Folder folder;
   folder = {};
   sr::ReplaceCalls c;
-  c.native_windows = [] { return folder.native; };
+  c.committed_guard = [] { return em::committed_guard_for(em::host_vendor(), !folder.native, ""); };
   c.env = [](std::string_view name) -> std::optional<std::string> {
     return name == "LARP_SHADER_REPLACE" ? std::optional<std::string>("C:\\sr") : std::nullopt;
   };

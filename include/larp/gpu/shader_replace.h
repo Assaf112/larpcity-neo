@@ -114,8 +114,8 @@ struct ReplaceCalls {
   // initialized_nvidia_shadow_info: the host's NVIDIA driver version and whether it is Blackwell, only if the host
   // is made already (an offline translation must not make it): (none, false) when it is not.
   std::pair<std::optional<u32>, bool> (*nvidia_shadow_info)() = nullptr;
-  // False under Wine. The translator records the adapter vendor when the host device is made.
-  bool (*native_windows)() = nullptr;
+  // Resolve at lookup. Follow the translator setting, including explicit overrides.
+  bool (*committed_guard)() = nullptr;
 };
 [[nodiscard]] const ReplaceCalls& replace_calls() noexcept;
 // Sets the table; null entries take the real ones.

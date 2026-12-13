@@ -362,8 +362,8 @@ std::unique_ptr<File> intel_variant(std::string_view path, const File& base, u64
 
 // open() precedes adapter selection. Resolve the build at lookup, including during the view heap probe.
 bool use_intel() {
-  const auto native = replace_calls().native_windows;
-  return shader::emit::host_vendor() == shader::emit::HostVendor::Intel && native && native();
+  const auto enabled = replace_calls().committed_guard;
+  return enabled && enabled();
 }
 
 const File& host_build(const File& base, bool intel) {

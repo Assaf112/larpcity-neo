@@ -23,6 +23,7 @@
 #include "check.h"
 #include "larp/gpu/barriers.h"
 #include "larp/gpu/cardzones.h"
+#include "larp/gpu/dlss_ngx.h"
 #include "larp/gpu/dlssfg.h"
 #include "larp/gpu/ffx.h"
 #include "larp/gpu/fsrfg.h"
@@ -203,6 +204,119 @@ bool present(bool plain = false) {
 }
 
 }  // namespace
+
+TEST(dlssfg_present_ngx_tracks_the_dispatch_camera_and_restarts_after_camera_loss) {
+  Calls calls;
+  using gpu::dlss::Params;
+  // Observe the parameters delivered to the fake NGX core, without supplying an Evaluation or a previous view.
+  struct Snapshot {
+    u32 reset = 2;
+    u32 motion = 0;
+    f32 x = 0;
+    fg::F4 to_previous{};
+    fg::F4 to_current{};
+  };
+  static Snapshot pending, evaluated;
+  static u32 evaluations;
+  static std::array<usize, 17> table{};
+  static Params params{table.data()};
+  static gpu::dlss::Ngx core{};
+  core.layout = gpu::dlss::kLayouts[1];
+  void (*set_u32)(Params*, const char*, u32) = [](Params*, const char* key, u32 v) {
+    if (std::strcmp(key, "DLSSG.Reset") == 0) pending.reset = v;
+    if (std::strcmp(key, "DLSSG.CameraMotionIncluded") == 0) pending.motion = v;
+  };
+  void (*set_f32)(Params*, const char*, f32) = [](Params*, const char* key, f32 v) {
+    if (std::strcmp(key, "DLSSG.CameraPosX") == 0) pending.x = v;
+  };
+  void (*set_resource)(Params*, const char*, void*) = [](Params*, const char*, void*) {};
+  void (*set_pointer)(Params*, const char*, const void*) = [](Params*, const char* key, const void* v) {
+    if (!v) return;
+    if (std::strcmp(key, "DLSSG.ClipToPrevClip") == 0) std::memcpy(pending.to_previous.data(), v, sizeof(fg::F4));
+    if (std::strcmp(key, "DLSSG.PrevClipToClip") == 0) std::memcpy(pending.to_current.data(), v, sizeof(fg::F4));
+  };
+  table[core.layout.set_u32] = reinterpret_cast<usize>(set_u32);
+  table[core.layout.set_f32] = reinterpret_cast<usize>(set_f32);
+  table[core.layout.set_d3d12] = reinterpret_cast<usize>(set_resource);
+  table[core.layout.set_pointer] = reinterpret_cast<usize>(set_pointer);
+  core.allocate = [](Params** out) {
+    *out = &params;
+    return 1u;
+  };
+  core.destroy = [](Params*) { return 1u; };
+  core.create = [](void*, i32 id, Params*, void** handle) {
+    CK(id == fg::kNgxFeatureFrameGeneration);
+    *handle = ptr(77);
+    return 1u;
+  };
+  core.release = [](void*) { return 1u; };
+  core.evaluate = [](void*, const void*, const Params*, const void*) {
+    evaluated = pending;
+    ++evaluations;
+    return 1u;
+  };
+
+  auto c = fg::dlssfg_calls();
+  c.ngx = []() -> const gpu::dlss::Ngx* { return &core; };
+  c.effective_max_generated = [](u32 raw) { return raw; };
+  c.host_resource = [](gpu::object::This r) { return ptr<ID3D12Resource>(reinterpret_cast<usize>(r)); };
+  c.desc = [](ID3D12Resource* r, D3D12_RESOURCE_DESC* out) {
+    *out = D3D12_RESOURCE_DESC{};
+    out->Width = out->Height = 32;
+    out->Format = r == ptr<ID3D12Resource>(60) ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R16G16_FLOAT;
+  };
+  fg::set_dlssfg_calls(c);
+  static std::optional<fg::Camera> viewport;
+  fg::set_camera_source([] { return viewport; });
+  auto& state = fg::detail::state();
+  state.offered[fg::index(fg::Generator::Dlss)].set(1u);
+  state.asked_generator.store(1);
+  state.asked.store(1);
+  CK(!present() && fg::running() == fg::Generator::Dlss && fg::generated_each() == 1);
+
+  fg::Dispatched d;
+  d.depth = ptr<gpu::object::Object>(60);
+  d.vectors = ptr<gpu::object::Object>(61);
+  d.render[0] = d.render[1] = 32;
+  d.upscale[0] = d.upscale[1] = 64;
+  d.planes[0] = 2.0f;
+  d.planes[1] = 1.0f;
+  d.depth_inverted = true;
+  d.fov = std::numbers::pi_v<f32> / 2.0f;
+  const gpu::object::This lists[] = {ptr<gpu::object::Object>(50)};
+  const auto frame = [&](std::optional<f32> x) {
+    pending = evaluated = Snapshot{};
+    evaluations = 0;
+    if (x) {
+      viewport = fg::Camera{fg::kIdentity, 1.0f, 2.0f, 90.0f, 1.0f};
+      viewport->matrix[3][0] = *x;
+    }
+    fg::dispatched(ptr<gpu::list::HostList>(7), lists[0], d);
+    viewport.reset();  // Only the recording thread has the viewport at dispatch time.
+    fg::submitted(lists);
+    g_clock += 16'000'000;
+    return present();
+  };
+  // With these inverted planes and unit focal length a translation dx adds dx * (z + w) / 2 to clip x.
+  const auto translation = [](f32 dx) {
+    auto m = fg::kIdentity;
+    m[2][0] = m[3][0] = dx / 2.0f;
+    return m;
+  };
+  const auto check_frame = [&](f32 x, u32 reset, f32 dx) {
+    CK(frame(x));
+    CK(evaluations == 1 && evaluated.reset == reset && evaluated.motion == 1 && evaluated.x == x);
+    CK(evaluated.to_previous == translation(dx) && evaluated.to_current == translation(-dx));
+  };
+  check_frame(5.0f, 1, 0.0f);
+  check_frame(7.0f, 0, 2.0f);
+  CK(!frame(std::nullopt) && evaluations == 0);
+  check_frame(25.0f, 1, 0.0f);
+  check_frame(23.0f, 0, -2.0f);
+  const auto& s = fg::detail::presenting_state();
+  CK(s.no_camera.load() == 1 && s.resets.load() == 2 && g_generated == 4);
+  fg::detail::reset_features_for_tests();
+}
 
 TEST(dlssfg_present_off_plain_without_inputs_or_camera_is_presented_as_it_is) {
   Calls calls;

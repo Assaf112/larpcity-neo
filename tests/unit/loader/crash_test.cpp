@@ -393,3 +393,40 @@ TEST(crash_reads_of_title_memory_are_checked) {
   tls_array[1] = pages.at(0x200);
   CHECK(cd::title_tls_block(reinterpret_cast<uptr>(tls_array.data()), 1) == pages.at(0x200));
 }
+
+TEST(crash_reporting_takes_a_bounded_snapshot) {
+  TwoPages pages;
+  REQUIRE(pages.base != nullptr);
+  REQUIRE(cd::readable(pages.at(0), 0x1000));
+  u8 bytes[15]{};
+  std::memset(pages.base + 0xff1, 0x5a, sizeof bytes);
+  CHECK(cd::read_bytes_if_readable(pages.at(0xff1), bytes));
+  CHECK(bytes[0] == 0x5a && bytes[14] == 0x5a);
+  CHECK(!cd::read_bytes_if_readable(pages.at(0xff2), bytes));
+  CHECK(!cd::read_bytes_if_readable(~uptr{0} - 2, bytes));
+
+  // A reporter that looked up this block earlier must not rely on a stale result.
+  const uptr slot = pages.at(0);
+  const uptr block = cd::title_tls_block(reinterpret_cast<uptr>(&slot), 0);
+  REQUIRE(block == pages.at(0));
+  DWORD old = 0;
+  REQUIRE(VirtualProtect(pages.base, 0x1000, PAGE_READWRITE | PAGE_GUARD, &old));
+  CHECK(!cd::read_bytes_if_readable(block + 0x180, bytes));
+  MEMORY_BASIC_INFORMATION info{};
+  REQUIRE(VirtualQuery(pages.base, &info, sizeof info) != 0);
+  CHECK((info.Protect & PAGE_GUARD) != 0);
+  REQUIRE(VirtualProtect(pages.base, 0x1000, PAGE_NOACCESS, &old));
+  CHECK(!cd::read_uptr_if_readable(slot));
+  REQUIRE(VirtualProtect(pages.base, 0x1000, PAGE_READONLY, &old));
+  CHECK(cd::read_uptr_if_readable(slot).has_value());
+}
+
+TEST(crash_metadata_can_cross_snapshot_boundaries) {
+  TwoPages pages;
+  REQUIRE(pages.base != nullptr && cd::readable(pages.at(0), 0x1000));
+  std::memset(pages.base + 0xf7f, 'a', 128);
+  pages.base[0xfff] = 0;
+  CHECK(cd::read_cstr_if_readable(pages.at(0xf7f), 129) == std::optional<std::string>(std::string(128, 'a')));
+  CHECK(!cd::read_cstr_if_readable(pages.at(0xf7f), 128));
+  CHECK(!cd::read_cstr_if_readable(pages.at(0xf7f), 0));
+}

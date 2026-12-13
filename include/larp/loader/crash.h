@@ -127,6 +127,9 @@ inline constexpr u32 kCmpFlags = 0x8d5;
 // Whether `len` bytes at `address` are committed memory that may be read
 // (no guard or no-access page), from the address space's bookkeeping.
 [[nodiscard]] bool readable(uptr address, usize len) noexcept;
+// Use only on the reporting path. The mapping may change after VirtualQuery.
+// Ignore the whole buffer if the snapshot is incomplete.
+[[nodiscard]] bool read_bytes_if_readable(uptr at, std::span<u8> out) noexcept;
 // A u32 / a pointer-sized word at `at`, if readable.
 [[nodiscard]] std::optional<u32> read_u32_if_readable(uptr at) noexcept;
 [[nodiscard]] std::optional<uptr> read_uptr_if_readable(uptr at) noexcept;

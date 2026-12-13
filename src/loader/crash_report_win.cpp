@@ -444,15 +444,18 @@ void put_access_violation(Text& t, const EXCEPTION_RECORD& record) noexcept {
 // The bytes at `at` as hex, as many as the longest x86 instruction (15),
 // but none past the end of `at`'s page: the next page may not be mapped.
 // For an instruction the CPU refused, they name it (0f 01 fd is rdpru),
-// which the address alone does not. `at`'s page is readable.
+// which the address alone does not. Skip bytes lost during reporting.
 void put_instruction_bytes(Text& t, uptr at) noexcept {
   const usize room = 0x1000 - (at & 0xfff);
   const usize n = room < 15 ? room : 15;
-  const u8* bytes = reinterpret_cast<const u8*>(at);
+  u8 bytes[15];
+  if (!detail::read_bytes_if_readable(at, {bytes, n})) return;
+  t.s(" (code ");
   for (usize i = 0; i < n; ++i) {
     if (i != 0) t.c(' ');
     t.byte(bytes[i]);
   }
+  t.c(')');
 }
 
 // `thread 4660 "title-main"`; a thread without a name gets where it started.
@@ -858,13 +861,8 @@ void run(const detail::Job& job) noexcept {
       } else {
         t.s(" (C++ exception metadata unavailable)");
       }
-    } else if ((code == EXCEPTION_ILLEGAL_INSTRUCTION || code == EXCEPTION_PRIV_INSTRUCTION) &&
-               detail::readable(at, 1)) {
-      // The CPU refused the instruction at `at`; a raised code of that
-      // value with no instruction there gives no bytes (upstream #5548).
-      t.s(" (code ");
+    } else if (code == EXCEPTION_ILLEGAL_INSTRUCTION || code == EXCEPTION_PRIV_INSTRUCTION) {
       put_instruction_bytes(t, at);
-      t.s(")");
     }
     sink.line(kAll, t);
     t.s("  ");
@@ -898,8 +896,12 @@ void run(const detail::Job& job) noexcept {
     // it was.
     if (code == 0x80000003u && job.tls_block != 0) {
       t.s("  the title's thread-local block at ").x(job.tls_block).s(", +0x180 to +0x1c8:");
-      for (uptr offset = 0x180; offset < 0x1D0; offset += 8) {
-        t.c(' ').x(*reinterpret_cast<const u64*>(job.tls_block + offset));
+      // This runs on the reporter thread after the original TLS lookup.
+      u64 words[10];
+      if (detail::read_bytes_if_readable(job.tls_block + 0x180, {reinterpret_cast<u8*>(words), sizeof words})) {
+        for (const u64 word : words) t.c(' ').x(word);
+      } else {
+        t.s(" unavailable");
       }
       sink.line(kAll, t);
     }

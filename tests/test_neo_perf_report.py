@@ -78,6 +78,17 @@ def ab_window(index, ms, *markers, draws=6000):
 
 
 class NeoPerfReportTests(unittest.TestCase):
+    def test_device_sample_ordinal_does_not_override_adapter_name(self):
+        selected = 'INFO host: selected high-performance adapter adapter="Arc B580" vendor=0x8086\n'
+        sample = "INFO host: device memory: phase=create adapter=1 interval_us=843 working_set_mib=41\n"
+        for trace in (selected + sample, sample + selected, sample + selected + sample):
+            with self.subTest(trace=trace):
+                report = analyze(trace)
+                self.assertEqual(report["adapter"], "Arc B580")
+                self.assertEqual(report["device_memory"][0]["adapter"], 1)
+                self.assertIn("card Arc B580", render_text(report))
+        self.assertIsNone(analyze(sample)["adapter"])
+
     def test_device_startup_counters_are_separate_from_frame_and_card_memory(self):
         trace = (
             "INFO host: device memory: phase=begin adapter=0 interval_us=0 working_set_mib=-1 private_mib=-1 "

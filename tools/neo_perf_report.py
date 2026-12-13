@@ -372,9 +372,9 @@ def analyze(log_text: str, draws: int = 1500, load: list[dict] | None = None) ->
         if "larp::perf" in line:
             perf_lines += 1
         if m := DEVICE_SAMPLE.search(line):
-            phase, adapter, elapsed, tail = m.groups()
+            phase, ordinal, elapsed, tail = m.groups()
             values = dict(re.findall(r"\b(\w+_mib)=(-?\d+)\b", tail))
-            row = {"phase": phase, "adapter": int(adapter), "interval_us": int(elapsed)}
+            row = {"phase": phase, "adapter": int(ordinal), "interval_us": int(elapsed)}
             for key in DEVICE_COUNTERS:
                 value = int(values.get(key, "-1"))
                 row[key] = value if value >= 0 else None

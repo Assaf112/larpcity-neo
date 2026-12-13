@@ -597,10 +597,23 @@ TEST(dstorage_store_roundtrip_write_reload_and_read_small_and_large_entries) {
   REQUIRE(hit_small.has_value() && hit_large.has_value());
   CHECK(same(hit_small->bytes(), small));
   CHECK(same(hit_large->bytes(), large));
-  // An entry past the cap is not stored.
+  // Adapted from RedactedMule's #280. After reopening, append at a new
+  // offset and verify that a subsequent reload can still find both keys.
+  const std::vector<u8> more(2048, 0x5A);
+  const auto another = fake_request(0x4000, more.size());
+  CHECK(reloaded.append(file, another, more) == Outcome::Stored);
+  const auto added = reloaded.get(file, another);
+  REQUIRE(added.has_value());
+  CHECK(same(added->bytes(), more));
+  data_end = reloaded.data_end();
   reloaded.close_files();
   st::detail::Private tiny(dir.path, data_end + 16);
   REQUIRE(tiny.load());
+  const auto old_hit = tiny.get(file, r_small);
+  const auto new_hit = tiny.get(file, another);
+  REQUIRE(old_hit.has_value() && new_hit.has_value());
+  CHECK(same(old_hit->bytes(), small) && same(new_hit->bytes(), more));
+  // An entry past the cap is not stored.
   CHECK(tiny.append(file, fake_request(0x3000, small.size()), small) == Outcome::OverCap);
 }
 

@@ -226,7 +226,13 @@ void pacer(const PacerWait& wait) {
   std::unique_lock held(s.lock);
   std::optional<Presenting>& presenting = s.presenting;
   for (;;) {
-    if (presenting && !s.draining.load(kRelaxed)) presenting->land();
+    // A host thread may be polling the fence or releasing the owner's
+    // resources outside this lock. Only a new presentation can wake us.
+    if (s.draining.load(kRelaxed)) {
+      if (!wait(held, std::nullopt)) return;
+      continue;
+    }
+    if (presenting) presenting->land();
     // The first generated picture not yet made: once the card has made it, the pictures that wait move by the time
     // that took, so that each follows the one before by a whole step. Looked at every half millisecond; waited for
     // and shifted by at most anchor_wait_cap (interval / (each + 1) - margin), so the title's own picture (Kept,

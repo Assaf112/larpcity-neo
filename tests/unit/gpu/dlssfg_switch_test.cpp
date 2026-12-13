@@ -213,6 +213,7 @@ TEST(dlssfg_inflight_resize_and_switch_off_retain_resources_after_the_wait_limit
         std::lock_guard held(s.lock);
         CK(change(1) == 1);
         REQUIRE(s.presenting);
+        REQUIRE(s.presenting->pictures_for({64, 64}, 28, 1, {}));
         CK(s.presenting->run("tracked", [](ID3D12GraphicsCommandList*, gpu::cardzones::OwnerLanded&) {}));
         s.presenting->retire(resource);
         if (unavailable) g_completed = ~u64{0};
@@ -221,6 +222,21 @@ TEST(dlssfg_inflight_resize_and_switch_off_retain_resources_after_the_wait_limit
       if (resize) CK(!fg::before_resize());
       CK(s.draining.load() && s.presenting && !s.retry_signal);
       CK(s.uncertain_submissions == 0 && resource.use_count() == 2);
+      {
+        std::lock_guard held(s.lock);
+        REQUIRE(s.presenting);
+        const auto original = s.presenting->pictures;
+        CK(!s.presenting->pictures_for({64, 64}, 28, 1, {}));
+        CK(!s.presenting->pictures_for({128, 64}, 28, 1, {}));
+        CK(original && s.presenting->pictures == original);
+      }
+      int waits = 0;
+      fg::pacer([&](std::unique_lock<std::mutex>& held, std::optional<fg::Nanos> timeout) {
+        CK(held.owns_lock() && !timeout);
+        ++waits;
+        return false;
+      });
+      CK(waits == 1);
       CK(g_clock == (unavailable ? 0u : 2'000'000'000u));
       const u64 waited = g_clock;
       CK(!fg::before_resize() && g_clock == waited);

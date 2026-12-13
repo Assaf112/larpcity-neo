@@ -426,6 +426,7 @@ void Presenting::defer_release(DeferredReason why, i32 hr) noexcept {
 
 std::shared_ptr<Pictures> Presenting::pictures_for(std::array<u32, 2> size, i32 format, usize count,
                                                    std::span<const PlaneOver> over) {
+  if (detail::presenting_state().draining.load(std::memory_order_relaxed)) return {};
   const PictureKey key{size[0], size[1], format};
   std::vector<D3D12_RESOURCE_DESC> over_descs;
   std::vector<TextureKey> over_for;

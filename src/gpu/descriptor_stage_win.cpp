@@ -1480,12 +1480,32 @@ void sweep() {
     retire_all(std::span(gone_views));
     unindexed.clear();
   }
-  // Threads that make views of per-frame memory no more: their sets end.
-  std::vector<std::shared_ptr<Mine>> mines;
+  // Only the thread, this registry and sweep snapshots hold a Mine. No
+  // weak handles exist. Under the registry lock a sole owner means the
+  // thread exited and no other sweep can still be using its slots.
+  std::vector<std::shared_ptr<Mine>> mines, exited;
   {
     const std::lock_guard lock(g_mines_mu);
-    mines = g_mines;
+    mines.reserve(g_mines.size());
+    for (auto& m : g_mines) {
+      if (m.use_count() == 1)
+        exited.push_back(std::move(m));
+      else
+        mines.push_back(m);
+    }
+    if (!exited.empty()) std::erase_if(g_mines, [](const auto& m) { return !m; });
   }
+  // Synchronize with the thread's last use. Only unassigned slots go
+  // straight back. FrameSet retires its views in list order as usual,
+  // outside both locks, when the snapshot lets the cache go.
+  for (const auto& m : exited) {
+    const std::lock_guard held(m->mu);
+    if (Heap* const h = heap(); h && !m->slots.empty()) {
+      const std::lock_guard lock(h->free_mu);
+      h->free.insert(h->free.end(), m->slots.begin(), m->slots.end());
+    }
+  }
+  exited.clear();
   for (const auto& m : mines) {
     std::unique_lock held(m->mu, std::try_to_lock);
     if (!held.owns_lock()) continue;

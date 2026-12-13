@@ -7,6 +7,8 @@
 #include <array>
 #include <cstdio>
 #include <memory>
+#include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -125,6 +127,38 @@ void check_retired_views(const dh::Shifts* shifts, const u32* card) {
     CK(card[old] == 0 && card[fresh] == 4);
     CK(g_retired == count + 1 && st::detail::slots_now().back == back + 1);
     dh::write_shift(shifts, fresh, 0);
+  }
+
+  // A short-lived worker can take a whole block for one view. Its spare
+  // slots must return even if a live list still protects that view.
+  const auto outstanding = [] {
+    const auto s = st::detail::slots_now();
+    return s.taken - s.back;
+  };
+  st::detail::sweep_again();
+  st::sweep();
+  const auto baseline = outstanding();
+  for (u32 i = 0; i < 4; ++i) {
+    const ds::Record record = record_at(0x5100'8000 + i * 0x1000);
+    st::Live live;
+    live.begin();
+    std::optional<u32> slot;
+    std::thread worker([&] {
+      const auto got = st::take(record, live);
+      if (got.kind == st::Got::Kind::Staged && got.taken) slot = got.taken->index();
+    });
+    worker.join();
+    RQ(slot.has_value());
+    dh::write_shift(shifts, *slot, 12);
+    const auto before = g_retired;
+    st::detail::sweep_again();
+    st::sweep();
+    CK(outstanding() == baseline + 1 && card[*slot] == 12 && g_retired == before);
+    live.end();
+    CK(outstanding() == baseline && card[*slot] == 0 && g_retired == before + 1);
+    st::detail::sweep_again();
+    st::sweep();
+    CK(outstanding() == baseline);
   }
 }
 

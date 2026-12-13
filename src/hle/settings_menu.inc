@@ -487,12 +487,18 @@ void change(State& s, usize o, Pick to) {
   s.file.set(def.key, to ? def.choices[*to].text : std::string_view("default"), def.page);
   const std::string shown = utf8(s.path);
   std::string why;
-  const std::string saved = save(s.path, s.file.text(), &why) ? std::format("written to {}", shown)
-                                                               : std::format("not written to {} ({})", shown, why);
+  if (s.protect_file) why = "the file could not be read at startup";
+  const bool written = !s.protect_file && save(s.path, s.file.text(), &why);
+  if (!written) {
+    s.menu.note = s.protect_file ? "Not saved. The settings file was unreadable at startup."
+                                 : "Not saved. Check that you can write to the settings folder.";
+  }
+  const std::string saved = written ? std::format("written to {}", shown)
+                                    : std::format("not written to {} ({})", shown, why);
   const When w = when_of(opt, s.live);
   std::string when;
   if (w.tag == When::Tag::Start) {
-    when = std::format("at the next start ({})", w.reason);
+    when = written ? std::format("at the next start ({})", w.reason) : "requires a successful save and restart";
   } else if (!def.target.in_block()) {
     opt.running = to;
     ours(def.target, to ? std::optional<double>(def.choices[*to].value) : std::nullopt);

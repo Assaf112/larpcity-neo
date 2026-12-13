@@ -460,6 +460,44 @@ TEST(settings_menu_cursor_moves_wraps_scrolls_and_repeats) {
   CHECK(text_at(g_panel->rows[1], 66) == std::format("4/{}", count));
 }
 
+TEST(settings_menu_does_not_replace_a_file_that_was_unreadable_at_load) {
+  constexpr std::string_view original = "; keep this comment\n[picture]\nresolution = 2560x1440\n";
+  Loaded m(original);
+  const HANDLE held = CreateFileW(m.path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  REQUIRE(held != INVALID_HANDLE_VALUE);
+  settings::load(m.path);
+  CloseHandle(held);
+  // The file can be replaced now. Neither the shortcut nor F10 should write defaults over it.
+  (void)m.press(menu::FIRST_PERSON);
+  CHECK(g_first_person && read(m.path) == original);
+  g_reflex.clear();
+  (void)m.press(menu::TOGGLE);
+  m.presses(menu::DOWN, picture_index("reflex"));
+  (void)m.press(menu::CONFIRM);
+  (void)m.press(menu::RIGHT);
+  (void)m.press(menu::CONFIRM);
+  REQUIRE(g_panel.has_value());
+  CHECK(text_at(g_panel->rows[kStatus], 1).find("unreadable at startup") != std::string::npos);
+  CHECK(read(m.path) == original);
+  CHECK(g_reflex == std::vector<u8>{0});  // A live setting still works in memory.
+}
+
+TEST(settings_menu_reports_an_unsaved_live_change) {
+  Loaded m("reflex = default\n");
+  auto blocked = m.path;
+  blocked.replace_extension(L"ini.new");
+  REQUIRE(std::filesystem::create_directory(blocked));
+  (void)m.press(menu::TOGGLE);
+  m.presses(menu::DOWN, picture_index("reflex"));
+  (void)m.press(menu::CONFIRM);
+  (void)m.press(menu::RIGHT);
+  (void)m.press(menu::CONFIRM);
+  REQUIRE(g_panel.has_value());
+  CHECK(text_at(g_panel->rows[kStatus], 1).starts_with("Not saved."));
+  CHECK(read(m.path) == "reflex = default\n");
+  CHECK(g_reflex == std::vector<u8>{0});
+}
+
 TEST(settings_menu_a_change_is_written_to_the_file_and_given_to_the_layer) {
   Loaded m("; a comment\n[picture]\nreflex = default ; the layer's\n[untested]\n");
   (void)m.press(menu::TOGGLE);

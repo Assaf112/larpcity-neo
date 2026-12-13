@@ -146,6 +146,9 @@ struct Opt {
 struct State {
   Path path;
   file::File file;
+  // A failed read of an existing file left us with defaults. Keep those
+  // defaults in memory only, even if the file becomes writable later.
+  bool protect_file = false;
   std::vector<Opt> opts;
   // The menu over the game (settings_menu.inc).
   ::larp::hle::settings::menu::Menu menu;
@@ -533,6 +536,8 @@ std::string joined(const std::vector<std::string>& parts) {
 void set_layer(const Layer& layer) noexcept { g_layer = layer; }
 
 void load(const Path& path) {
+  State s;
+  s.path = path;
   const std::string shown = utf8(path);
   std::string text;
   {
@@ -547,7 +552,8 @@ void load(const Path& path) {
         warn("settings: {} not written ({}), the defaults are used", shown, why);
       }
     } else {
-      warn("settings: {} not read, the defaults are used", shown);
+      s.protect_file = true;
+      warn("settings: {} not read, using defaults and leaving the file untouched", shown);
     }
   }
   // Read lossily: say where such a byte is while it can be fixed.
@@ -566,8 +572,6 @@ void load(const Path& path) {
              shown, number);
     }
   }
-  State s;
-  s.path = path;
   s.file = file::File::parse(text);
   for (const Setting& def : SETTINGS) s.opts.push_back(Opt{&def, {}, {}, {}, {}, env_of(def)});
   for (const usize line : s.file.strays())

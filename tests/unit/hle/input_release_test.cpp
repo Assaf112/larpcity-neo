@@ -978,6 +978,27 @@ TEST(mouse_driving) {
   CHECK(buttons_of(mb_cfg, {}, BUTTON_X1, true) == A);
 }
 
+TEST(input_two_line_driving_file_preserves_classic_vehicle_controls) {
+  const auto c = controls::resolve_startup(controls::parse_ini("enabled = 1\nkeyboard_driving = 1\n"), {});
+  REQUIRE(c.enabled && c.keyboard_driving && c.profile == controls::Profile::Classic && !c.neo_default);
+  const auto& cfg = c.keys;
+  CHECK(cfg.move_left == std::vector<u8>{'A'} && cfg.move_right == std::vector<u8>{'D'});
+  CHECK(buttons_of(cfg, {ks('G')}, 0, true) == LEFT_STICK);
+  CHECK(buttons_of(cfg, {ks('Q')}, 0, true) == gi::LEFT);
+  CHECK(buttons_of(cfg, {ks('H')}, 0, true) == X);
+  CHECK(buttons_of(cfg, {ks(0x20)}, 0, true) == A);
+  CHECK(buttons_of(cfg, {ks('Q')}, 0) == RIGHT_SHOULDER);
+  const auto pedal = [&](const std::vector<gi::KeyState>& keys, float gas, float brake, float lean) {
+    u32 buttons = buttons_of(cfg, keys, 0, true);
+    float lt = 0, rt = 0, ly = 0;
+    md::apply_driving_overrides(cfg, keys, 0, false, false, buttons, lt, rt, ly);
+    CHECK(buttons == 0 && rt == gas && lt == brake && ly == lean);
+  };
+  pedal({ks('W'), ks(0xA0)}, 1, 0, 1);
+  pedal({ks('S'), ks(0xA2)}, 0, 1, -1);
+  pedal({}, 0, 0, 0);
+}
+
 // pilot_seat_keys_map_to_console_pad_flight_controls
 TEST(mouse_pilot_seat_keys) {
   const mouse::Bindings b = classic_bindings();

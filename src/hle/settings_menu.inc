@@ -271,9 +271,21 @@ ControlInfo control_row_info(ControlRow which) {
     }
     case ControlRow::KeyboardDriving: break;
   }
-  return {texts::text("controls.keyboard_driving.label"),
-          std::string(texts::text(mouse::keyboard_driving_wanted() ? "menu.choice.on" : "menu.choice.off")),
-          texts::text("controls.about.keyboard_driving")};
+  // A file can request driving even when controller mode prevents vehicle
+  // setup. Report what is available this run without rewriting the profile.
+  const auto label = texts::text("controls.keyboard_driving.label");
+  if (!mouse::keyboard_driving_wanted())
+    return {label, std::string(texts::text("menu.choice.off")), texts::text("controls.about.keyboard_driving")};
+  if (!mouse::live_enabled())
+    return {label, "off (input disabled)",
+            "Select Keyboard & Mouse in the launcher and restart. Your profile already enables keyboard driving."};
+  if (!vehicle::keyboard_driving())
+    return {label, "unavailable this run",
+            "Your profile enables driving. Check the vehicle controls message in the log for game build support."};
+  if (mouse::detail::force_on_foot())
+    return {label, "paused by F5", "Close this menu and press F5 to restore keyboard driving."};
+  return {label, std::string(texts::text("menu.choice.on")),
+          "Use the forward and back keys for throttle and brake. F5 switches to on-foot controls."};
 }
 
 Span span(u16 column, std::string_view text, Tone tone) { return Span{column, std::string(text), tone}; }

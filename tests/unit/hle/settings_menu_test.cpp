@@ -605,6 +605,32 @@ TEST(settings_menu_identifies_the_builtin_neo_layout) {
   hle::gameinput::mouse::detail::reset_for_test(hle::gameinput::controls::Controls{});
 }
 
+TEST(settings_menu_driving_distinguishes_a_request_from_active_controls) {
+  namespace controls = hle::gameinput::controls;
+  namespace mouse = hle::gameinput::mouse;
+  const auto file = controls::parse_ini("enabled=1\nkeyboard_driving=1\n");
+  const auto expect_state = [](const controls::Controls& c, std::string_view value) {
+    mouse::detail::reset_for_test(c);
+    Loaded m("");
+    (void)m.press(menu::TOGGLE, {0x79});
+    (void)m.press(menu::NEXT_PAGE);
+    m.presses(menu::DOWN, 6);
+    REQUIRE(g_panel.has_value() && g_panel->rows.size() == kRows);
+    CHECK(text_at(g_panel->rows[kFirstOption + 6], 34) == value);
+    CHECK(mouse::keyboard_driving_wanted() == c.keyboard_driving);
+  };
+  controls::Env pad;
+  pad.controls = "pad";
+  pad.keyboard_driving = "0";
+  const auto disabled = controls::resolve_startup(file, pad);
+  CHECK(!disabled.enabled && disabled.keyboard_driving);
+  expect_state(disabled, "off (input disabled)");
+  // The unit test has no title or installed vehicle hooks.
+  expect_state(controls::resolve_startup(file, {}), "unavailable this run");
+  expect_state(controls::resolve_startup(controls::parse_ini("keyboard_driving=0"), {}), "off");
+  mouse::detail::reset_for_test(controls::Controls{});
+}
+
 TEST(settings_menu_pages_and_the_controls_tab) {
   hle::gameinput::controls::Controls c;
   c.profile = hle::gameinput::controls::Profile::Custom;

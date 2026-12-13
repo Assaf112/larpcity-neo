@@ -134,6 +134,7 @@ struct Running {
   std::string_view what;
   std::string name;
   u64 since;
+  u64 serial;
 };
 
 struct State {
@@ -201,7 +202,7 @@ struct Call {
     std::lock_guard lock(s.calls_mu);
     serial = ++s.calls_started;
     if (overlaps) *overlaps = s.calls.size();
-    s.calls.push_back(Running{thread, what, std::move(text), since});
+    s.calls.push_back(Running{thread, what, std::move(text), since, serial});
   }
   ~Call() {
     State& s = state();
@@ -209,7 +210,8 @@ struct Call {
     // Include calls that started and ended entirely inside this one.
     // Overlap of registered scopes cannot establish driver serialization.
     if (overlaps) *overlaps += s.calls_started - serial;
-    std::erase_if(s.calls, [&](const Running& c) { return c.thread == thread && c.since == since; });
+    // Nested calls on one thread can share a microsecond timestamp.
+    std::erase_if(s.calls, [&](const Running& c) { return c.serial == serial; });
   }
 };
 

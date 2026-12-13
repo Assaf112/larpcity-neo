@@ -6,6 +6,20 @@
 
 use larp_gpu::heapfeed::{self, Event};
 
+/// A null or unrepresentably large C array is treated as absent. The caller
+/// remains responsible for providing `count` readable elements otherwise.
+unsafe fn ffi_slice<'a, T>(ptr: *const T, count: usize) -> Option<&'a [T]> {
+    if count == 0 {
+        return Some(&[]);
+    }
+    let element_size = std::mem::size_of::<T>().max(1);
+    if ptr.is_null() || count > isize::MAX as usize / element_size {
+        return None;
+    }
+    // SAFETY: non-null, and the total byte size fits Rust's slice limit.
+    Some(unsafe { std::slice::from_raw_parts(ptr, count) })
+}
+
 /// `heapfeed::written`. `event` is the `Event`'s number in its declaration's
 /// order (0 WriteBack, 1 Flip, 2 TransientRelease, 3 TransientKick,
 /// 4 TransientRetired, 5 Material, 6 RecordPool, 7 InstanceLists, 8 Layer);
@@ -38,12 +52,8 @@ pub struct HeapRange {
 /// `heapfeed::cards_own`: `count` ranges at `ranges`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_heapfeed_cards_own(ranges: *const HeapRange, count: usize) {
-    let ranges: &[HeapRange] = if ranges.is_null() || count == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller gave `count` ranges at `ranges`.
-        unsafe { std::slice::from_raw_parts(ranges, count) }
-    };
+    // SAFETY: the caller supplies the readable range when its extent is representable.
+    let Some(ranges) = (unsafe { ffi_slice(ranges, count) }) else { return };
     let own: Vec<(usize, usize)> = ranges.iter().map(|r| (r.from, r.to)).collect();
     heapfeed::cards_own(&own);
 }
@@ -63,12 +73,8 @@ pub struct HeapRegion {
 /// `heapfeed::regions`: `count` regions at `regions`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_heapfeed_regions(regions: *const HeapRegion, count: usize) {
-    let regions: &[HeapRegion] = if regions.is_null() || count == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller gave `count` regions at `regions`.
-        unsafe { std::slice::from_raw_parts(regions, count) }
-    };
+    // SAFETY: the caller supplies the readable region when its extent is representable.
+    let Some(regions) = (unsafe { ffi_slice(regions, count) }) else { return };
     let named: Vec<heapfeed::Region> = regions
         .iter()
         .map(|r| {
@@ -77,7 +83,9 @@ pub unsafe extern "C" fn larp_rs_heapfeed_regions(regions: *const HeapRegion, co
             } else {
                 // SAFETY: by the contract, `name_len` bytes that are never
                 // freed; text that is not UTF-8 gets no name.
-                std::str::from_utf8(unsafe { std::slice::from_raw_parts(r.name, r.name_len) }).unwrap_or("")
+                unsafe { ffi_slice(r.name, r.name_len) }
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .unwrap_or("")
             };
             heapfeed::Region { name, from: r.from, to: r.to }
         })
@@ -97,11 +105,27 @@ pub unsafe extern "C" fn larp_rs_tableslots_table(
     slots: *const u32,
     count: usize,
 ) {
-    let slots: &[u32] = if slots.is_null() || count == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller gave `count` slots at `slots`.
-        unsafe { std::slice::from_raw_parts(slots, count) }
-    };
+    // SAFETY: the caller supplies the readable slots when their extent is representable.
+    let Some(slots) = (unsafe { ffi_slice(slots, count) }) else { return };
     larp_gpu::tableslots::table(place, material, table, base, slots);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_slice_rejects_null_and_unrepresentable_ranges() {
+        assert!(unsafe { ffi_slice::<HeapRange>(std::ptr::null(), 0) }.unwrap().is_empty());
+        assert!(unsafe { ffi_slice::<HeapRange>(std::ptr::null(), 1) }.is_none());
+        assert!(unsafe {
+            ffi_slice::<HeapRange>(std::ptr::NonNull::dangling().as_ptr(), usize::MAX)
+        }
+        .is_none());
+
+        let valid = [HeapRange { from: 4, to: 8 }];
+        let got = unsafe { ffi_slice(valid.as_ptr(), valid.len()) }.unwrap();
+        assert_eq!(got[0].from, 4);
+        assert_eq!(got[0].to, 8);
+    }
 }

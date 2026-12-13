@@ -9,6 +9,7 @@
 #include <string>
 #include <system_error>
 
+#include "larp/core/log.h"
 #include "larp/gpu/barriers.h"
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/draw.h"
@@ -175,6 +176,7 @@ void install() {
   f.command_list = &command_list;
   f.after_foreign = &after_foreign;
   f.hold = &hold;
+  f.trace_first_dispatch = log_cap() >= Level::Debug;
   fsr::set_fsr_calls(f);
 
   DlssCalls d = dlss_calls();

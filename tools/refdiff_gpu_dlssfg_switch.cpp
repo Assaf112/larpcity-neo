@@ -9,6 +9,9 @@
 // the time asked, half, none) and ends it once its budget is spent; a wait without a time ends it at once. Every call
 // the module makes outside itself (DlssfgCalls) says itself where the Rust's stand-in does; nothing in the stand-ins
 // draws but the pacer's wait. Never two draws of the Mix in one expression.
+// The fixture follows the Rust reference up to a two-second fence timeout. In the 64 affected cases,
+// the C++ trace then retains the presenter and its submitted resources until confirmed completion or
+// fixture teardown. See dlssfg_inflight_resize_and_switch_off_retain_resources_after_the_wait_limit.
 #include <d3d12.h>
 
 #include <algorithm>

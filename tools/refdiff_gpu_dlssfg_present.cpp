@@ -10,6 +10,9 @@
 // flags). Every call the module makes outside itself (DlssfgCalls) says itself where the Rust's stand-in does; fsrfg's
 // and mvfg's real contexts run on fakes of the runtime (which say its descriptors) and of mvfg's D3D12 calls (silent
 // but the host's device). Never two draws of the Mix in one expression.
+// The fixture follows the Rust reference up to a two-second fence timeout. In the 28 affected cases,
+// the C++ trace then retains the presenter and its submitted resources until confirmed completion or
+// fixture teardown. See dlssfg_inflight_resize_and_switch_off_retain_resources_after_the_wait_limit.
 #include <d3d12.h>
 
 #include <algorithm>

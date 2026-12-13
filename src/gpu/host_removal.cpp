@@ -258,14 +258,22 @@ std::string collect_removal_data(const Host& host, std::span<const list::HostLis
   }
   // Every list's progress (done/count), in the runtime's order.
   std::vector<std::string> progress;
+  // DRED retains multiple recordings made with the same command list. A pointer
+  // match alone cannot tell which recording the run's marker notes describe.
+  std::vector<u32> matches(runs.size());
+  usize repeated = 0;
   for (const D3D12_AUTO_BREADCRUMB_NODE* p = crumbs->pHeadAutoBreadcrumbNode; p != nullptr; p = p->pNext) {
     const u32 done = p->pLastBreadcrumbValue != nullptr ? *p->pLastBreadcrumbValue : 0;
     const std::optional<usize> index = run_of(runs, p->pCommandList);
+    if (index && ++matches[*index] == 2) ++repeated;
     const std::string completed = p->pLastBreadcrumbValue ? std::to_string(done) : "?";
     progress.push_back(std::format("{}/{} {}", completed, p->BreadcrumbCount,
                                    index.has_value() ? std::format("Some({})", *index) : std::string("None")));
   }
   text += std::format("; breadcrumbs (done/count, list) {}", debug_list(progress));
+  if (repeated != 0) {
+    text += std::format("; DRED list indices matching multiple records={}. Recording identities are uncertain", repeated);
+  }
   if (!numeric && progress.empty() && !fault_va.has_value()) {
     text += "; DRED returned no command lists or page fault address. The failing operation is unknown";
   }

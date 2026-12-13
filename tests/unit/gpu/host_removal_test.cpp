@@ -95,6 +95,7 @@ TEST(gpu_host_removal_keeps_partial_lists_after_many_lists_with_no_reported_prog
     for (usize i = 0; i < 155; ++i) {
       auto& n = nodes[i];
       n.pNext = i + 1 < 155 ? &nodes[i + 1] : nullptr;
+      n.pCommandList = i == 2 || i == 154 ? reinterpret_cast<ID3D12GraphicsCommandList*>(usize{5}) : nullptr;
       n.pLastBreadcrumbValue = i == 0 ? nullptr : i == 153 ? &one : i == 154 ? &all : &none;
       n.BreadcrumbCount = 2;
       n.pCommandHistory = ops;
@@ -110,13 +111,18 @@ TEST(gpu_host_removal_keeps_partial_lists_after_many_lists_with_no_reported_prog
       k.numeric_dred = [] { return false; };
     ho::set_removal_calls(k);
     ho::Host host;
-    const std::string text = ho::removal_data(host, {});
+    gpu::list::HostList run;
+    run.list = reinterpret_cast<ID3D12GraphicsCommandList*>(usize{5});  // borrowed
+    const gpu::list::HostList* runs[] = {&run};
+    const std::string text = ho::removal_data(host, runs);
     const auto count = [&](std::string_view part) {
       usize hits = 0;
       for (usize i = 0; (i = text.find(part, i)) != std::string::npos; i += part.size()) ++hits;
       return hits;
     };
-    CHECK(count("?/2 None") == 1 && count("0/2 None") == 152 && count("1/2 None") == 1 && count("2/2 None") == 1);
+    CHECK(count("?/2 None") == 1 && count("0/2 None") == 151 && count("1/2 None") == 1);
+    CHECK(count("0/2 Some(0)") == 1 && count("2/2 Some(0)") == 1);
+    CHECK(count("DRED list indices matching multiple records=1") == 1);
     CHECK(count("a list stopped at command 0") == 0 && count("no progress reported for a list") == 7);
     CHECK(count("progress counter unavailable for a list, ? of 2") == 1);
     CHECK(count("153 lists with command history and no reported progress") == 1);

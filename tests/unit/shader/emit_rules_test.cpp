@@ -1175,3 +1175,46 @@ TEST(emit_trace_ray_inline_receives_clamped_tmin_only_when_clamped) {
 #endif
   }
 }
+
+// Adapted from the synthetic divergent-mask test in upstream #5459.
+TEST(emit_wave64_reused_parked_mask_keeps_the_two_halves_together) {
+  // Compare the thread id to a root constant and enter with part of EXEC.
+  // Save ~VCC as two parked scalars, restore them, reuse lane 4 alone,
+  // select using the restored mask and store the result to a raw UAV.
+  const u32 words[] = {
+      0xBE85'0380, 0xF408'0202, 0xFA00'0000, 0x7D88'0000, 0xBE94'246A, 0xBF88'0010,
+      0xBE98'086A, 0xD761'000A, 0x0001'0818, 0xD761'000A, 0x0001'0A19, 0x7E04'0281,
+      0xD760'001A, 0x0001'090A, 0xD760'001B, 0x0001'0B0A, 0xD761'000A, 0x0001'081E,
+      0xD760'001F, 0x0001'090A, 0xD501'0001, 0x0069'0280, 0x88FE'147E,
+      0xE070'0000, 0x8002'0100, 0xBF81'0000,
+  };
+  shader::NativeProgram n;
+  n.stage = shader::HwStage::Cs;
+  n.wave64 = true;
+  n.vgprs = 16;
+  n.io = shader::ComputeIo{5u << 1, {64, 1, 1}};
+  n.layout = {{shader::RootType::Constants, 0, 4, 0, 0, 0}, {shader::RootType::Table, 0, 1, 0, 4, 1}};
+  n.used = {{shader::ResourceType::Uav, shader::RootType::Table, 0, 0, 0, 4, 4, 1}};
+  n.code.resize(sizeof(words));
+  std::memcpy(n.code.data(), words, sizeof(words));
+  struct Restore {
+    u32 wave;
+    ~Restore() { em::set_host_max_wave(wave); }
+  } restore{em::host_max_wave()};
+  em::set_host_max_wave(64);
+  const auto p = ir::build(n.code, true, n.vgprs, true);
+  REQUIRE(p);
+  const auto st = shader::structure::structure(*p);
+  const auto io = shader::io::raise(*p, n);
+  REQUIRE(st && io);
+  const auto res = shader::resource::track(*p, n.layout, n.stage, &*st);
+  REQUIRE(res);
+  const auto out = em::emit(shader::Container{}, n, *p, *st, *io, *res);
+  REQUIRE(out && !out->dxil.empty());
+#ifdef _WIN32
+  if (auto validator = em::Validator::load(em::Validator::default_path())) {
+    auto dxil = out->dxil;
+    CHECK(validator->validate(dxil).has_value());
+  }
+#endif
+}

@@ -684,7 +684,19 @@ std::expected<HostShader, ShaderError> translate(std::span<const u8> container) 
     if (shader) return shader;
     sites::note(by_hash::hash(*c), "translated with its walks: " + shader.error().message());
   }
-  return translate_built(*c, *native, *p);
+  Translated result = translate_built(*c, *native, *p);
+  // A parked 64-bit mask split into scalar moves can force a numeric
+  // ballot in a divergent region. Retry only after the original forms
+  // refused it, with the same host policy as the native wave64 sum.
+  if (!result && unsupported_what(result) == lower::kMaskElsewhere && native->stage == HwStage::Cs &&
+      native->wave64 && !host_uses_wave32() && (host_amd() || nvidia_wave64(host_vendor(), host_max_wave()))) {
+    auto paired = spill::build(*native, true);
+    if (paired && *paired != *p) {
+      Translated retry = translate_built(*c, *native, *paired);
+      if (retry) return retry;
+    }
+  }
+  return result;
 }
 
 std::expected<HostShader, ShaderError> translate_quad_masked(std::span<const u8> container) {

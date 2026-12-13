@@ -119,6 +119,14 @@ LEGACY = re.compile(
     r'\bgpu: pipeline: a draw or dispatch waited for its pipeline in play '
     r'ms=\d+ made_by_this_thread=(?:true|false) compute=false lasting=false '
     r'shaders="\[(vertex|mesh) ([0-9a-f]{16}), pixel ([0-9a-f]{16})\]" nth=[1-9]\d*(?=\s|$)')
+SGR = re.compile(r"\x1b\[[0-9;]*m")
+# Earlier builds logged the exact graphics key in the same line as its
+# shader names. Verify both against the local index before reusing it.
+INLINE_HEAD = "larp_gpu::pipeline::make: pipeline: a draw or dispatch waited for its pipeline in play "
+INLINE = re.compile(
+    r'ms=\d+ made_by_this_thread=(?:true|false) compute=false lasting=false '
+    r'shaders=\[(vertex|mesh) ([0-9a-f]{16}), pixel ([0-9a-f]{16})\] '
+    r'nth=[1-9]\d* frame=\d+ pso=([0-9a-f]{32}) quad=false(?=\s|$)')
 PAIR = re.compile(r'(vertex|mesh)=([0-9a-f]{1,16}) pixel=([0-9a-f]{1,16})')
 
 
@@ -130,11 +138,23 @@ def rank_waits(pool, drawn, lines, limit):
     exact, groups = {}, {}
     identities = False
     for line in lines:
+        if "\x1b" in line:
+            line = SGR.sub("", line)
         if IDENTITY in line:
             identities = True
             match = PSO.search(line.partition(IDENTITY)[2])
             if match and len(exact) < limit and match[2] in pool and match[2] not in known:
                 exact[match[2]] = None
+        elif INLINE_HEAD in line and " pso=" in line:
+            identities = True
+            match = INLINE.match(line.partition(INLINE_HEAD)[2])
+            if not match or len(exact) >= limit:
+                continue
+            stage, shader, pixel, key = match.groups()
+            if key not in known and key in pool:
+                pair = PAIR.fullmatch(" ".join(pool[key][2:]))
+                if pair and (pair[1], pair[2].zfill(16), pair[3].zfill(16)) == (stage, shader, pixel):
+                    exact[key] = None
         elif not identities and (match := LEGACY.search(line)):
             groups.setdefault(match.groups(), [])
     if identities:

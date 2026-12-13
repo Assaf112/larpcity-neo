@@ -42,6 +42,20 @@ class WaitHistoryTest(unittest.TestCase):
             self.pool[f"{100 + i:032x}"] = ("1", str(4 + i), "vertex=1", "pixel=2")
         self.assertEqual(len(rank_waits(self.pool, [self.known], [self.wait()], 8)[0]), 8)
 
+    def test_inline_identity_requires_matching_local_pair(self):
+        line = (self.wait().replace("gpu:", "larp_gpu::pipeline::make:").replace('"', "")
+                + f" frame=17 pso={self.second} quad=false created_in_play=127")
+        color = line.replace("pso=", "\x1b[3mpso\x1b[0m=")
+        self.assertEqual(rank_waits(self.pool, [self.known], [self.wait(3), color, line], 64),
+                         ([self.second], "exact"))
+        self.assertEqual(rank_waits(self.pool, [self.second], [line], 64), ([], "exact"))
+        for old, new in (("quad=false", "quad=true"), ("compute=false", "compute=true"),
+                         (self.second, self.third), (self.second, "f" * 32),
+                         ("vertex", "mesh"), ("frame=17", "frame=?")):
+            with self.subTest(new=new):
+                self.assertEqual(rank_waits(self.pool, [self.known],
+                                            [self.wait(), line.replace(old, new)], 64), ([], "exact"))
+
     def test_exclusions(self):
         for i in range(7):
             self.pool[f"{100 + i:032x}"] = ("1", str(4 + i), "vertex=1", "pixel=2")

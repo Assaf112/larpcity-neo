@@ -53,6 +53,7 @@ TEST(gpu_host_list_fill_list_hooks) {
   // gpu-host-9b1's.
   CK(l.host_list_end_at_write && l.host_list_ends_at_write && l.host_list_keep && l.host_list_defer_copy &&
      l.host_list_defer_read_back && l.host_list_defer_write && l.host_list_defer && u.host_list_keep &&
+     l.host_list_holds_twin && l.host_list_hold &&
      u.host_list_hold && d.host_list_first_use && d.host_list_defer_host_read);
   {
     const gpu::shadow::CopyHooks& s = gpu::shadow::copy_hooks();
@@ -84,6 +85,13 @@ TEST(gpu_host_list_fill_list_hooks) {
     CK(list.pipelines.size() == 1);
     list.id_.store(5);
     CK(d.host_list_id(&list) == 5 && d.host_list_refresh_key(&list).first == 5);
+    // Held until the list is reset.
+    auto thing = std::make_shared<int>(1);
+    auto twin = std::make_shared<gpu::resource::Twin>();
+    l.host_list_hold(&list, thing);
+    l.host_list_holds_twin(&list, twin);
+    l.host_list_holds_twin(&list, twin);
+    CK(thing.use_count() == 2 && twin.use_count() == 2);
     l.host_list_pix_end_event(&list);  // none open: nothing recorded
     CK(list.pix_depth() == 0);
   }

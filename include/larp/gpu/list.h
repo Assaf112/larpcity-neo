@@ -95,6 +95,40 @@ struct Barrier {
 };
 static_assert(sizeof(Barrier) == 32);
 
+// What a resource of a legacy aliasing or unordered access barrier is on the host: the resource named (null: every
+// one), and what keeps it there, a depth texture's colour twin or a texture of the layer's own (neither: a title
+// texture, which enhanced barriers alone name).
+struct LegacyNamed {
+  This named = nullptr;
+  std::shared_ptr<resource::Twin> twin;
+  std::shared_ptr<resource::HostTexture> owned;
+};
+
+// The legacy aliasing (kind 1) or unordered access (kind 2) barrier `b` on host resources, or none if it names a
+// resource the host does not have. `resolve(resource, prefer_twin)` -> std::optional<LegacyNamed>;
+// `hold_twin(twin)` and `hold_owned(texture)` keep what the barrier names until the list is reset, so that a title
+// that lets go of the texture before the list runs does not free it. Both resources of an aliasing barrier are
+// resolved before either is held: a barrier that is not recorded holds nothing (upstream larp #4011).
+template <class Resolve, class HoldTwin, class HoldOwned>
+[[nodiscard]] std::optional<Barrier> legacy_barrier(const Barrier& b, Resolve&& resolve, HoldTwin&& hold_twin,
+                                                    HoldOwned&& hold_owned) {
+  if (b.kind != 1 && b.kind != 2) return std::nullopt;
+  std::optional<LegacyNamed> first;
+  std::optional<LegacyNamed> second;
+  if (b.first != nullptr && !(first = resolve(b.first, b.kind == 2))) return std::nullopt;
+  if (b.kind == 1 && b.second != 0 && !(second = resolve(reinterpret_cast<This>(static_cast<uptr>(b.second)), false)))
+    return std::nullopt;
+  const auto hold = [&](LegacyNamed& n) {
+    if (n.twin != nullptr) hold_twin(std::move(n.twin));
+    if (n.owned != nullptr) hold_owned(std::move(n.owned));
+    return n.named;
+  };
+  Barrier out = b;
+  if (first) out.first = hold(*first);
+  if (second) out.second = reinterpret_cast<u64>(hold(*second));
+  return out;
+}
+
 // A copy location as titles pass it, laid out as the host's: a resource,
 // then a subresource index (type 0) or a placed footprint (type 1).
 struct CopyLocation {
@@ -290,6 +324,9 @@ struct ListHooks {
   bool (*host_list_uses)(const HostList* list, This resource, const std::shared_ptr<resource::HostTexture>& copy,
                          u32 wanted) = nullptr;
   void (*host_list_keep)(const HostList* list, ID3D12Resource* object) = nullptr;
+  // HostList::holds_twin and HostList::hold: kept until the list is reset.
+  void (*host_list_holds_twin)(const HostList* list, const std::shared_ptr<resource::Twin>& twin) = nullptr;
+  void (*host_list_hold)(const HostList* list, std::shared_ptr<void> thing) = nullptr;
   void (*host_list_defer_copy)(const HostList* list, u8* dst, const u8* src, usize len, StepFrom from) = nullptr;
   void (*host_list_defer_fill)(const HostList* list, u8* dst, const u8* src, usize len, StepFrom from) = nullptr;
   // `buffer`: a reference handed to the list. `rows`: the bytes of a row, the rows, the title's pitch.

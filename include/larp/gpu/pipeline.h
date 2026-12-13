@@ -483,12 +483,14 @@ namespace detail {
 [[nodiscard]] std::vector<std::string> parse_skip_hashes(std::string_view value);
 // Tests: the hashes skipped, in place of the environment's (read once).
 void set_skip_hashes(std::vector<std::string> hashes);
-// Whether a console program can store to buffer memory, through a raw
-// address, and to a texture through unordered access (each true for code
-// that is not all known).
-[[nodiscard]] bool stores(const shader::NativeProgram& program);
-[[nodiscard]] bool stores_by_address(const shader::NativeProgram& program);
-[[nodiscard]] bool stores_images(const shader::NativeProgram& program);
+// Writes through a raw address also reach buffer memory.
+struct StoreAccess {
+  bool buffer = false;
+  bool address = false;
+  bool image = false;
+  friend bool operator==(const StoreAccess&, const StoreAccess&) = default;
+};
+[[nodiscard]] StoreAccess store_access(std::span<const shader::NativeProgram> programs);
 // Tests: title pipelines alive.
 [[nodiscard]] u64 alive() noexcept;
 }  // namespace detail

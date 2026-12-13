@@ -42,6 +42,8 @@ void fill_list_hooks() noexcept {
   l.host_list_end_at_write = [](const HostList* h) { h->end_at_write(); };
   l.host_list_ends_at_write = [](const HostList* h) { return h->ends_at_write(); };
   l.host_list_keep = [](const HostList* h, ID3D12Resource* object) { h->keep_resource(object); };
+  l.host_list_holds_twin = [](const HostList* h, const std::shared_ptr<resource::Twin>& twin) { h->holds_twin(twin); };
+  l.host_list_hold = [](const HostList* h, std::shared_ptr<void> thing) { h->hold(std::move(thing)); };
   l.host_list_defer_copy = [](const HostList* h, u8* dst, const u8* src, usize len, list::StepFrom from) {
     h->defer_copy(dst, src, len, from);
   };

@@ -290,9 +290,12 @@ void write(const Path& folder, const std::string& entry, std::span<const u8> blo
   std::error_code ec;
   if (!replace && std::filesystem::is_regular_file(path, ec)) return;
   const auto began = Clock::now();
-  // (a name of this process's own: two instances sharing the folder)
-  Path tmp = path;
-  tmp.replace_extension(std::to_string(GetCurrentProcessId()) + ".tmp");
+  // A writer finishes one file before taking another. The process and
+  // thread IDs distinguish concurrent writers, even across instances.
+  // At most 25 characters, shorter than the 30-digit final name. Appending
+  // a suffix to the entry could exceed MAX_PATH even when the entry fits.
+  const Path tmp = path.parent_path() / (std::to_wstring(GetCurrentProcessId()) + L"-" +
+                                        std::to_wstring(GetCurrentThreadId()) + L".tmp");
   std::filesystem::create_directories(path.parent_path(), ec);
   DWORD why = ec ? static_cast<DWORD>(ec.value()) : ERROR_SUCCESS;
   bool ok = !ec;

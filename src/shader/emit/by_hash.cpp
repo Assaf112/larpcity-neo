@@ -1,3 +1,4 @@
+#include "larp/shader/emit/amd_compat.h"
 #include "larp/shader/emit/by_hash.h"
 
 #include <algorithm>
@@ -311,6 +312,10 @@ std::array<u8, 32> rules_digest(const NativeProgram* program, std::optional<u64>
   if (options.convert_half) {
     tag(23);
     f.bool_(host_nvidia());
+    any = true;
+  }
+  if (keep_integer_calls(h)) {
+    tag(26);
     any = true;
   }
   if (options.table_bounds) {

@@ -2,6 +2,7 @@
 // the tables' own keys, the digest of the rules that apply to a program, the
 // switches' values, and a site's synthetic instructions. The modules as a
 // whole are checked against the Rust by `refdiff emit by-hash`.
+#include "larp/shader/emit/amd_compat.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -171,6 +172,22 @@ std::array<u8, 32> digest(u64 h, const shader::NativeProgram* p, bool wave32, st
   return bh::detail::rules_digest(p, std::nullopt, h, wave32, bh::scoped_digests(), tags);
 }
 }  // namespace
+
+TEST(emit_rules_amd_integer_call_isolation) {
+  const auto program = cs_program(false, {32, 1, 1});
+  constexpr u64 affected = 0xc1ee'e35d'bc50'a9efull;
+  std::vector<u64> tags;
+  const auto key = digest(affected, &program, true, &tags);
+  const auto other = digest(affected ^ 1, &program, true);
+  CHECK(!bh::keep_integer_calls(affected ^ 1));
+#ifdef LARP_CPP_AMD
+  CHECK(bh::keep_integer_calls(affected));
+  CHECK(has(tags, 26) && key != other);
+#else
+  CHECK(!bh::keep_integer_calls(affected));
+  CHECK(!has(tags, 26) && key == other);
+#endif
+}
 
 TEST(emit_rules_for) {
   // Not a container, and a program no table names: no rules.

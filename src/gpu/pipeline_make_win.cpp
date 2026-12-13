@@ -26,6 +26,7 @@
 #include <unordered_set>
 
 #include "larp/gpu/pipeline_neighbors.h"
+#include "larp/gpu/pipeline_seed.h"
 #include "larp/core/hash.h"
 #include "larp/core/log.h"
 #include "larp/core/prof.h"
@@ -297,8 +298,34 @@ const std::unordered_set<std::string>& drawn_keys() {
   return drawn;
 }
 
+const DrawSeed& draw_seed() {
+  static const DrawSeed& seed = *new DrawSeed([] {
+    const auto folder = env("LARP_PIPELINE_SEED");
+    if (!folder || folder->empty()) return DrawSeed{};
+    auto loaded = DrawSeed::read(std::filesystem::path(*folder));
+    LARP_LOG(Info, "gpu", "pipelines: imported draw hints", log_arg("bases", loaded.bases.size()),
+             log_arg("quads", loaded.quads.size()));
+    return loaded;
+  }());
+  return seed;
+}
+
+SeedOverlap& seed_overlap() {
+  static auto* matched = new SeedOverlap;
+  return *matched;
+}
+
 bool keep_drawn_pipeline(const std::string& key) {
-  return keep_drawn_pipelines_enabled() && !g_drawn_commit_low.load(kRelaxed) && drawn_keys().contains(key);
+  if (!keep_drawn_pipelines_enabled() || g_drawn_commit_low.load(kRelaxed)) return false;
+  if (drawn_keys().contains(key)) return true;
+  const auto& seed = draw_seed();
+  return !seed.bases.empty() && seed_overlap().observe(seed, key);
+}
+
+bool seeded_quad(const std::shared_ptr<Pending>& p) {
+  if (!keep_drawn_pipelines_enabled() || g_drawn_commit_low.load(kRelaxed)) return false;
+  const auto& quads = draw_seed().quads;
+  return !quads.empty() && p->graphics != nullptr && p->graphics->takes_quad_mask() && quads.contains(p->key());
 }
 
 // Forgets what this thread's last description left for the warm manifest,
@@ -1170,7 +1197,7 @@ void listed() {
       const usize planned_bases = plan.bases.size(), planned_variants = plan.variants.size();
       auto read = created::read_listed(*dir, [&](std::shared_ptr<Pending> pending) {
         auto p = shared(std::move(pending));
-        const bool quad = p->graphics != nullptr && with_variant.contains(p->key());
+        const bool quad = p->graphics != nullptr && (with_variant.contains(p->key()) || seeded_quad(p));
         if (ranked && predict && p->graphics != nullptr && !g_drawn_commit_low.load(kRelaxed)) {
           const auto extra = plan.take(p->key(), {drawn_keys().contains(p->key()), quad}, p->graphics->takes_quad_mask());
           if (extra.drawn) p->predicted.store(true, kRelaxed);
@@ -1597,7 +1624,8 @@ void Pending::make() {
   static const bool profile = view(env("LARP_PROFILE_WARMUP")) == "1";
   if (profile && warming && g_hold.load(kRelaxed) && keep_drawn_pipelines_enabled() &&
       !async_pipelines_opt_in() && !g_drawn_commit_low.load(kRelaxed) &&
-      detail::can_defer_warmup(compute, base != nullptr, keep_resident, drawn_keys().size(),
+      detail::can_defer_warmup(compute, base != nullptr, keep_resident,
+                               drawn_keys().empty() && seed_overlap().ready() ? draw_seed().bases.size() : drawn_keys().size(),
                                drawn_keys().contains(key_)) && release_if_unasked(keep_resident)) {
     g_profile_deferred.fetch_add(1, kRelaxed);
     notify_done();
@@ -1681,8 +1709,8 @@ std::shared_ptr<Pending> created(std::shared_ptr<Pending> p) {
   // the world's load) has its quad mask variant queued with it, so that the
   // hold and the load make both, and keep it. `shared` and the queue hand
   // back the one already queued or made, so a variant is never queued twice.
-  if (quad_prewarm() && !g_phases_done.load(kRelaxed) && one->graphics != nullptr &&
-      one->graphics->takes_quad_mask()) {
+  if (!g_phases_done.load(kRelaxed) && one->graphics != nullptr &&
+      (quad_prewarm() || seeded_quad(one)) && one->graphics->takes_quad_mask()) {
     const auto quad = shared(Pending::quad_of(one));
     if (quad->made.get() == nullptr) {
       enqueue(quad);

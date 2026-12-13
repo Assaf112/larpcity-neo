@@ -642,6 +642,8 @@ if(LARP_TESTS)
     target_link_libraries(shader_index PRIVATE larp_shader)
     add_executable(pipeline_index EXCLUDE_FROM_ALL tools/pipeline_index.cpp)
     target_link_libraries(pipeline_index PRIVATE larp_gpu larp_shader larp_hle larp_game larp_loader larp_pe larp_pipeline larp_formats larp_core Zydis)
+    add_executable(mesh_pack EXCLUDE_FROM_ALL tools/mesh_pack.cpp)
+    target_link_libraries(mesh_pack PRIVATE larp_gpu larp_shader larp_hle larp_game larp_loader larp_pe larp_pipeline larp_formats larp_core Zydis)
     find_program(LARP_DXC dxc)
     if(LARP_DXC)
       add_custom_command(OUTPUT minmax.dxil minmax.asm

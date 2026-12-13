@@ -983,6 +983,50 @@ TEST(gpu_list_recording_cuts_and_submissions) {
   (void)li::take_indirect();
 }
 
+// What legacy aliasing and unordered access barriers name is held by the list, and by a barrier that is recorded
+// only (list::legacy_barrier; upstream larp #4011). Resources 1-4: a depth texture with a colour twin, a texture of
+// the layer's own, a title texture, one the host does not have.
+TEST(gpu_list_legacy_barriers_hold_what_they_name) {
+  const auto twin = std::make_shared<rs::Twin>();
+  const std::shared_ptr<rs::HostTexture> owned(reinterpret_cast<rs::HostTexture*>(usize{0x200}), [](rs::HostTexture*) {});
+  const auto as = [](usize n) { return reinterpret_cast<ob::This>(n); };
+  std::vector<std::shared_ptr<void>> held;
+  const auto named = [&](u32 kind, usize first, u64 second) {
+    return li::legacy_barrier(
+        li::Barrier{kind, 7, as(first), second, 9},
+        [&](ob::This r, bool prefer_twin) -> std::optional<li::LegacyNamed> {
+          const usize n = reinterpret_cast<usize>(r);
+          if (n == 1 && prefer_twin) return li::LegacyNamed{as(0x100), twin, nullptr};
+          if (n == 2) return li::LegacyNamed{as(0x200), nullptr, owned};
+          if (n == 4) return std::nullopt;
+          return li::LegacyNamed{};
+        },
+        [&](const std::shared_ptr<rs::Twin>& t) { held.push_back(t); },
+        [&](std::shared_ptr<rs::HostTexture> t) { held.push_back(std::move(t)); });
+  };
+  // Unordered access: the twin, the layer's own, every resource for a title texture's and for none.
+  auto b = named(2, 1, 0);
+  CHECK((b && b->kind == 2 && b->flags == 7 && b->last == 9 && b->first == as(0x100)));
+  CHECK((held.size() == 1 && held[0] == twin));
+  b = named(2, 2, 0);
+  CHECK((b && b->first == as(0x200) && held.size() == 2 && held[1] == owned));
+  b = named(2, 3, 0);
+  CHECK((b && b->first == nullptr && held.size() == 2));
+  b = named(2, 0, 0);
+  CHECK((b && b->first == nullptr && held.size() == 2));
+  CHECK((!named(2, 4, 0) && held.size() == 2));
+  // Aliasing: both sides, a depth texture's twin not named; nothing held where one side is refused.
+  b = named(1, 2, 2);
+  CHECK((b && b->first == as(0x200) && b->second == 0x200 && held.size() == 4));
+  b = named(1, 1, 3);
+  CHECK((b && b->first == nullptr && b->second == 0 && held.size() == 4));
+  CHECK((!named(1, 2, 4) && !named(1, 4, 2) && held.size() == 4));
+  b = named(1, 0, 0);
+  CHECK((b && b->first == nullptr && b->second == 0 && held.size() == 4));
+  // No other kind is one.
+  CHECK((!named(0, 2, 0) && !named(3, 2, 0) && held.size() == 4));
+}
+
 // ---- Through the host's d3d12.dll ----
 
 namespace {

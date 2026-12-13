@@ -18,6 +18,7 @@
 #include <shared_mutex>
 
 #include "larp/core/log.h"
+#include "larp/core/pipeline_note.h"
 #include "larp/core/prof.h"
 #include "larp/gpu/pipeline_parts.h"
 #include "larp/gpu/mesh_pair.h"
@@ -706,6 +707,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
           [&](const std::vector<u8>* cached, ID3D12PipelineState** pso) -> Hresult {
             D3D12_COMPUTE_PIPELINE_STATE_DESC with = desc;
             with.CachedPSO = cached_pso(cached);
+            const crash::PipelineScope creating(cached ? "compute cached" : "compute fresh", shaders_text);
             return device->CreateComputePipelineState(&with, __uuidof(ID3D12PipelineState),
                                                       reinterpret_cast<void**>(pso));
           },

@@ -219,6 +219,23 @@ TEST(crash_report_exception_classification) {
   CHECK(crash::code_name(0x12345678).empty());
 }
 
+TEST(crash_report_pipeline_context_is_scoped) {
+  Fake fake(0x80000003, known_function());
+  CHECK(!has(handled(fake), "pipeline worker:"));
+  {
+    const crash::PipelineScope outer("translate", "0123456789abcdef");
+    CHECK(has(handled(fake), "pipeline worker: translate 0123456789abcdef"));
+    {
+      const crash::PipelineScope inner("compute fresh", "[compute abcdef0123456789]");
+      const auto nested = handled(fake);
+      CHECK(has(nested, "pipeline worker: compute fresh [compute abcdef0123456789]"));
+      CHECK(!has(nested, "pipeline worker: translate"));
+    }
+    CHECK(has(handled(fake), "pipeline worker: translate 0123456789abcdef"));
+  }
+  CHECK(!has(handled(fake), "pipeline worker:"));
+}
+
 TEST(crash_report_handler_prints_only_what_may_be_fatal) {
   const uptr here = known_function();
   // Debug output and a C++ throw pass without a word.

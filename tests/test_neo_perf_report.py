@@ -107,6 +107,39 @@ class NeoPerfReportTests(unittest.TestCase):
         self.assertIn("PAGER_SPIN", codes(report))
         self.assertIn("PIPELINE_WAITS", codes(report))
 
+    def test_split_start_counts_and_worker_timing(self):
+        log = (
+            "2026-12-09T03:22:30Z INFO gpu: creations in earlier runs are queued listed=7200\n"
+            "2026-12-09T03:23:20Z INFO gpu: pipelines: every queued one is made, the title gets its input "
+            "loaded_with_blob=6000 shared_live=33 skipped_with_blob=1000 created_without_blob=167\n"
+            "2026-12-09T03:23:20Z INFO gpu: progress workers_making_s=1\n"
+            "2026-12-09T03:23:21Z INFO gpu: pipelines: every queued one is made, the title gets its input "
+            "(the makers) translating_s=8 workers_making_s=1200 shader_cache_hits=900 shader_cache_misses=2\n"
+        )
+        log += window(19.0, 52.0, 8.0, 0.7, 5900, busy=98)
+        report = analyze(log)
+        start = report["start"]
+        self.assertEqual(start["seconds"], 50)
+        self.assertEqual(start["shared_live"], 33)
+        self.assertEqual(start["skipped_with_blob"], 1000)
+        self.assertIsNone(start["worker_ms_per_blob"])
+        self.assertNotIn("SLOW_PIPELINE_LOADS", codes(report))
+        self.assertIn("6000 from blobs, 167 created without a blob", render_text(report))
+        self.assertIn("900 hits, 2 misses", render_text(report))
+        partial = analyze(log.replace(" shader_cache_misses=2", ""))
+        self.assertIn("900 hits, unreported misses", render_text(partial))
+        warm = analyze(log.replace("created_without_blob=167", "created_without_blob=0"))
+        self.assertEqual(warm["start"]["worker_ms_per_blob"], 200)
+        self.assertIn("SLOW_PIPELINE_LOADS", codes(warm))
+        self.assertIsNone(analyze(log.split("progress")[0])["start"])
+
+    def test_first_start_without_blobs(self):
+        log = "2026-12-09T03:23:20Z INFO gpu: every queued one is made loaded_with_blob=0 " \
+              "created_without_blob=123 workers_making_s=10"
+        report = analyze(log)
+        self.assertIsNone(report["start"]["worker_ms_per_blob"])
+        self.assertIn("123 created without a blob", render_text(report))
+
     def test_the_start_s_pipeline_loads(self):
         log = (
             "2026-12-09T03:22:31.557891Z  INFO larp_gpu::pipeline::make: pipelines: those of the title's creations "
@@ -117,7 +150,7 @@ class NeoPerfReportTests(unittest.TestCase):
             + window(19.0, 52.0, 8.0, 0.7, 5900, busy=98)
         )
         report = analyze(log)
-        self.assertEqual(report["start"], {"seconds": 115.7, "loaded_with_blob": 6221, "worker_ms_per_blob": 216.8})
+        self.assertEqual(report["start"], {"seconds": 115.7, "loaded_with_blob": 6221, "skipped_with_blob": 82820, "worker_ms_per_blob": 216.8})
         self.assertIn("SLOW_PIPELINE_LOADS", codes(report))
         self.assertFalse(report["shader_heap_line"])
 

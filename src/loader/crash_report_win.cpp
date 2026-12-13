@@ -841,6 +841,10 @@ void run(const detail::Job& job) noexcept {
     }
     put_thread(t, job.thread);
     sink.line(kAll, t);
+    if (job.pipeline[0] != 0) {
+      t.s("  pipeline worker: ").s(job.pipeline.data());
+      sink.line(kAll, t);
+    }
     if (job.early != nullptr) {
       t.s("  written in full as it was raised: ").s(job.early);
       sink.line(kAll, t);
@@ -1167,6 +1171,7 @@ std::optional<Path> crash_file() {
 namespace detail {
 
 void report(Job& job) noexcept {
+  job.pipeline = pipeline_note;
   const DWORD me = GetCurrentThreadId();
   // The report thread's own fault: nobody is left to write it.
   if (g_worker_id != 0 && me == g_worker_id) return;

@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "larp/core/base.h"
+#include "larp/gpu/ownedslab.h"
 #include "larp/gpu/shadow_copy.h"
 #include "larp/gpu/shadow_table.h"
 #include "larp/gpu/staging.h"
@@ -106,13 +107,19 @@ struct LookupHooks {
   // cardmem::may_place, and whether the card's memory is at its target.
   bool (*may_place)(u64 bytes) = nullptr;
   bool (*vram_tight)() = nullptr;
-  // poolheap::buffer (heap, offset), hold, refused; ownedslab::place (heap, at, the place kept with the copy).
+  // poolheap::buffer (heap, offset), hold, refused; ownedslab::place (heap, at, the place kept with the buffer).
+  // The heap's reference both hand out is the caller's: let go with `heap_release` once the buffer placed in it
+  // holds the heap itself (poolheap::hold), or was not made.
   bool (*pool_buffer)(usize start, u64 size, void** heap, u64* offset) = nullptr;
   bool (*pool_hold)(const HostRef& buffer, void* heap) = nullptr;
   void (*pool_refused)() = nullptr;
   // host::host().is_some(): with no host the pool's buffer is not asked for and not refused (unset: a host).
   bool (*host_present)() = nullptr;
-  bool (*slab_place)(u64 size, void** heap, u64* at, std::shared_ptr<void>* placed) = nullptr;
+  bool (*slab_place)(u64 size, void** heap, u64* at, ownedslab::Placed* placed) = nullptr;
+  // The buffer takes a COM reference of its own to `unknown` (a com::ComHold) as private data, let go when the
+  // buffer is destroyed; false: it did not.
+  bool (*slab_hold)(const HostRef& buffer, void* unknown) = nullptr;
+  void (*heap_release)(void* heap) = nullptr;
   // bufobj::sent (first: Sent::First), bufobj::no_upload.
   void (*object_sent)(const bufobj::Object& object, bool first, std::span<const u8> bytes) = nullptr;
   void (*object_no_upload)() = nullptr;

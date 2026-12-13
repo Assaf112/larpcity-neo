@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "larp/core/base.h"
+#include "larp/core/pipeline_note.h"
 #include "larp/core/platform.h"
 
 struct _CONTEXT;
@@ -147,6 +148,7 @@ struct Job {
   const _EXCEPTION_POINTERS* info = nullptr;
   const _CONTEXT* context = nullptr;
   u32 thread = 0;
+  PipelineNote pipeline{};
   uptr stack_low = 0, stack_high = 0;
   uptr tls_block = 0;  // the failing thread's block of the title's thread-local data, 0 for none
   bool fatal = false;  // the run ends: crash file, the crash log

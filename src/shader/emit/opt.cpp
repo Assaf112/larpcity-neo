@@ -48,6 +48,7 @@
 //
 // Where the Rust panics (an index out of range) `optimise` fails the module
 // and leaves it as far as the passes came.
+#include "larp/shader/emit/amd_compat.h"
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -948,6 +949,7 @@ struct Optimiser {
   // kFold, kReuse, kFacts, kLoads and kFixed: one walk over the dominator
   // tree. Returns whether anything changed.
   bool merge(u32 passes) {
+    const bool keep_int = by_hash::keep_integer_calls(by_hash::current_hash());
     if (m.blocks_.empty()) return false;
     const std::vector<Effect> fx = effects();
     const Tree tree = dominator_tree();
@@ -1095,6 +1097,10 @@ struct Optimiser {
         bool unchanging = false;
         if (cls == Effect::Pure) {
           unchanging = (passes & kReuse) != 0;
+          if (keep_int && unchanging) {
+            const Op& op = m.insts_[i].op;
+            if (op.kind == Op::Call && at(m.funcs_, op.code).name == "dx.op.binary.i32") unchanging = false;
+          }
         } else if (cls == Effect::Reads) {
           unchanging = fixed.has_value() && fixed_read(i, fixed->first, fixed->second);
         }

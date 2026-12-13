@@ -13,12 +13,15 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "check.h"
+#include "larp/shader/native.h"
 #include "larp/gpu/pipeline_neighbors.h"
+#include "larp/gpu/pipeline_seed.h"
 #include "larp/gpu/live_pipeline.h"
 #include "larp/core/hash.h"
 #include "larp/gpu/mesh_pair.h"
@@ -132,6 +135,7 @@ void fresh_pipeline_cache() {
   for (const auto& entry : std::filesystem::directory_iterator(cache_dir(), ec))
     if (entry.path().filename() != "shaders") old.push_back(entry.path());
   for (const Path& path : old) std::filesystem::remove_all(path, ec);
+  std::filesystem::create_directories(cache_dir());
   pl::use_pipeline_cache(cache_dir());
 }
 
@@ -1098,6 +1102,24 @@ void a_b_a(std::string_view name, const bl::WindowsIdentity& identity_b) {
 }
 }  // namespace
 
+TEST(gpu_pipeline_blobs_write_when_only_the_final_name_fits) {
+  const auto id = identity_a();
+  const Path root = check::temp_dir() / "long-blob";
+  const auto scope = bl::detail::store_entries(*disk_store(root, id));
+  REQUIRE(scope.has_value());
+  const usize base = entry_path(*scope).native().size();
+  // Keep the final path just under MAX_PATH. A PID appended to it overflows.
+  constexpr usize target = 257;
+  Path padded = root;
+  if (base < target) padded += std::string(target - base, 'd');
+  const auto store = disk_store(padded, id);
+  REQUIRE(entry_path(*bl::detail::store_entries(*store)).native().size() == std::max(target, base));
+  Driver driver;
+  CHECK(!driver.request(*store, kBlobA, true) && driver.called({"compiled"}));
+  REQUIRE(persisted(*store, kBlobA));
+  CHECK(driver.request(*store, kBlobA, true) && driver.called({}));
+}
+
 TEST(gpu_pipeline_blobs_are_scoped_by_adapter_driver_and_capture) {
   auto other = identity_a();
   other.adapter.fill(0xb2);
@@ -1923,4 +1945,69 @@ TEST(mesh_pair_requires_both_exact_sources_and_intact_outputs) {
   CHECK(!pair::decode(packed, key));
   b[24] = 30;
   CHECK(!pair::decode(pair::encode(key, b, a), key));
+}
+
+TEST(gpu_pipeline_seed) {
+  using pl::DrawSeed;
+  const std::string id(32, 'a');
+  CHECK(DrawSeed::parse(id + "\r\n" + id + "\n").size() == 1);
+  CHECK(DrawSeed::parse(id + "\n" + id).empty());
+  CHECK(DrawSeed::parse(id + "\n" + std::string(32, 'x') + "\n").empty());
+  CHECK(DrawSeed::parse(std::string(34 * DrawSeed::limit + 1, 'x')).empty());
+  const Path folder = scratch("draw-seed");
+  CHECK(DrawSeed::read(folder).bases.empty());
+  write_text(folder / "drawn-pipelines.txt", id + "\n");
+  write_text(folder / "quad-pipelines.txt", id + "\r\n" + std::string(32, 'b') + "\n");
+  const auto loaded = DrawSeed::read(folder);
+  CHECK(loaded.bases.size() == 1 && loaded.bases.contains(id));
+  CHECK(loaded.quads == loaded.bases);
+  write_text(folder / "drawn-pipelines.txt", id);
+  CHECK(DrawSeed::read(folder).quads.empty());
+  drop_scratch();
+  DrawSeed seed;
+  auto key = [](usize i) {
+    const auto digits = std::to_string(i);
+    return std::string(32 - digits.size(), '0') + digits;
+  };
+  pl::SeedOverlap overlap;
+  for (usize i = 0; i < DrawSeed::min_profile; ++i) {
+    seed.bases.emplace(key(i));
+    if (i + 1 < DrawSeed::min_profile) CHECK(overlap.observe(seed, key(i)));
+  }
+  CHECK(!overlap.ready());
+  CHECK(!overlap.observe(seed, id));
+  for (usize i = 0; i < 20; ++i) CHECK(overlap.observe(seed, key(0)));
+  CHECK(!overlap.ready());
+  for (usize i = 1; i < DrawSeed::min_matches; ++i) CHECK(overlap.observe(seed, key(i)));
+  CHECK(overlap.ready());
+  CHECK(!overlap.observe(seed, id));
+}
+
+TEST(gpu_pipeline_store_access) {
+  using Access = pl::detail::StoreAccess;
+  auto program = [](std::initializer_list<u32> words) {
+    shader::NativeProgram p;
+    p.code.resize(words.size() * sizeof(u32));
+    std::memcpy(p.code.data(), words.begin(), p.code.size());
+    return p;
+  };
+  auto classify = [](std::initializer_list<shader::NativeProgram> programs) {
+    return pl::detail::store_access({programs.begin(), programs.size()});
+  };
+  constexpr u32 end = 0xbf810000;
+  const auto buffer = program({0xe0700000, 0, end});
+  const auto image = program({0xf0200000, 0, end});
+  const auto global = program({0xdc708000, 0, end});
+  const auto scratch = program({0xdc704000, 0, end});
+  auto malformed = program({end});
+  malformed.code.push_back(0);
+  CHECK((classify({program({end}), scratch}) == Access{}));
+  CHECK((classify({buffer}) == Access{true, false, false}));
+  CHECK((classify({image}) == Access{false, false, true}));
+  CHECK((classify({buffer, image}) == Access{true, false, true}));
+  CHECK((classify({global}) == Access{true, true, false}));
+  CHECK((classify({program({0xbe802004})}) == Access{true, true, false}));
+  CHECK((classify({image, global}) == Access{true, true, true}));
+  CHECK((classify({buffer, malformed}) == Access{true, true, true}));
+  CHECK((classify({}) == Access{true, true, true}));
 }

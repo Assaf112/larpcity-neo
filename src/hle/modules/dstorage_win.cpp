@@ -232,6 +232,36 @@ struct Status {
   [[nodiscard]] std::atomic<Hresult>& entry() const { return array->state.entries[index]; }
 };
 
+// A reference on the file object a queued read reads from, held from the
+// title's enqueue until the read has run or is dropped unrun (upstream
+// #5461): the title may let go of its own reference as soon as it has
+// enqueued, and a worker would then read through a freed object. Only a
+// plain file source is counted (no option but zlib and BCPack, and a source),
+// as the Rust's `Request::file_source`.
+class FileHold {
+ public:
+  FileHold() = default;
+  explicit FileHold(const Request& r) noexcept {
+    if ((r.options & ~(kZlib | kBcpack)) == 0 && r.source != nullptr) {
+      file_ = static_cast<Instance<File>*>(const_cast<void*>(r.source));
+      add_ref_instance(file_);
+    }
+  }
+  FileHold(FileHold&& o) noexcept : file_(std::exchange(o.file_, nullptr)) {}
+  FileHold& operator=(FileHold&& o) noexcept {
+    std::swap(file_, o.file_);
+    return *this;
+  }
+  FileHold(const FileHold&) = delete;
+  FileHold& operator=(const FileHold&) = delete;
+  ~FileHold() {
+    if (file_) release(file_);
+  }
+
+ private:
+  Instance<File>* file_ = nullptr;
+};
+
 // A read, with where its address destination lies (asked at enqueue; none
 // for page destinations): from then on the request names that memory, and
 // one in a mip handle's transient buffer holds the buffer's memory until the
@@ -241,12 +271,15 @@ struct Read {
   std::optional<MipDestination> into;
   // perf::stamp() at the title's submit (0 without LARP_PERF_LOG).
   u64 submitted = 0;
-  Read(const Request& r, std::optional<MipDestination> d) : request(r), into(d) {}
-  Read(Read&& o) noexcept : request(o.request), into(std::exchange(o.into, std::nullopt)), submitted(o.submitted) {}
+  FileHold file;
+  Read(const Request& r, std::optional<MipDestination> d) : request(r), into(d), file(r) {}
+  Read(Read&& o) noexcept
+      : request(o.request), into(std::exchange(o.into, std::nullopt)), submitted(o.submitted), file(std::move(o.file)) {}
   Read& operator=(Read&& o) noexcept {
     request = o.request;
     std::swap(into, o.into);
     submitted = o.submitted;
+    file = std::move(o.file);
     return *this;
   }
   ~Read() {
@@ -258,7 +291,7 @@ using Command = std::variant<Read, Status>;
 
 // Priority weights per class (low, normal, high and real-time), as the
 // console's: about 10x per level, counted against request sizes.
-constexpr u64 kCost[3] = {100, 10, 1};
+constexpr u64 kCost[detail::kPriorityClasses] = {1000, 100, 10, 1};
 // The console's default staging buffer.
 constexpr u64 kStaging = u64{32} << 20;
 
@@ -354,6 +387,8 @@ struct Job {
   // perf::stamp() at the title's submit and at this start (0 without LARP_PERF_LOG).
   u64 submitted = 0;
   u64 started = 0;
+  // The read's reference on its file, let go when the job is.
+  FileHold file;
 };
 
 struct Lanes {
@@ -372,9 +407,9 @@ struct Lanes {
   std::optional<BlockedWinner> blocked;
   // Weighted round robin: each class's virtual time (bytes x cost), and the
   // time of the last start; within a class, the lane clock of the last start.
-  u64 clock[3] = {};
+  u64 clock[detail::kPriorityClasses] = {};
   u64 now = 0;
-  u64 lane_now[3] = {};
+  u64 lane_now[detail::kPriorityClasses] = {};
 
   // Starts the next read of the class with the least virtual time, from its
   // lane that has started the fewest bytes, if the staging buffer has room
@@ -453,7 +488,8 @@ struct Lanes {
     clock[klass] += size * kCost[klass];
     lane_now[klass] = lane.clock;
     lane.clock += size;
-    Job job{id, seq, read.request, std::exchange(read.into, std::nullopt), staging_need, read.submitted, perf::stamp()};
+    Job job{id,          seq,           read.request, std::exchange(read.into, std::nullopt), staging_need, read.submitted,
+            perf::stamp(), std::move(read.file)};
     return job;
   }
 
@@ -656,18 +692,51 @@ Res<> read_into(const Request& r, std::span<u8> out) {
   return read_from(r, out);
 }
 
-// A compressed request's source: borrowed from memory, or read from the file.
-Res<std::vector<u8>> read_source(const Request& r, std::span<const u8>& view) {
+// Per-worker reusable uninitialized scratch buffers so hot decompression and
+// file-read requests avoid per-request heap alloc + zero-fill overhead.
+struct ScratchBuf {
+  std::unique_ptr<u8[]> data;
+  usize cap = 0;
+
+  std::span<u8> acquire(usize n) {
+    if (n == 0) return {};
+    if (n > cap) {
+      data = std::make_unique_for_overwrite<u8[]>(n);
+      cap = n;
+    }
+    return {data.get(), n};
+  }
+
+  void release_if_large() {
+    // Two buffers per worker, at most 48 MiB retained with 24 workers.
+    constexpr usize kKeepCap = usize{1} << 20;
+    if (cap > kKeepCap) {
+      data.reset();
+      cap = 0;
+    }
+  }
+};
+
+struct WorkerScratch {
+  ScratchBuf source;
+  ScratchBuf packed;
+
+  void trim() {
+    source.release_if_large();
+    packed.release_if_large();
+  }
+};
+
+// A compressed request's source: borrowed from memory, or read into `scratch.source`.
+Res<std::span<const u8>> read_source(const Request& r, WorkerScratch& scratch) {
   LARP_ZONE("dstorage: read the source");
   const usize size = r.source_size;
   if ((r.options & kMemorySource) != 0) {
-    view = std::span<const u8>(static_cast<const u8*>(r.source), size);
-    return std::vector<u8>{};
+    return std::span<const u8>(static_cast<const u8*>(r.source), size);
   }
-  std::vector<u8> bytes(size);
+  const std::span<u8> bytes = scratch.source.acquire(size);
   if (auto ok = read_into(r, bytes); !ok) return std::unexpected(ok.error());
-  view = bytes;
-  return bytes;
+  return std::span<const u8>(bytes);
 }
 
 // Inflates a zlib stream into `out`, returning the bytes written. A stream
@@ -695,21 +764,16 @@ Res<const bcpack::Tables*> bcpack_tables() {
 }
 
 // A compressed request's source as the last stage takes it: read, and with
-// zlib before BCPack (the console's order) inflated. `storage` owns it when
-// it is not the title's memory.
-Res<std::span<const u8>> unpacked_source(const Request& r, u8 bc, std::vector<u8>& storage) {
-  std::span<const u8> view;
-  auto read = read_source(r, view);
+// zlib before BCPack (the console's order) inflated into `scratch.packed`.
+Res<std::span<const u8>> unpacked_source(const Request& r, u8 bc, WorkerScratch& scratch) {
+  const auto read = read_source(r, scratch);
   if (!read) return std::unexpected(fail(r, read.error(), "reading the source"));
-  storage = std::move(*read);
-  if ((r.options & kMemorySource) == 0) view = storage;
+  const std::span<const u8> view = *read;
   if (bc != 0 && (r.options & kZlib) != 0) {
-    std::vector<u8> packed(r.intermediate_size);
+    const std::span<u8> packed = scratch.packed.acquire(r.intermediate_size);
     const auto n = inflate(view, packed);
     if (!n) return std::unexpected(fail(r, n.error(), "zlib"));
-    packed.resize(*n);
-    storage = std::move(packed);
-    return std::span<const u8>(storage);
+    return std::span<const u8>(packed.data(), *n);
   }
   return view;
 }
@@ -761,7 +825,7 @@ const store::FileId* file_id(const Request& r) {
 }
 
 // Reads, inflates and/or unpacks, and writes one request.
-Res<> execute(const Request& r, const std::optional<MipDestination>& into) {
+Res<> execute(const Request& r, const std::optional<MipDestination>& into, WorkerScratch& scratch) {
   LARP_ZONE("dstorage: request");
   const u64 options = r.options;
   if ((options & kPageDestination) != 0) {
@@ -786,21 +850,35 @@ Res<> execute(const Request& r, const std::optional<MipDestination>& into) {
       return std::unexpected(fail(r, kInvalidArg, "source larger than destination"));
     const usize n = r.source_size;
     if (!into || into->kind == MipDestination::Kind::Refused) return std::unexpected(fail(r, kInvalidArg, "copying"));
+    // When targeting a transient mip buffer (layer-owned memory without write
+    // guards), read directly into the buffer and skip the extra staging copy.
+    // A failed read returns an error before the mip destination is committed,
+    // so any partial bytes written into the transient buffer are never uploaded.
+    if ((options & kMemorySource) == 0 && into->kind == MipDestination::Kind::Buffer) {
+      auto done = into_destination(r, into, n, [&](std::span<u8> out) -> Res<usize> {
+        if (auto ok = read_into(r, out); !ok) return std::unexpected(ok.error());
+        return n;
+      });
+      if (!done) return std::unexpected(fail(r, done.error(), "copying"));
+      return {};
+    }
     // A file read into a title address is the kernel's write, which does not
     // fault into the GPU side's guard (a block guarded again meanwhile made
-    // the read fail with ERROR_INVALID_USER_BUFFER): read beside and copied
-    // in, so the copy faults into the guard like the title's own writes.
+    // the read fail with ERROR_INVALID_USER_BUFFER): read beside into
+    // `scratch.source` and copied in, so the copy faults into the guard like
+    // the title's own writes.
     // The file is read before the title's pages are opened: opened first,
     // they stayed exposed throughout the disk wait, and a write was reported
     // even when no bytes could be read.
-    std::optional<std::vector<u8>> bytes;
+    std::span<const u8> staged;
     if ((options & kMemorySource) == 0) {
-      bytes.emplace(n);
-      if (auto ok = read_into(r, *bytes); !ok) return std::unexpected(fail(r, ok.error(), "reading the plain source"));
+      const std::span<u8> buf = scratch.source.acquire(n);
+      if (auto ok = read_into(r, buf); !ok) return std::unexpected(fail(r, ok.error(), "reading the plain source"));
+      staged = buf;
     }
     auto done = into_destination(r, into, n, [&](std::span<u8> out) -> Res<usize> {
-      if (bytes) {
-        std::memcpy(out.data(), bytes->data(), n);
+      if ((options & kMemorySource) == 0) {
+        std::memcpy(out.data(), staged.data(), n);
       } else if (auto ok = read_into(r, out); !ok) {
         return std::unexpected(ok.error());
       }
@@ -822,9 +900,10 @@ Res<> execute(const Request& r, const std::optional<MipDestination>& into) {
   if (wanted && stored) {
     const auto bytes = stored->bytes();
     if (store::check()) {
-      std::vector<u8> decoded(size), storage;
+      std::vector<u8> decoded(size);
+      WorkerScratch check_scratch;
       std::optional<usize> n;
-      if (auto src = unpacked_source(r, bc, storage))
+      if (auto src = unpacked_source(r, bc, check_scratch))
         if (auto k = unpack(r, bc, tables, *src, decoded)) n = *k;
       wanted->checked(r, bytes,
                       n ? std::optional<std::span<const u8>>(std::span<const u8>(decoded).first(*n)) : std::nullopt);
@@ -835,8 +914,7 @@ Res<> execute(const Request& r, const std::optional<MipDestination>& into) {
       return n;
     });
   }
-  std::vector<u8> storage;
-  const auto source = unpacked_source(r, bc, storage);
+  const auto source = unpacked_source(r, bc, scratch);
   if (!source) return std::unexpected(source.error());
   std::optional<store::Kept> kept;
   auto done = into_destination(r, into, size, [&](std::span<u8> out) -> Res<usize> {
@@ -857,6 +935,7 @@ Res<> execute(const Request& r, const std::optional<MipDestination>& into) {
 void work(Scheduler* s) {
   // Decompression stays below the title's threads.
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+  WorkerScratch scratch;
   std::unique_lock lock(s->mu);
   for (;;) {
     std::optional<Job> job = s->lanes.start();
@@ -865,7 +944,8 @@ void work(Scheduler* s) {
       continue;
     }
     lock.unlock();
-    const auto result = execute(job->request, job->into);
+    const auto result = execute(job->request, job->into, scratch);
+    scratch.trim();
     perf::dstorage_done(job->submitted, job->started, job->request.destination_size);
     // The source's staging is given back before the mip buffer lands, so
     // another queued read can enter staging without waiting for the GPU
@@ -1229,6 +1309,22 @@ void* open_file_as_the_title_for_tests(const Path& path) {
 }
 
 void release_file_for_tests(void* file) { release(static_cast<Instance<File>*>(file)); }
+
+u32 file_refs_for_tests(void* file) {
+  return static_cast<Instance<File>*>(file)->refs.load(std::memory_order_relaxed);
+}
+
+void run_reads_for_tests(std::span<const Request> requests, bool transient, std::span<Hresult> results,
+                         std::span<usize> retained) {
+  WorkerScratch scratch;
+  const MipDestination target{transient ? MipDestination::Kind::Buffer : MipDestination::Kind::Title, 0};
+  for (usize i = 0; i < std::min({requests.size(), results.size(), retained.size()}); ++i) {
+    const auto result = execute(requests[i], target, scratch);
+    results[i] = result ? kOk : result.error();
+    scratch.trim();
+    retained[i] = scratch.source.cap + scratch.packed.cap;
+  }
+}
 
 Hresult read_for_tests(void* file, u64 offset, std::span<u8> out) {
   Request r{};

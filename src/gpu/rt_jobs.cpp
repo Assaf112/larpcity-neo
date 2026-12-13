@@ -250,6 +250,8 @@ void copied(usize list, u64 dest, u64 source, u32 mode) {
       // A compacted structure takes updates as its source did and is not compacted again; a clone keeps the
       // source's flags and compacted size.
       const bool updatable = from.updatable;
+      const u32 build_flags = from.build_flags;
+      const u64 geometry = from.geometry;
       bool compactable = false;
       std::optional<PostSlot> compacted;
       std::optional<PostSlot> updated;
@@ -331,6 +333,8 @@ void copied(usize list, u64 dest, u64 source, u32 mode) {
       s.span = span;
       s.top = top;
       s.updatable = updatable;
+      s.build_flags = build_flags;
+      s.geometry = geometry;
       s.holds = holds;
       s.range = range;
       s.ranges = ranges;

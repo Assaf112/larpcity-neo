@@ -734,3 +734,119 @@ TEST(dstorage_store_stops_adding_at_its_entry_limit) {
   CHECK(usual.entries() == 8);
   CHECK(usual.append(file, fake_request(0x300000, payload.size()), payload) == Outcome::Stored);
 }
+
+// Upstream #5461: a queued read holds a reference on its file object from the
+// enqueue until it has run or is dropped unrun, so the title may let go of its
+// own reference as soon as it has enqueued.
+TEST(dstorage_queued_reads_hold_their_file) {
+  const auto path = check::work_dir() / "larp-dstorage-file-refs.bin";
+  {
+    std::vector<u8> data(64, 7);
+    FILE* f = nullptr;
+    REQUIRE(_wfopen_s(&f, path.c_str(), L"wb") == 0);
+    std::fwrite(data.data(), 1, data.size(), f);
+    std::fclose(f);
+  }
+  void* file = dd::open_file_for_tests(path, false);
+  REQUIRE(file != nullptr);
+  CHECK(dd::file_refs_for_tests(file) == 1);
+  void* a = make_queue();
+  void* b = make_queue();
+  u8 out[2][16] = {};
+  ds::Request r{};
+  r.source = file;
+  r.source_size = 16;
+  r.destination = out[0];
+  r.destination_size = 16;
+  enqueue(a, r);
+  r.destination = out[1];
+  enqueue(b, r);
+  CHECK(dd::file_refs_for_tests(file) == 3);
+  // A memory source is no file: nothing is counted for it.
+  u8 memory[16] = {};
+  ds::Request m{};
+  m.options = ds::kMemorySource;
+  m.source = memory;
+  m.source_size = 16;
+  m.destination = out[1];
+  m.destination_size = 16;
+  enqueue(b, m);
+  CHECK(dd::file_refs_for_tests(file) == 3);
+  // The first queue's read starts (held: no worker has it); the second
+  // queue is closed with its read unsubmitted, which lets go of it.
+  REQUIRE(dd::submit_and_start_for_tests(a));
+  CHECK(dd::file_refs_for_tests(file) == 3);
+  close_queue(b);
+  CHECK(dd::file_refs_for_tests(file) == 2);
+  dd::finish_for_tests(std::nullopt);
+  CHECK(dd::file_refs_for_tests(file) == 1);
+  dd::release_file_for_tests(file);
+  release(a);
+  release(b);
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+}
+
+// dstorage.rs `queue_priority_preserves_all_four_console_classes` and
+// `realtime_lane_has_its_own_virtual_clock_after_high_starts` (upstream #4014).
+TEST(dstorage_realtime_priority_is_a_class_of_its_own) {
+  CHECK(dd::class_of(-1) == 0 && dd::class_of(0) == 1 && dd::class_of(1) == 2 && dd::class_of(2) == 3);
+  CHECK(dd::class_of(-100) == 0 && dd::class_of(100) == 3);
+  dd::TestLanes lanes(32 * kMiB);
+  lanes.add_lane(1, 1, 8);
+  lanes.add_lane(2, 1, 8);
+  lanes.add_lane(3, 2, 8);
+  lanes.push_read(1, 1 << 20);
+  lanes.push_read(2, 1 << 20);
+  lanes.push_read(3, 1 << 20);
+  // The first high request ties at virtual time zero and starts first. Once
+  // high's class clock has moved, real-time starts before the other high
+  // lane; with three classes the two were one.
+  const auto high = lanes.start();
+  REQUIRE(high.has_value());
+  CHECK(high->lane == 1);
+  lanes.finish(high->handle);
+  const auto realtime = lanes.start();
+  REQUIRE(realtime.has_value());
+  CHECK(realtime->lane == 3);
+  lanes.finish(realtime->handle);
+}
+
+TEST(dstorage_worker_reuses_only_complete_reads_and_bounds_retention) {
+  const auto path = check::work_dir() / "larp-worker-reads.bin";
+  FILE* f = nullptr;
+  REQUIRE(_wfopen_s(&f, path.c_str(), L"wb") == 0);
+  const u8 src[] = {1, 2, 3, 4, 5, 6, 7, 8};
+  const auto written = std::fwrite(src, 1, sizeof src, f);
+  std::fclose(f);
+  REQUIRE(written == sizeof src);
+  void* file = dd::open_file_for_tests(path, false);
+  REQUIRE(file != nullptr);
+  for (const bool transient : {false, true}) {
+    ds::Request reads[4]{};
+    u8 out[3][8]{};
+    std::vector<u8> large((1u << 20) + 1, 0);
+    Hresult results[4]{};
+    usize retained[4]{};
+    for (usize i = 0; i < 4; ++i) {
+      auto& r = reads[i];
+      r.source = file;
+      r.destination = i == 3 ? large.data() : out[i];
+      r.source_size = i == 3 ? static_cast<u32>(large.size()) : i == 1 ? 2u : 8u;
+      r.destination_size = r.source_size;
+      r.offset = i == 1 ? 4u : i == 2 ? 6u : 0u;
+    }
+    dd::run_reads_for_tests(reads, transient, results, retained);
+    CHECK(results[0] == 0 && results[1] == 0);
+    CHECK(results[2] == ds::kEndOfFile && results[3] == ds::kEndOfFile);
+    CHECK(std::memcmp(src, out[0], sizeof src) == 0);
+    CHECK(out[1][0] == 5 && out[1][1] == 6 && out[1][2] == 0);
+    if (!transient) CHECK(out[2][0] == 0 && out[2][1] == 0);
+    CHECK(retained[0] == (transient ? 0u : 8u));
+    CHECK(retained[1] == retained[0] && retained[2] == retained[0]);
+    CHECK(retained[3] == 0);
+  }
+  dd::release_file_for_tests(file);
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+}

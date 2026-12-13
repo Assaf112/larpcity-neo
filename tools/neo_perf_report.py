@@ -45,7 +45,9 @@ WAIT = re.compile(r"waited for its pipeline in play ms=(\d+)")
 BUILD = re.compile(r"larp build (\S+)")
 ADAPTER = re.compile(r"selected high-performance adapter adapter=\"?(.+?)\"? vendor=")
 QUEUED = re.compile(r"^(\S+?)Z? .*creations in earlier runs are queued listed=(\d+)")
-MADE = re.compile(r"^(\S+?)Z? .*every queued one is made.*?loaded_with_blob=(\d+).*?workers_making_s=([\d.]+)")
+MADE = re.compile(r"^(\S+?)Z? .*every queued one is made.*?loaded_with_blob=(\d+)")
+WORKERS = re.compile(r"\bworkers_making_s=([\d.]+)")
+CACHE_COUNTS = re.compile(r"\b(created_without_blob|shared_live|skipped_with_blob|shader_cache_hits|shader_cache_misses)=(\d+)")
 STAMP = re.compile(r"T(\d+):(\d+):([\d.]+)")
 
 # A window is card-limited where a thread of ours stood this share of the frame waiting for the card.
@@ -73,7 +75,7 @@ def analyze(log_text: str, draws: int = 1500) -> dict:
     refusals: list[int] = []
     waits: list[int] = []
     build = adapter = None
-    queued_at = start = None
+    queued_at = start = counts = None
     heap_line = perf_lines = 0
     for raw in log_text.splitlines():
         line = ANSI.sub("", raw)
@@ -110,15 +112,25 @@ def analyze(log_text: str, draws: int = 1500) -> dict:
             continue
         if m := QUEUED.search(line):
             queued_at = seconds(m.group(1))
+            counts = None
             continue
-        if (m := MADE.search(line)) and start is None:
-            at = seconds(m.group(1))
-            blobs = int(m.group(2))
-            start = {
-                "seconds": round(at - queued_at, 1) if at is not None and queued_at is not None else None,
-                "loaded_with_blob": blobs,
-                "worker_ms_per_blob": round(1000 * float(m.group(3)) / blobs, 1) if blobs else None,
-            }
+        # Test 9 splits counts and timings across two records. Older logs use one.
+        if start is None and "every queued one is made" in line:
+            if m := MADE.search(line):
+                at = seconds(m.group(1))
+                counts = {
+                    "seconds": round(at - queued_at, 1) if at is not None and queued_at is not None else None,
+                    "loaded_with_blob": int(m.group(2)),
+                }
+            if counts is not None:
+                counts.update({name: int(value) for name, value in CACHE_COUNTS.findall(line)})
+                if m := WORKERS.search(line):
+                    blobs = counts["loaded_with_blob"]
+                    compiled = counts.get("created_without_blob", 0)
+                    counts["worker_ms_per_blob"] = (
+                        round(1000 * float(m.group(1)) / blobs, 1) if blobs and not compiled else None
+                    )
+                    start = counts
             continue
         if m := PAGER.search(line):
             refusals.append(int(m.group(1)))
@@ -261,10 +273,15 @@ def render_text(report: dict) -> str:
         ]
     start = report["start"]
     if start:
-        lines.append(
-            f"  start: {n(start['seconds'], ' s')} for the queued pipelines, {start['loaded_with_blob']} from "
-            f"blobs at {n(start['worker_ms_per_blob'], ' ms')} of worker time each"
-        )
+        summary = f"  start: {n(start['seconds'], ' s')} for the queued pipelines, {start['loaded_with_blob']} from blobs"
+        if "created_without_blob" in start:
+            summary += f", {start['created_without_blob']} created without a blob"
+        if start["worker_ms_per_blob"] is not None:
+            summary += f", {n(start['worker_ms_per_blob'], ' ms')} of worker time per blob"
+        lines.append(summary)
+        if "shader_cache_hits" in start:
+            misses = start.get("shader_cache_misses", "unreported")
+            lines.append(f"  shader cache: {start['shader_cache_hits']} hits, {misses} misses")
     for finding in report["findings"]:
         lines.append(f"  [{finding['code']}] {finding['message']}")
     return "\n".join(lines)

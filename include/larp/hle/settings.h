@@ -48,8 +48,8 @@ struct Layer {
   void (*reflex_set)(u8 mode) = nullptr;
   // antilag::set (the AMD flavor's layer): Anti-Lag 2 on or off.
   void (*antilag_set)(bool on) = nullptr;
-  // frame::setting_rate (the AMD flavor's layer): the frame-rate cap the title's settings block takes, so
-  // the frame clock follows a cap of 120 or 240.
+  // frame::setting_rate (the AMD flavor's layer), frame::set_cap (the C++ one): the frame-rate cap the title's
+  // settings block takes, so the frame clock follows a cap of 120 or 240, or one changed in a run.
   void (*frame_setting_rate)(u32 rate) = nullptr;
   // dlssfg::ask: the pictures made to each of the title's frames.
   u32 (*dlssfg_ask)(u32 count) = nullptr;

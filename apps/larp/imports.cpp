@@ -25,6 +25,7 @@
 #include "larp/ffi/gpu_rust_amd.h"
 #endif
 #include "larp/ffi/gpu_rust_runtime.h"
+#include "larp/gpu/frame.h"
 #include "layer_cpp.h"
 #endif
 #if defined(LARP_GPU_LAYER) && !defined(LARP_RUST_GPU)
@@ -163,6 +164,12 @@ void install_runtime() {
 #if defined(LARP_FLAVOR_AMD)
       .antilag_set = &larp_rs_antilag_set,
       .frame_setting_rate = &larp_rs_frame_setting_rate,
+#elif defined(LARP_CPP_GPU)
+      // The C++ layer's clock; the Rust release's has no such call.
+      .frame_setting_rate =
+          [](u32 rate) {
+            if (layer::cpp()) gpu::frame::set_cap(rate);
+          },
 #endif
       .dlssfg_ask = &LARP_RS(dlssfg_ask),
       .dlss_ask_upscaler = &LARP_RS(dlss_ask_upscaler),

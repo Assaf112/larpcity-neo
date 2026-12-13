@@ -1144,6 +1144,7 @@ TEST(apu_worker_with_a_queueing_and_a_dequeueing_thread) {
   constexpr u32 kCapacity = 8;
   apu::Connection* c = connect(1, kCapacity, 0, &out);
   REQUIRE(c != nullptr);
+  (void)apu::detail::take_figures();
   constexpr u32 kCommands = 5000;
   std::atomic<u32> in_order{0};
   u32 bad_counts = 0;  // Only the reader writes this, checked after join.
@@ -1181,7 +1182,7 @@ TEST(apu_worker_with_a_queueing_and_a_dequeueing_thread) {
   // The worker records timing after publishing its result.
   CHECK(apu::XApuDisconnect(c) == 0);
   const apu::detail::Figures figures = apu::detail::take_figures();
-  CHECK(figures.worker_commands >= kCommands);
+  CHECK(figures.worker_commands == kCommands);
   CHECK(figures.calls >= kCommands);
   apu::set_decoder({});
 }

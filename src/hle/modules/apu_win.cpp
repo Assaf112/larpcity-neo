@@ -168,6 +168,8 @@ void say_figures() {
     g_figures.said.compare_exchange_strong(last, now, std::memory_order_relaxed);
     return;
   }
+  // A different connection can publish a newer timestamp after we read now.
+  if (now <= last) return;
   const double seconds = thread::ticks_to_ns(now - last) / 1e9;
   if (seconds < 60.0 || !g_figures.said.compare_exchange_strong(last, now, std::memory_order_relaxed)) return;
   const Spent::Taken caller = g_figures.caller.take();
@@ -796,6 +798,9 @@ u32 XApuGetResultCount(Connection* handle, u32* total) {
 namespace detail {
 
 Figures take_figures() noexcept {
+  // Explicit collection by a test or benchmark starts a new reporting
+  // interval. An old minute deadline must not consume a fresh burst.
+  g_figures.said.store(thread::ticks(), std::memory_order_relaxed);
   const Spent::Taken caller = g_figures.caller.take();
   const Spent::Taken worker = g_figures.worker.take();
   const Spent::Taken waited = g_figures.waited.take();

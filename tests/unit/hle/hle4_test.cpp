@@ -1675,26 +1675,12 @@ TEST(dsp_worker_bounds_a_burst_and_writes_nothing_after_deactivation) {
   CHECK(dsp::XDspSubmitCommand(stream, &command, &ticket) == 0);
   CHECK(ticket == 1);
   REQUIRE(dsp_done(status, 1));
-  // The minutes' figures line (say_figures, dsp_win.cpp) and this take draw
-  // on the one process-wide counter, and the line can take the burst between
-  // its running and here. It does so at most once a minute (its own `said`
-  // guard), so a burst after the one it took is whole; the worker also
-  // counts a block just after completing it, so keep taking until the burst
-  // is counted or the tries run out.
-  u64 counted = 0;
-  for (int attempt = 0; attempt < 3 && counted < 200; ++attempt) {
-    if (attempt > 0) {
-      for (u32 b = 0; b < 200; ++b) CHECK(dsp::XDspSubmitCommand(stream, &command, &ticket) == 0);
-      REQUIRE(dsp_done(status, ticket));
-    }
-    for (int k = 0; k < 10000 && counted < 200; ++k) {
-      counted += dsp::detail::take_figures().worker_blocks;
-      if (counted < 200) Sleep(0);
-    }
-  }
-  CHECK(counted >= 200);
   CHECK(dsp::XDspDeactivate(stream) == 0);
+  // Counters are updated after completion, even for a deactivated stream.
+  // Join the worker before checking the exact count for this single run.
   CHECK(dsp::XDspDisconnect(connection) == 0);
+  const dsp::detail::Figures figures = dsp::detail::take_figures();
+  CHECK(figures.worker_blocks == 203);
 }
 
 // Upstream #5534 (audio.rs `step_output_address_rejects_u32_overflow_wraparound`,

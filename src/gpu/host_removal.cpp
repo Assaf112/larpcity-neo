@@ -177,7 +177,9 @@ void reset_target_views_for_tests() noexcept { views().let_go(); }
 
 }  // namespace detail
 
-std::string removal_data(const Host& host, std::span<const list::HostList* const> runs) {
+namespace {
+
+std::string collect_removal_data(const Host& host, std::span<const list::HostList* const> runs, bool lookup_ranges) {
   if (!c().has_dred(host.device)) {
     // vkd3d-proton has only the settings, as stubs: no data.
     return c().dred_on() ? std::string("; no device-removed data from this D3D12") : std::string();
@@ -207,8 +209,11 @@ std::string removal_data(const Host& host, std::span<const list::HostList* const
       }
       if (!names.empty()) text += std::format("; {} {}", what, debug_list(names));
     }
-    text += c().shadow_near(va);
-    text += c().near_heaps(va);
+    // A failing upload or descriptor creation can still own one of these locks.
+    if (lookup_ranges) {
+      text += c().shadow_near(va);
+      text += c().near_heaps(va);
+    }
   }
   // The plain output: the extended one (with marker texts) came back without stopped lists on this host.
   const std::expected<D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT, WinError> crumbs = c().breadcrumbs(host.device);
@@ -242,6 +247,19 @@ std::string removal_data(const Host& host, std::span<const list::HostList* const
   for (const D3D12_AUTO_BREADCRUMB_NODE* p = crumbs->pHeadAutoBreadcrumbNode; p != nullptr; p = p->pNext) {
     const u32 done = p->pLastBreadcrumbValue != nullptr ? *p->pLastBreadcrumbValue : 0;
     if (done < p->BreadcrumbCount && p->pCommandHistory != nullptr) {
+      // DRED retains the last 64K operations in a ring, even as the count
+      // keeps increasing. Once wrapped, marker ordinals no longer line up
+      // with our notes. Report only a retained op, never an overwritten one.
+      constexpr u32 kHistory = 65536;
+      if (p->BreadcrumbCount > kHistory) {
+        text += std::format("; a list stopped at command {} of {}", done, p->BreadcrumbCount);
+        if (done < p->BreadcrumbCount - kHistory) {
+          text += " (history overwritten)";
+        } else {
+          text += std::format(" (op {} in wrapped history)", static_cast<i32>(p->pCommandHistory[done % kHistory]));
+        }
+        continue;
+      }
       const std::span<const i32> history(reinterpret_cast<const i32*>(p->pCommandHistory), p->BreadcrumbCount);
       text += std::format("; a list stopped at command {} of {} (op {})", done, p->BreadcrumbCount, history[done]);
       const std::optional<usize> run = run_of(runs, p->pCommandList);
@@ -267,6 +285,14 @@ std::string removal_data(const Host& host, std::span<const list::HostList* const
   }
   return text;
 }
+
+}  // namespace
+
+std::string removal_data(const Host& host, std::span<const list::HostList* const> runs) {
+  return collect_removal_data(host, runs, true);
+}
+
+std::string early_removal_data(const Host& host) { return collect_removal_data(host, {}, false); }
 
 std::optional<std::string> log_messages(const Host& host) {
   void* queue = host.messages;

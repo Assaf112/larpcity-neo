@@ -54,6 +54,61 @@ TEST(gpu_host_removal_no_dred) {
   ho::set_removal_calls(saved);
 }
 
+TEST(gpu_host_removal_early_fault_avoids_range_locks) {
+  const ho::RemovalCalls saved = ho::removal_calls();
+  ho::RemovalCalls k;
+  k.has_dred = [](ID3D12Device*) { return true; };
+  k.page_fault = [](ID3D12Device*) -> std::optional<D3D12_DRED_PAGE_FAULT_OUTPUT1> {
+    D3D12_DRED_PAGE_FAULT_OUTPUT1 out{};
+    out.PageFaultVA = 0x1234;
+    return out;
+  };
+  k.breadcrumbs = [](ID3D12Device*) -> std::expected<D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT, ho::WinError> {
+    return D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT{};
+  };
+  g_said.clear();
+  k.shadow_near = [](u64) { g_said.push_back("shadow"); return std::string(); };
+  k.near_heaps = [](u64) { g_said.push_back("heap"); return std::string(); };
+  ho::set_removal_calls(k);
+  ho::Host host;
+  const std::string early = ho::early_removal_data(host);
+  CHECK(early.find("page fault at 0x1234") != std::string::npos);
+  CHECK(early.find("breadcrumbs") != std::string::npos);
+  CHECK(g_said.empty());
+  CHECK(ho::removal_data(host, {}) == early);
+  CHECK(g_said == (std::vector<std::string>{"shadow", "heap"}));
+  ho::set_removal_calls(saved);
+}
+
+TEST(gpu_host_removal_wrapped_history) {
+  const ho::RemovalCalls saved = ho::removal_calls();
+  static UINT done;
+  ho::RemovalCalls k;
+  k.has_dred = [](ID3D12Device*) { return true; };
+  k.page_fault = [](ID3D12Device*) -> std::optional<D3D12_DRED_PAGE_FAULT_OUTPUT1> { return std::nullopt; };
+  k.breadcrumbs = [](ID3D12Device*) -> std::expected<D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT, ho::WinError> {
+    static const D3D12_AUTO_BREADCRUMB_OP ops[65536] = {D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER};
+    static D3D12_AUTO_BREADCRUMB_NODE node{};
+    node.pLastBreadcrumbValue = &done;
+    node.BreadcrumbCount = 65537;
+    node.pCommandHistory = ops;
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT out{};
+    out.pHeadAutoBreadcrumbNode = &node;
+    return out;
+  };
+  ho::set_removal_calls(k);
+  ho::Host host;
+  done = 0;
+  CHECK(ho::removal_data(host, {}).find("0 of 65537 (history overwritten)") != std::string::npos);
+  done = 1;
+  CHECK(ho::removal_data(host, {}).find("1 of 65537 (op 0 in wrapped history)") != std::string::npos);
+  done = 65536;
+  CHECK(ho::removal_data(host, {}).find("65536 of 65537 (op 15 in wrapped history)") != std::string::npos);
+  done = 65537;
+  CHECK(ho::removal_data(host, {}).find("stopped") == std::string::npos);
+  ho::set_removal_calls(saved);
+}
+
 TEST(gpu_host_removal_log_messages_first_error) {
   const ho::RemovalCalls saved = ho::removal_calls();
   ho::RemovalCalls k;

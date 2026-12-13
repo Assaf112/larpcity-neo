@@ -88,6 +88,9 @@ void set_removal_calls(const RemovalCalls& calls) noexcept;
 // memory copy below it; per list that did not finish, the command it stopped at and the commands in flight there
 // (or, for a list that never started, its pipelines). Empty without that data (or a note that the D3D12 has none).
 [[nodiscard]] std::string removal_data(const Host& host, std::span<const list::HostList* const> runs);
+// Copy, upload and view errors can arrive while managing the very ranges a normal report would look up.
+// This path asks DRED directly, without consulting the renderer's allocation and command-list tables.
+[[nodiscard]] std::string early_removal_data(const Host& host);
 // Host::log_messages: the debug layer's messages into our log (the queue emptied); the first error among them.
 std::optional<std::string> log_messages(const Host& host);
 // Host::target_views: this thread's own heaps' starts, (render target, depth), made at its first call.

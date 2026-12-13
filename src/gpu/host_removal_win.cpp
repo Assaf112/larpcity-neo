@@ -110,7 +110,7 @@ void fill_removal_hooks() noexcept {
   ReportHooks& report = report_hooks();
   report.removal_data = []() -> std::string {
     const Host* h = host_if_initialized();
-    return h != nullptr ? removal_data(*h, {}) : std::string();
+    return h != nullptr ? early_removal_data(*h) : std::string();
   };
   report.log_messages = []() -> std::optional<std::string> {
     const Host* h = host_if_initialized();

@@ -192,6 +192,20 @@ struct Host {
     bool bounds = false;
     bool blackwell = false;
     std::optional<u32> version;
+    // D3D12_FORMAT_SUPPORT1 belongs to this device. A failed query must not poison later requests.
+    std::array<std::atomic<u64>, 256> support_by_format{};
+    template <class Ask>
+    u32 format_support(u32 format, Ask ask) {
+      if (format >= support_by_format.size()) return ask().value_or(0);
+      constexpr u64 kKnown = u64{1} << 32;
+      auto& slot = support_by_format[format];
+      const u64 prior = slot.load(std::memory_order_relaxed);
+      if (prior & kKnown) return static_cast<u32>(prior);
+      const std::optional<u32> support = ask();
+      // Concurrent first queries return the same flags. No other state is published here.
+      if (support) slot.store(kKnown | *support, std::memory_order_relaxed);
+      return support.value_or(0);
+    }
   };
   Answers answers;
 

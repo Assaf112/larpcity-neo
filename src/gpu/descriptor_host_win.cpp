@@ -14,6 +14,8 @@
 #include "larp/core/log.h"
 #include "larp/gpu/formats.h"
 #include "larp/gpu/frame.h"
+#include "larp/gpu/host.h"
+#include "larp/gpu/host_memory.h"
 #include "larp/gpu/perf_flags.h"
 #include "larp/gpu/sampler.h"
 
@@ -342,22 +344,23 @@ std::pair<u64, u32> shadow_host_shape(const Shadow& shadow) {
 
 bool typeless(u32 f) noexcept { return formats::family(f) == f && formats::family(f + 1) == f; }
 
-// Whether the host supports typed unordered access views in `format`.
+// Typed buffer checks adapted from jfm1894's #320 (upstream #4179). Never share answers across devices.
+u32 format_support(ID3D12Device* dev, u32 format) {
+  if (dev == nullptr) return 0;
+  const auto ask = [dev, format]() -> std::optional<u32> {
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT asked{};
+    asked.Format = static_cast<DXGI_FORMAT>(format);
+    if (FAILED(dev->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &asked, sizeof asked))) return std::nullopt;
+    return static_cast<u32>(asked.Support1);
+  };
+  auto* const owner = ::larp::gpu::host::host_if_initialized();
+  if (owner != nullptr && owner->device == dev) return owner->answers.format_support(format, ask);
+  return ask().value_or(0);
+}
+
+// Texture UAVs always require the typed UAV bit, including on Wine.
 bool typed_store(u32 format) {
-  static std::mutex mu;
-  static std::vector<std::pair<u32, bool>> known;
-  std::lock_guard lock(mu);
-  for (const auto& [f, ok] : known)
-    if (f == format) return ok;
-  D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
-  support.Format = static_cast<DXGI_FORMAT>(format);
-  ID3D12Device* const dev = device();
-  // A plain query into a struct of its size.
-  const bool ok = dev != nullptr &&
-                  SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof support)) &&
-                  (support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0;
-  known.emplace_back(format, ok);
-  return ok;
+  return (format_support(device(), format) & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) != 0;
 }
 
 // Whether an unordered view in `format` can be made (any other view can): a
@@ -538,7 +541,11 @@ std::optional<MadeView> buffer_srv_on(const Shadow& shadow, u64 address, D3D12_S
                   log_arg("width", width));
     return std::nullopt;
   }
-  if (!buffer_view_ok(static_cast<u32>(desc.Format), first, count, stride, raw, width)) {
+  ID3D12Device* const dev = device();
+  if (dev == nullptr) return std::nullopt;
+  const u32 host_format = static_cast<u32>(desc.Format);
+  if (!buffer_view_ok(host_format, first, count, stride, raw, width) ||
+      (!raw && stride == 0 && !buffer_support_ok(format_support(dev, host_format), false, false))) {
     g_refused_views.fetch_add(1, std::memory_order_relaxed);
     LARP_LOG_ONCE(Warn, "gpu", "buffer view: the host would refuse it, left null",
                   log_arg("format", static_cast<u32>(desc.Format)), log_arg("first", first), log_arg("count", count),
@@ -548,8 +555,6 @@ std::optional<MadeView> buffer_srv_on(const Shadow& shadow, u64 address, D3D12_S
   // The console has no component mapping; one the host does not know is the default's.
   if (desc.Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING)
     desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-  ID3D12Device* const dev = device();
-  if (dev == nullptr) return std::nullopt;
   // The bytes of an element, as buffer_view_ok took them.
   const u64 bytes = raw ? 4 : stride > 0 ? u64{stride} : element_bytes(static_cast<u32>(desc.Format));
   ID3D12Resource* const on = on_grid ? on_grid.get() : shadow_buffer(shadow);
@@ -624,15 +629,18 @@ std::optional<MadeView> buffer_uav(u64 address, u64 len, D3D12_UNORDERED_ACCESS_
                   log_arg("width", width));
     return std::nullopt;
   }
-  if (!buffer_view_ok(static_cast<u32>(desc.Format), first, count, stride, raw, width)) {
+  ID3D12Device* const dev = device();
+  if (dev == nullptr) return std::nullopt;
+  const u32 host_format = static_cast<u32>(desc.Format);
+  if (!buffer_view_ok(host_format, first, count, stride, raw, width) ||
+      (!raw && stride == 0 &&
+       !buffer_support_ok(format_support(dev, host_format), true, ::larp::gpu::host::on_wine()))) {
     g_refused_views.fetch_add(1, std::memory_order_relaxed);
     LARP_LOG_ONCE(Warn, "gpu", "unordered buffer view: the host would refuse it, left null",
                   log_arg("format", static_cast<u32>(desc.Format)), log_arg("first", first), log_arg("count", count),
                   log_arg("stride", stride), log_arg("raw", raw), log_arg("width", width));
     return std::nullopt;
   }
-  ID3D12Device* const dev = device();
-  if (dev == nullptr) return std::nullopt;
   ID3D12Resource* const on = shadow_buffer(shadow);
   // A live buffer and a slot of our heap.
   dev->CreateUnorderedAccessView(on, nullptr, &desc, cpu_handle(at));
@@ -1001,6 +1009,12 @@ bool buffer_view_ok(u32 format, u64 first, u32 count, u32 stride, bool raw, u64 
   const u64 last = first + count;
   if (last > most / element) return false;
   return last * element <= width;
+}
+
+bool buffer_support_ok(u32 support, bool uav, bool wine) noexcept {
+  u32 needed = D3D12_FORMAT_SUPPORT1_BUFFER;
+  if (uav && !wine) needed |= D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
+  return (support & needed) == needed;
 }
 
 u32 elements_inside(u64 first, u32 count, u64 element, u64 width) noexcept {

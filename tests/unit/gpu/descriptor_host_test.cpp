@@ -26,6 +26,7 @@
 #include "larp/gpu/descriptor.h"
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/device.h"
+#include "larp/gpu/host.h"
 
 using namespace larp;
 namespace ob = larp::gpu::object;
@@ -113,6 +114,41 @@ TEST(gpu_descriptor_host_what_the_host_takes_for_a_buffer_view) {
   CK(dh::constant_bytes(257) == 512 && dh::constant_bytes(1 << 20) == 64 << 10);
   CK(dh::typeless_as_float(1) == 2u && dh::typeless_as_float(5) == 6u && dh::typeless_as_float(15) == 16u);
   CK(dh::typeless_as_float(39) == 41u && !dh::typeless_as_float(27) && !dh::typeless_as_float(41));
+}
+
+TEST(gpu_descriptor_host_typed_buffer_support) {
+  constexpr u32 buffer = D3D12_FORMAT_SUPPORT1_BUFFER;
+  constexpr u32 typed = D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
+  for (const bool wine : {false, true}) {
+    CK(!dh::buffer_support_ok(0, false, wine) && !dh::buffer_support_ok(typed, true, wine));
+    CK(dh::buffer_support_ok(buffer, false, wine));
+    CK(dh::buffer_support_ok(buffer, true, wine) == wine);
+    CK(dh::buffer_support_ok(buffer | typed, true, wine));
+  }
+  // Element size alone is insufficient for a depth or sRGB buffer view.
+  for (const auto f : {DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB}) {
+    CK(dh::buffer_view_ok(f, 0, 16, 0, false, 4096));
+    CK(!dh::buffer_support_ok(D3D12_FORMAT_SUPPORT1_TEXTURE2D, false, false));
+  }
+}
+
+TEST(gpu_descriptor_host_format_support_is_device_local) {
+  gpu::host::Host::Answers first, second;
+  constexpr u32 f = DXGI_FORMAT_R32_FLOAT;
+  constexpr u32 flags = u32{D3D12_FORMAT_SUPPORT1_BUFFER} | u32{D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW};
+  unsigned calls = 0;
+  const auto ask = [&](std::optional<u32> reply) {
+    ++calls;
+    return reply;
+  };
+  CK(first.format_support(f, [&] { return ask(std::nullopt); }) == 0 && calls == 1);
+  CK(first.format_support(f, [&] { return ask(flags); }) == flags && calls == 2);
+  CK(first.format_support(f, [&] { return ask(0); }) == flags && calls == 2);
+  CK(second.format_support(f, [&] { return ask(0); }) == 0 && calls == 3);
+  CK(second.format_support(f, [&] { return ask(flags); }) == 0 && calls == 3);
+  CK(first.format_support(f + 1, [&] { return ask(0); }) == 0 && calls == 4);
+  CK(first.format_support(256, [&] { return ask(flags); }) == flags && calls == 5);
+  CK(first.format_support(~u32{0}, [&] { return ask(std::nullopt); }) == 0 && calls == 6);
 }
 
 TEST(gpu_descriptor_host_the_memory_a_buffer_view_reads) {

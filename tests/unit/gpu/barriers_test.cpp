@@ -100,6 +100,20 @@ TEST(gpu_barriers_global_barriers_the_host_takes_and_the_waits) {
   CHECK(!(Global{{1, 1}, {br::kAccessCommon, 0x80}}.global_takes()));
   CHECK((Global{{1, 1}, {0x80, br::kAccessCommon}}.global_takes()));
   CHECK(!(Global{{1, 1}, {kNoAccess, br::kAccessCommon}}.global_takes()));
+  // To any access: from what the common layout holds and from a buffer's bits (an index buffer's), not from another
+  // layout's (upstream larp #2911: a render target, depth written or read, a resolve's destination).
+  CHECK((Global{{1, 1}, {0x10, br::kAccessCommon}}.global_takes()));
+  CHECK((Global{{1, 1}, {0xc00, br::kAccessCommon}}.global_takes()));
+  CHECK((Global{{1, 1}, {0x2, br::kAccessCommon}}.global_takes()));
+  for (const u32 before : {0x8u, 0x20u, 0x40u, 0x1000u, 0x8u | 0x80u})
+    CHECK(!(Global{{1, 1}, {before, br::kAccessCommon}}.global_takes()));
+  {
+    br::detail::Read depth;
+    depth.kept.push_back(Global{{0x2, 0x1}, {0x20, br::kAccessCommon}});
+    depth.host_access();
+    CHECK(depth.any_access == 1 && depth.kept.size() == 1);
+    CHECK((depth.kept[0] == Global{{0x2, 0x1}, {br::kAccessCommon, br::kAccessCommon}}));
+  }
   CHECK(!(Global{{1, 1}, {0x80, kNoAccess}}.global_takes()));
   CHECK(!(Global{{1, 1}, {0x20, 0x80}}.global_takes()));   // depth write to shader resource: two layouts
   CHECK((Global{{1, 1}, {0x400, 0x800}}.global_takes()));   // both the common layout's

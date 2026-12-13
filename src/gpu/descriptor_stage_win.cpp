@@ -120,6 +120,16 @@ struct KeptView {
   std::atomic<u64> used{0};
 
   KeptView(u32 slot, u32 index, host::Kept resource, View v) : staged(slot, index, std::move(resource)), view(std::move(v)) {}
+  // The slot's descriptor still names the resource. It is made null here,
+  // while this view holds both: ~Staged then gives the slot to other threads
+  // and lets the resource go, and a shader that reads the slot before it is
+  // used again would read released memory (upstream larp #5145).
+  ~KeptView() {
+    Heap* const h = heap();
+    if (h == nullptr || !staged.resource) return;
+    host::null_for_retired(view, cpu(*h, staged.slot), staged.resource.get());
+    host::write_shift(h->shifts.get(), staged.index, 0);
+  }
 };
 
 // A view of per-frame memory in a slot of a set.
@@ -180,7 +190,13 @@ class Ended {
     g_sets[2].fetch_add(1, std::memory_order_relaxed);
     g_sets[3].fetch_add(inner.slots.size(), std::memory_order_relaxed);
     if (Heap* const h = heap(); h != nullptr && !inner.slots.empty()) {
-      for (const u32 slot : inner.slots) h->framed[slot].store(nullptr, std::memory_order_relaxed);
+      for (const std::shared_ptr<Framed>& f : inner.framed) {
+        // As ~KeptView. (These views are of placed memory, described in the
+        // view itself: no title object is asked.)
+        host::null_for(f->view, cpu(*h, f->slot));
+        host::write_shift(h->shifts.get(), f->index, 0);
+        h->framed[f->slot].store(nullptr, std::memory_order_relaxed);
+      }
       const std::lock_guard lock(h->free_mu);
       h->free.insert(h->free.end(), inner.slots.begin(), inner.slots.end());
     }

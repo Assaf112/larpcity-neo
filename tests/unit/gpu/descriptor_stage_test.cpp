@@ -12,6 +12,7 @@
 
 #include "check.h"
 #include "larp/gpu/descriptor_stage.h"
+#include "larp/gpu/frame.h"
 
 using namespace larp;
 namespace ds = larp::gpu::descriptor;
@@ -44,6 +45,87 @@ bool host_device() {
   if (create == nullptr) return false;
   return SUCCEEDED(create(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), reinterpret_cast<void**>(&g_device))) &&
          g_device != nullptr;
+}
+
+// Exercise both retirement paths on a real buffer. Stamp the old and new shifts
+// separately. A slot stays populated until the last list that could see it
+// has ended, even when lists finish out of order.
+void check_retired_views(const dh::Shifts* shifts, const u32* card) {
+  static ID3D12Resource* g_buffer = nullptr;
+  const D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN,
+                                    1, 1};
+  D3D12_RESOURCE_DESC rd{};
+  rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  rd.Width = 4096;
+  rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
+  rd.SampleDesc.Count = 1;
+  rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  RQ(SUCCEEDED(g_device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                 __uuidof(ID3D12Resource), reinterpret_cast<void**>(&g_buffer))));
+  const dh::Kept owner = dh::Kept::adopt(g_buffer);
+  dh::HostHooks host_hooks;
+  host_hooks.device = [] { return g_device; };
+  // Every title address is found in the one copy, at its start.
+  static const int copy = 0;
+  host_hooks.shadow_found = host_hooks.shadow_find = [](u64, u64) { return dh::Shadow(&copy, [](const void*) {}); };
+  host_hooks.shadow_buffer = [](const void*) { return g_buffer; };
+  host_hooks.shadow_host_shape = [](const void*, u64* width, u32* flags) { *width = 4096, *flags = 0; };
+  dh::set_host_hooks(host_hooks);
+  static u64 told = 1;
+  st::StageHooks hooks;
+  hooks.host_retire_release = [](dh::Kept) { ++g_retired; };
+  hooks.regions_told = [] { return ++told; };
+  // Views of memory in here are per-frame sets' views, others kept ones.
+  hooks.regions_graphics_heap = [] { return std::vector<std::pair<u64, u64>>{{0x5100'0000, 0x5200'0000}}; };
+  st::set_stage_hooks(hooks);
+
+  // The record of a structured view of a buffer the title placed at `address`, as a slot of the title's holds it.
+  const auto record_at = [](u32 address) {
+    ds::Placed placed;
+    placed.resource[0] = 1;
+    placed.resource[4] = 0x1000;
+    placed.desc[1] = 1;
+    placed.desc[2] = 0x1688;
+    placed.desc[6] = 4;
+    placed.desc[7] = 16;
+    placed.desc[10] = address;
+    alignas(32) std::array<u32, 8> slot{};
+    ds::write_mip_view(reinterpret_cast<u64>(slot.data()), placed);
+    return ds::staged_record(reinterpret_cast<u64>(slot.data())).value_or(ds::Record{});
+  };
+  for (const bool by_frame : {false, true}) {
+    const u32 address = by_frame ? 0x5100'1000 : 0x5000'0000;
+    const ds::Record record = record_at(address);
+    st::Live earlier, later;
+    earlier.begin();
+    const st::Got first = st::take(record, earlier);
+    RQ(first.taken && first.kind == st::Got::Kind::Staged);
+    const u32 old = first.taken->index();
+    dh::write_shift(shifts, old, 12);
+    later.begin();
+    if (by_frame) {
+      const u64 frame = gpu::frame::current();
+      u64 token = 0;
+      for (int tries = 0; tries < 3 && gpu::frame::current() == frame; ++tries)
+        (void)gpu::frame::wait(nullptr, gpu::frame::kOrigin, 100, nullptr, 0, &token);
+      RQ(gpu::frame::current() != frame);
+    } else {
+      st::changed(address, address + 64);
+    }
+    const st::Got next = st::take(record, later);
+    RQ(next.taken && next.kind == st::Got::Kind::Staged && next.taken->index() != old);
+    const u32 fresh = next.taken->index();
+    dh::write_shift(shifts, fresh, 4);
+    const usize back = st::detail::slots_now().back;
+    const u32 count = g_retired;
+    later.end();
+    CK(card[old] == 12 && card[fresh] == 4);
+    CK(g_retired == count && st::detail::slots_now().back == back);
+    earlier.end();
+    CK(card[old] == 0 && card[fresh] == 4);
+    CK(g_retired == count + 1 && st::detail::slots_now().back == back + 1);
+    dh::write_shift(shifts, fresh, 0);
+  }
 }
 
 }  // namespace
@@ -312,7 +394,9 @@ TEST(gpu_stage_a_staged_view_on_the_host) {
   RQ(SUCCEEDED(g_device->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&heap))));
   const u32 step = g_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   const u32 base = 256, slots = 768;
-  st::use_region(heap, heap->GetCPUDescriptorHandleForHeapStart().ptr, step, base, slots, nullptr);
+  static std::array<u32, base + slots> card{};
+  const auto shifts = std::make_shared<dh::Shifts>(card.data(), dh::Kept{});
+  st::use_region(heap, heap->GetCPUDescriptorHandleForHeapStart().ptr, step, base, slots, shifts);
   RQ(st::region_in(heap));
   CK(st::numbered(base) == std::optional<usize>(0) && st::numbered(base + slots - 1) == std::optional<usize>(slots - 1));
   CK(!st::numbered(base - 1) && !st::numbered(base + slots));
@@ -402,6 +486,7 @@ TEST(gpu_stage_a_staged_view_on_the_host) {
   CK(st::detail::slots_now().back == free_before + views);
   newer.end();
 
+  check_retired_views(shifts.get(), card.data());
   heap->Release();
   st::set_stage_hooks({});
   dh::set_host_hooks({});

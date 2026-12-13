@@ -52,7 +52,10 @@ fn band_of(band: u8) -> Band {
 pub unsafe extern "C" fn larp_rs_overlay_show(columns: u16, rows: *const OverlayRow, count: usize) {
     // SAFETY: the caller gave `count` rows at `rows`, each with its spans
     // and each span with its text, all readable for the call.
-    let rows = unsafe { crate::ffi_slice(rows, count) }.unwrap_or(&[]);
+    let Some(rows) = (unsafe { crate::ffi_slice(rows, count) }) else {
+        overlay::show(Panel { columns, rows: Vec::new() });
+        return;
+    };
     let rows = rows
         .iter()
         .map(|row| {
@@ -63,15 +66,11 @@ pub unsafe extern "C" fn larp_rs_overlay_show(columns: u16, rows: *const Overlay
                 spans: spans
                     .iter()
                     .map(|span| {
-                        let text = if span.text.is_null() {
-                            String::new()
-                        } else {
-                            // SAFETY: as above.
-                            String::from_utf8_lossy(
-                                unsafe { crate::ffi_slice(span.text, span.len) }.unwrap_or(&[]),
-                            )
-                            .into_owned()
-                        };
+                        // SAFETY: as above; malformed lengths become empty text.
+                        let text = unsafe { crate::ffi_slice(span.text, span.len) }
+                            .map(String::from_utf8_lossy)
+                            .map(std::borrow::Cow::into_owned)
+                            .unwrap_or_default();
                         Span { column: span.column, text, tone: tone_of(span.tone) }
                     })
                     .collect(),
@@ -86,3 +85,4 @@ pub unsafe extern "C" fn larp_rs_overlay_show(columns: u16, rows: *const Overlay
 pub extern "C" fn larp_rs_overlay_hide() {
     overlay::hide();
 }
+

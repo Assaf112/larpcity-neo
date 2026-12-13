@@ -44,7 +44,7 @@ RelayBackCalls real_relay_back_calls() noexcept {
   r.set_event_on_completion = [](ID3D12Fence* fence, u64 value, void* event) {
     return checked(fence->SetEventOnCompletion(value, static_cast<HANDLE>(event)));
   };
-  r.wait_card = [](void* event, const char* what) { wait_card(event, what); };
+  r.wait_card = &wait_card;
   r.wait_readback = [](ID3D12Fence* fence, u64 value, void* event, u32 timeout_ms) -> std::expected<void, WinError> {
     // A previous timed-out wait may have left the event signalled. The caller
     // has verified that previous copy's fence before reusing the event.

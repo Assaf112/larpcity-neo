@@ -93,6 +93,20 @@ const RelayBackCalls& relay_back_calls() noexcept { return table(); }
 
 void set_relay_back_calls(const RelayBackCalls& calls) noexcept { table() = filled(calls); }
 
+std::expected<void, WinError> RelayBackCalls::check_fetch_wait(u32 status, ID3D12Fence* fence, u64 target) const {
+  if (status != WAIT_OBJECT_0)
+    return std::unexpected(
+        WinError{static_cast<i32>(E_FAIL), std::format("fetch wait failed with status {:#x}", status)});
+  const u64 reached = completed(fence);
+  if (reached == ~u64{0})
+    return std::unexpected(
+        WinError{static_cast<i32>(DXGI_ERROR_DEVICE_REMOVED), "fetch fence reported device removal"});
+  if (reached < target)
+    return std::unexpected(
+        WinError{static_cast<i32>(E_UNEXPECTED), std::format("fetch fence reached {} of {}", reached, target)});
+  return {};
+}
+
 std::optional<RelayFetchList> make_relay_fetch(Host& host) {
   std::optional<Prelude> list = relay_calls().own_pair(host);
   if (!list) return std::nullopt;
@@ -325,7 +339,8 @@ void relay_card_back(Host& host, std::span<const CardPlan* const> plans, std::op
     order_lock.unlock();
     k.card_sent(host, queues::kGraphics);
     if (auto r = b.set_event_on_completion(fence, sent, event); !r) return std::unexpected(r.error());
-    b.wait_card(event, "the relay's fetch");
+    const u32 status = b.wait_card(event, "the relay's fetch");
+    if (auto r = b.check_fetch_wait(status, fence, sent); !r) return std::unexpected(r.error());
     return after;
   }();
   if (!ran) {

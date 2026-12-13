@@ -44,7 +44,9 @@ struct RelayBackCalls {
   // fence.SetEventOnCompletion(value, event).
   std::expected<void, WinError> (*set_event_on_completion)(ID3D12Fence* fence, u64 value, void* event) = nullptr;
   // host::wait_card (host_memory.h's).
-  void (*wait_card)(void* event, const char* what) = nullptr;
+  u32 (*wait_card)(void* event, const char* what) = nullptr;
+  // Mandatory fetches must prove completion before opening or merging a mapped range.
+  [[nodiscard]] std::expected<void, WinError> check_fetch_wait(u32 status, ID3D12Fence* fence, u64 target) const;
   // The optional mip reader owns one auto-reset event. Arm it and wait for at most timeout_ms.
   std::expected<void, WinError> (*wait_readback)(ID3D12Fence* fence, u64 value, void* event, u32 timeout_ms) = nullptr;
   u64 (*completed)(ID3D12Fence* fence) = nullptr;

@@ -110,7 +110,10 @@ void stand_tables(bool timing) {
     return {};
   };
   b.set_event_on_completion = [](ID3D12Fence*, u64, void*) -> std::expected<void, ho::WinError> { return {}; };
-  b.wait_card = [](void*, const char* what) { note(std::format("wait {}", what)); };
+  b.wait_card = [](void*, const char* what) -> u32 {
+    note(std::format("wait {}", what));
+    return 0;
+  };
   b.wait_readback = [](ID3D12Fence* fence, u64 value, void* event, u32) {
     const auto& calls = ho::relay_back_calls();
     auto armed = calls.set_event_on_completion(fence, value, event);
@@ -237,6 +240,36 @@ TEST(gpu_host_relayback_old_way_fetch) {
   CHECK(g_log.find("own_pair") == std::string::npos && g_log.find("shared_buffer") == std::string::npos);
   CHECK(fetch->sent == 2);
   fetch.reset();
+}
+
+TEST(gpu_host_relayback_requires_a_completed_fetch) {
+  for (int fault = 0; fault < 3; ++fault) {
+    const Saved saved;
+    stand_tables(true);
+    auto b = ho::relay_back_calls();
+    if (fault == 0) b.wait_card = [](void*, const char*) { return ~u32{0}; };
+    if (fault == 1) b.completed = [](ID3D12Fence*) { return u64{0}; };
+    if (fault == 2) b.completed = [](ID3D12Fence*) { return ~u64{0}; };
+    ho::set_relay_back_calls(b);
+    g_mapped.assign(0x20000, 0xaa);
+    {
+      auto& slot = ho::card_work();
+      const std::lock_guard lock(slot.mu);
+      slot.work.emplace();
+    }
+    const auto plan = plan_of(copy_of(0x10000, 0x20000), 1, 0);
+    const ho::CardPlan* plans[] = {&plan};
+    ho::Host host;
+    std::optional<ho::RelayFetchList> fetch;
+    g_log.clear();
+    ho::relay_card_back(host, plans, fetch);
+    CHECK(fetch && fetch->sent == 1 && fetch->buffer);
+    CHECK(g_log.contains("fail what shaders wrote"));
+    CHECK(g_log.contains(fault == 0   ? "fetch wait failed with status 0xffffffff"
+                         : fault == 1 ? "fetch fence reached 0 of 1"
+                                      : "fetch fence reported device removal"));
+    CHECK(!g_log.contains("opening ") && !g_log.contains("merge ") && !g_log.contains("\nfetched "));
+  }
 }
 
 TEST(gpu_host_relayback_no_list_fails) {

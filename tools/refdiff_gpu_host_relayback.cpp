@@ -200,7 +200,10 @@ ho::RelayBackCalls stand_back_calls() {
     if (failed) return std::unexpected(err());
     return {};
   };
-  b.wait_card = [](void* event, const char* what) { say(std::format("wait_card e{} {}", id(event), what)); };
+  b.wait_card = [](void* event, const char* what) -> u32 {
+    say(std::format("wait_card e{} {}", id(event), what));
+    return 0;
+  };
   b.wait_readback = [](ID3D12Fence* fence, u64 value, void* event, u32) {
     const auto& calls = ho::relay_back_calls();
     auto armed = calls.set_event_on_completion(fence, value, event);

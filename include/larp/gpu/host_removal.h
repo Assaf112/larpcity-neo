@@ -77,6 +77,9 @@ struct RemovalCalls {
   // host::fail (host_report's). It does not return (a stand-in that returns: the caller goes on as if it did not
   // fail; target_views with a heap it could not make answers the handles of a null heap).
   void (*fail)(std::string what) = nullptr;
+  // LARP_D3D12_DRED_NUMERIC=1 limits this DRED block to codes and numeric context.
+  // It does not enable DRED, the debug layer or filtering of any other log output.
+  bool (*numeric_dred)() = nullptr;
 };
 
 [[nodiscard]] const RemovalCalls& removal_calls() noexcept;

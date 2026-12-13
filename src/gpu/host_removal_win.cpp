@@ -5,6 +5,7 @@
 #include "larp/gpu/host_removal.h"
 
 #include <mutex>
+#include <windows.h>
 
 #include "larp/core/log.h"
 #include "larp/gpu/descriptor_host.h"
@@ -53,6 +54,10 @@ RemovalCalls real_removal_calls() noexcept {
     return out;
   };
   r.dred_on = [] { return create_calls().dred_on != nullptr && create_calls().dred_on(); };
+  r.numeric_dred = [] {
+    wchar_t value[2]{};
+    return GetEnvironmentVariableW(L"LARP_D3D12_DRED_NUMERIC", value, 2) == 1 && value[0] == L'1';
+  };
   r.shadow_near = &shadow_near;
   r.near_heaps = [](u64 va) { return descriptor::host::near_heaps(va); };
   r.list_of = [](const list::HostList& l) { return l.list; };

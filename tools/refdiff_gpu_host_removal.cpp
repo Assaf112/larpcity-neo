@@ -1,3 +1,5 @@
+// The C++ fixture retains the full trace with revised diagnostics for missing DRED evidence and
+// lists without reported progress. Neither condition identifies a failing command.
 // refdiff gpu-host-removal (gpu-host-18a): host.rs's Host::removal_data, log_messages, target_views, rtv and dsv
 // (host_removal.cpp) against the Rust's lines verbatim (0104-patched host.rs 11573-11821, with TargetViews and
 // sign_extended_fault/fault_in/in_flight) on stand-ins (seed 0x4057_018a). Per case: the switch dred_on, an error
@@ -119,6 +121,7 @@ ho::RemovalCalls stand_calls() {
     return *g_dred->crumbs;
   };
   k.dred_on = [] { return g_dred_on; };
+  k.numeric_dred = [] { return false; };
   k.shadow_near = [](u64 va) {
     say(std::format("shadow near {:#x}", va));
     return std::format("; near copy of {:x}", va);

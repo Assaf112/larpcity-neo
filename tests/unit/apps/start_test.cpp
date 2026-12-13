@@ -9,10 +9,12 @@
 #include "check.h"
 #include "../../../apps/larp/start.h"
 #include "larp/hle/settings.h"
+#include "larp/hle/modules/gameinput/controls.h"
 
 using namespace larp;
 namespace start = larp::app::start;
 namespace settings = larp::hle::settings;
+namespace controls = larp::hle::gameinput::controls;
 namespace fs = std::filesystem;
 
 namespace {
@@ -161,6 +163,27 @@ TEST(start_menu_choices) {
   CHECK(std::wstring_view(_wgetenv(L"LARP_CONTROLS")) == L"mnk");
   CHECK(std::wstring_view(_wgetenv(L"LARP_PROMPTS")) == L"keys");
   CHECK(settings::was_set_by_menu("LARP_CONTROLS") && settings::was_set_by_menu("LARP_PROMPTS"));
+  _wputenv_s(L"LARP_CONTROLS", L"");
+  _wputenv_s(L"LARP_PROMPTS", L"");
+}
+
+// A blank variable with no choice saved in the F10 menu: nothing is set from the menu, the blank value stays
+// as the environment gave it, and its reader takes it as unset (the controls' default, Auto). Also with a menu
+// file that saved other choices but not these.
+TEST(start_a_blank_variable_with_no_menu_choice_keeps_the_default) {
+  const Scratch scratch("larp-unit-start-blank-no-choice");
+  const Path file = scratch.dir / "settings.ini";
+  _wputenv_s(L"LARP_CONTROLS", L" ");
+  _wputenv_s(L"LARP_PROMPTS", L"\t");
+  for (const bool has_menu_file : {false, true}) {
+    if (has_menu_file) write(scratch.dir / "menu_style.ini", "stream_budget = 6000\nds_lightbar = green\n");
+    const auto budgets = start::menu_choices_at(file, std::nullopt, std::nullopt);
+    CHECK(budgets.first == (has_menu_file ? std::optional<u64>(6000) : std::nullopt) && !budgets.second);
+    CHECK(std::wstring_view(_wgetenv(L"LARP_CONTROLS")) == L" ");
+    CHECK(std::wstring_view(_wgetenv(L"LARP_PROMPTS")) == L"\t");
+  }
+  CHECK(controls::parse_mode(" ") == controls::Mode::Auto);
+  CHECK(controls::parse_mode(" ") == controls::parse_mode(""));
   _wputenv_s(L"LARP_CONTROLS", L"");
   _wputenv_s(L"LARP_PROMPTS", L"");
 }

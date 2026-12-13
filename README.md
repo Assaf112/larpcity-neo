@@ -4,18 +4,58 @@ LarpCity Neo is an experimental C++ compatibility layer for Windows. Use your ow
 
 ## Development since Test 10
 
-`main` contains work in progress. The [Test 10 downloads](https://github.com/larpcity/larpcity-neo/releases/tag/neo-t10) still correspond to the [Test 10 source](https://github.com/larpcity/larpcity-neo/tree/neo-t10). The changes below have source checks only. The combined revision still needs a Windows build and hardware testing.
+`main` contains work in progress. The [Test 10 downloads](https://github.com/larpcity/larpcity-neo/releases/tag/neo-t10) still correspond to the [Test 10 source](https://github.com/larpcity/larpcity-neo/tree/neo-t10). The development branch includes new fixes and tests. The combined changes still need gameplay testing, particularly on Radeon and Arc hardware.
 
-- **Controls.** Neo uses the [keyboard and mouse layout](config/controls.ini) when it finds no user file. To customize it, copy the template to the launcher folder as `controls.ini`. Preserve your existing file. F10 shows which settings are active. The update covers driving, flight, menus, short presses and mouse drags.
-- **Pipeline preparation.** [Optional history reuse](tools/pipeline_seed.md) can prepare related mesh states before first use. It can add startup work and still miss a state. The default settings leave prediction off.
-- **Rendering.** Changes cover resource lifetimes, texture bounds, shader translation, cache writes and ordering across queues. The AMD path adds bounds checks for fog tiles. Radeon stability remains under investigation.
-- **Diagnostics.** [Pass timing](tools/neo_pass_report.py) and [memory reports](tools/neo_perf_report.py) help separate startup memory pressure from time spent on the GPU.
+- **Controls.** Neo uses the [keyboard and mouse layout](config/controls.ini) when it finds no user file. To customize it, copy the template to the launcher folder as `controls.ini`. Keep your existing file if you have one. F10 shows whether keyboard driving is active and which settings the renderer can apply.
+- **Pipeline preparation.** [Optional history reuse](tools/pipeline_seed.md) can prepare related mesh states before first use. It can add startup work and still miss a state. Prediction is off by default.
+- **Graphics.** The C++ renderer checks device format support, clears retired descriptors and orders graphics queue work with presentation. AMD and Intel adapters now use SDK-compatible shader metadata by default. Driver hangs remain under investigation.
+- **Audio.** The decoder holds audio allocations through completion. Convolution ignores non-finite input and the optional DSP worker records a ticket before publishing each command.
+- **Diagnostics.** [Pass timing](tools/neo_pass_report.py) and [memory reports](tools/neo_perf_report.py) help separate startup memory pressure from time spent on the GPU. Diagnostics now report process private commit and working set separately.
+
+<details>
+<summary>Development settings for comparisons</summary>
+
+These settings apply to the development source. Change one setting at a time and record the GPU, driver and cache state. Leave the variable unset to restore its default.
+
+| Environment setting | What to compare |
+| --- | --- |
+| `LARP_NEO_GEOMETRY_WHOLE=1` | Try whole streamed geometry buffers on cards with at least 14 GiB of dedicated memory. Neo checks the current budget and can fall back to tiled allocation. This can increase memory use. |
+| `LARP_SHADER_OPT=grouped` | Group translation retries for complex shaders. Compare preparation time with equivalent caches. |
+| `LARP_DXIL_LAYOUT=original` | Compare the previous container metadata on AMD or Intel. |
+| `LARP_NO_LIVE_QUADS=all` | Test early pixel discard. A comma-separated list of 16-digit hexadecimal program hashes limits the change to those programs. Check foliage and cutout edges for differences. |
+| `LARP_FRAME_INTERVALS=1` | Log intervals between title frames and between successful swap chain present returns. These CPU timestamps cannot measure display scanout. |
+
+</details>
 
 ### Contributors to this update
 
+Thanks to the authors of these 15 pull requests. The table describes the changes we carried into the C++ implementation.
+
+| PR | Contributor | What landed |
+| --- | --- | --- |
+| [#305](https://github.com/larpcity/larpcity-neo/pull/305) | [Habluer](https://github.com/Habluer) | Recognize a loaded ViceHook host when the build omits the ASI host list. Keep an explicit empty list effective. |
+| [#312](https://github.com/larpcity/larpcity-neo/pull/312) | [jfm1894](https://github.com/jfm1894) | Locate Streamline in configured folders before the C++ renderer starts. |
+| [#280](https://github.com/larpcity/larpcity-neo/pull/280) | [RedactedMule](https://github.com/RedactedMule) | Cover reopening a storage writer in either test order using an isolated store. Production initialization stays unchanged. |
+| [#313](https://github.com/larpcity/larpcity-neo/pull/313) | [jfm1894](https://github.com/jfm1894) | Update the frame clock when the cap changes and preserve elapsed time on repeated requests. |
+| [#264](https://github.com/larpcity/larpcity-neo/pull/264) | [leixner](https://github.com/leixner) | Serialize graphics queue work and presentation while leaving independent queues available. |
+| [#320](https://github.com/larpcity/larpcity-neo/pull/320) | [jfm1894](https://github.com/jfm1894) | Check which typed buffer formats the active device supports. |
+| [#311](https://github.com/larpcity/larpcity-neo/pull/311) | [jfm1894](https://github.com/jfm1894) | Clear retired staging descriptors before reusing their slots. |
+| [#274](https://github.com/larpcity/larpcity-neo/pull/274) | [leixner](https://github.com/leixner) | Add an opt-in path for whole geometry buffers with budget checks and a tiled fallback. |
+| [#85](https://github.com/larpcity/larpcity-neo/pull/85) | [jfm1894](https://github.com/jfm1894) | Share the title shutdown state with the audio hook. |
+| [#292](https://github.com/larpcity/larpcity-neo/pull/292) | [jfm1894](https://github.com/jfm1894) | Report audio device loss and recovery only during playback. |
+| [#11](https://github.com/larpcity/larpcity-neo/pull/11) | [VazirAPI](https://github.com/VazirAPI) | Keep callhook test targets distinct when the linker folds identical functions. Test 3 already included the change. This merge restores the original commit to the history. |
+| [#126](https://github.com/larpcity/larpcity-neo/pull/126) | [jfm1894](https://github.com/jfm1894) | Keep APU memory alive through decoding and check the bounds of completion writes. |
+| [#104](https://github.com/larpcity/larpcity-neo/pull/104) | [jfm1894](https://github.com/jfm1894) | Replace non-finite convolution samples with silence before they enter the audio delay line. |
+| [#349](https://github.com/larpcity/larpcity-neo/pull/349) | [Assaf112](https://github.com/Assaf112) | Check arena sizes, alignment and arithmetic before allocating memory. |
+| [#350](https://github.com/larpcity/larpcity-neo/pull/350) | [Assaf112](https://github.com/Assaf112) | Return no overlaps for empty or reversed interval queries. |
+
+[al-elessar](https://github.com/al-elessar) traced the startup behavior reported by Habluer in [#300](https://github.com/larpcity/larpcity-neo/issues/300) and vitalik6243 in [#304](https://github.com/larpcity/larpcity-neo/issues/304).
+
+### Earlier development merges
+
 Thanks to [al-elessar](https://github.com/al-elessar), [DuckCaller](https://github.com/DuckCaller), [Habluer](https://github.com/Habluer), [jfm1894](https://github.com/jfm1894), [leixner](https://github.com/leixner), [mariocjun](https://github.com/mariocjun) and [starmrgamer123-hub](https://github.com/starmrgamer123-hub) for the fixes and tests below. See the [Test 10 credits](#test-10-credits) for earlier work.
 
-The [development snapshot](https://github.com/larpcity/larpcity-neo/commit/336f30b2ac50716e7fcab036d7a6c41da6617d14) already included the fixes. Of the 52 merges, 50 preserved the reviewed files and brought the original commits into the project history. [#114](https://github.com/larpcity/larpcity-neo/pull/114) and [#201](https://github.com/larpcity/larpcity-neo/pull/201) added more tests. The tables show which parts of each proposal we used. We closed [#341](https://github.com/larpcity/larpcity-neo/pull/341#issuecomment-7672517863) with credit for two compiler changes.
+The earlier [development snapshot](https://github.com/larpcity/larpcity-neo/commit/336f30b2ac50716e7fcab036d7a6c41da6617d14) already included the fixes in the next five tables. Of those 52 merges, 50 preserved the reviewed files and brought the original commits into the project history. [#114](https://github.com/larpcity/larpcity-neo/pull/114) and [#201](https://github.com/larpcity/larpcity-neo/pull/201) added more tests. The tables show which parts of each proposal we used. We closed [#341](https://github.com/larpcity/larpcity-neo/pull/341#issuecomment-7672517863) with credit for two compiler changes.
 
 <details>
 <summary>Controls and settings (10)</summary>

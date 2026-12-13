@@ -6,11 +6,14 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "check.h"
+#include "larp/gpu/host_retire.h"
 #include "larp/gpu/ownedslab.h"
 #include "larp/gpu/poolheap.h"
 
@@ -472,6 +475,274 @@ TEST(gpu_shadow_lookup_real_d3d12_resource_holds_placed_until_last_com_release) 
   CK(raw->Release() == 0);
   CK(os::counts().first == before.first);
 
+  os::set_ownedslab_hooks({});
+  done();
+  g_d3d_device->Release();
+  g_d3d_device = nullptr;
+}
+
+namespace {
+
+struct DestroyProbe {
+  std::atomic<u32>* count = nullptr;
+  DestroyProbe() noexcept = default;
+  explicit DestroyProbe(std::atomic<u32>* c) noexcept : count(c) {}
+  DestroyProbe(DestroyProbe&& o) noexcept : count(std::exchange(o.count, nullptr)) {}
+  DestroyProbe& operator=(DestroyProbe&& o) noexcept {
+    if (this != &o) count = std::exchange(o.count, nullptr);
+    return *this;
+  }
+  DestroyProbe(const DestroyProbe&) = delete;
+  DestroyProbe& operator=(const DestroyProbe&) = delete;
+  ~DestroyProbe() noexcept {
+    if (count != nullptr) count->fetch_add(1, std::memory_order_release);
+  }
+};
+
+struct DeferredComRef {
+  ID3D12Resource* resource = nullptr;
+  std::atomic<u32>* release_ret = nullptr;
+  std::atomic<u32>* release_tid = nullptr;
+  DeferredComRef(ID3D12Resource* r, std::atomic<u32>* ret, std::atomic<u32>* tid) noexcept
+      : resource(r), release_ret(ret), release_tid(tid) {}
+  DeferredComRef(DeferredComRef&& o) noexcept
+      : resource(std::exchange(o.resource, nullptr)), release_ret(o.release_ret), release_tid(o.release_tid) {}
+  DeferredComRef& operator=(DeferredComRef&&) = delete;
+  DeferredComRef(const DeferredComRef&) = delete;
+  DeferredComRef& operator=(const DeferredComRef&) = delete;
+  ~DeferredComRef() noexcept {
+    if (resource != nullptr) {
+      if (release_tid != nullptr) release_tid->store(GetCurrentThreadId(), std::memory_order_release);
+      const u32 left = resource->Release();
+      if (release_ret != nullptr) release_ret->store(left, std::memory_order_release);
+    }
+  }
+};
+
+std::atomic<u32> g_heaps_created{0};
+std::atomic<bool> g_probe_next_heap{false};
+std::atomic<u32> g_heap_destroyed{0};
+
+}  // namespace
+
+TEST(gpu_shadow_lookup_real_d3d12_deferred_gpu_completion_destroys_resource_placed_and_heap) {
+  const HMODULE d3d12 = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  REQUIRE(d3d12 != nullptr);
+  using Create = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
+  const auto create = reinterpret_cast<Create>(reinterpret_cast<void*>(GetProcAddress(d3d12, "D3D12CreateDevice")));
+  REQUIRE(create != nullptr);
+  if (FAILED(
+          create(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), reinterpret_cast<void**>(&g_d3d_device))) ||
+      g_d3d_device == nullptr) {
+    std::printf("  (no host D3D12 device: deferred GPU completion lifetime not tested on hardware)\n");
+    return;
+  }
+
+  // {C4B760D8-8789-4F0F-96F4-4CCEA9D91F11}
+  static constexpr GUID kResProbeKey = {0xc4b760d8, 0x8789, 0x4f0f, {0x96, 0xf4, 0x4c, 0xce, 0xa9, 0xd9, 0x1f, 0x11}};
+  // {95B1C63E-F5A1-44F0-B4E0-E46F4E73E822}
+  static constexpr GUID kHeapProbeKey = {0x95b1c63e, 0xf5a1, 0x44f0, {0xb4, 0xe0, 0xe4, 0x6f, 0x4e, 0x73, 0xe8, 0x22}};
+
+  fresh();
+  g_heaps_created.store(0, std::memory_order_relaxed);
+  g_probe_next_heap.store(false, std::memory_order_relaxed);
+  g_heap_destroyed.store(0, std::memory_order_relaxed);
+
+  os::OwnedslabHooks oh;
+  oh.host_device = [] { return g_d3d_device; };
+  oh.hostmem_heap = [](ID3D12Heap* heap) {
+    g_heaps_created.fetch_add(1, std::memory_order_relaxed);
+    if (g_probe_next_heap.exchange(false, std::memory_order_acq_rel)) {
+      const bool ok = sh::com::ComHold<DestroyProbe>::hold(DestroyProbe{&g_heap_destroyed}, [&](void* unknown) {
+        return SUCCEEDED(heap->SetPrivateDataInterface(kHeapProbeKey, static_cast<IUnknown*>(unknown)));
+      });
+      CK(ok);
+    }
+  };
+  os::set_ownedslab_hooks(oh);
+
+  auto h = sh::lookup_hooks();
+  h.slab_place = [](u64 size, void** heap, u64* at, os::Placed* placed) {
+    auto p = os::place(size);
+    if (!p) return false;
+    *heap = p->heap;
+    *at = p->at;
+    *placed = std::move(p->placed);
+    return true;
+  };
+  h.owned_title_buffer = [](u64 size, void* heap, u64 offset) -> sh::HostRef {
+    D3D12_RESOURCE_DESC desc{};
+    larp::gpu::poolheap::buffer_desc(size, &desc);
+    ID3D12Resource* buffer = nullptr;
+    HRESULT hr = E_FAIL;
+    if (heap != nullptr) {
+      hr = g_d3d_device->CreatePlacedResource(static_cast<ID3D12Heap*>(heap), offset, &desc,
+                                              D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource),
+                                              reinterpret_cast<void**>(&buffer));
+    }
+    if (FAILED(hr) || buffer == nullptr) return nullptr;
+    return sh::HostRef(buffer, [](void* p) { static_cast<ID3D12Resource*>(p)->Release(); });
+  };
+  h.pool_hold = [](const sh::HostRef& buffer, void* heap) {
+    return buffer != nullptr &&
+           larp::gpu::poolheap::hold(static_cast<ID3D12Resource*>(buffer.get()), static_cast<ID3D12Heap*>(heap));
+  };
+  h.slab_hold = [](const sh::HostRef& buffer, void* unknown) {
+    static constexpr GUID kKey = {0xa3a1cfd4, 0x3be4, 0x4344, {0x8a, 0x6d, 0xb8, 0xb3, 0x6d, 0xe3, 0x9f, 0x24}};
+    return buffer != nullptr && unknown != nullptr &&
+           SUCCEEDED(static_cast<ID3D12Resource*>(buffer.get())
+                         ->SetPrivateDataInterface(kKey, static_cast<IUnknown*>(unknown)));
+  };
+  h.heap_release = [](void* heap) {
+    if (heap != nullptr) static_cast<ID3D12Heap*>(heap)->Release();
+  };
+  sh::set_lookup_hooks(h);
+
+  // Rotate to a freshly created slab (Heap #1) with a destruction probe attached to its ID3D12Heap.
+  g_probe_next_heap.store(true, std::memory_order_release);
+  const u32 heaps_start = g_heaps_created.load(std::memory_order_relaxed);
+  for (usize i = 0; i < 18 && g_heaps_created.load(std::memory_order_relaxed) == heaps_start; ++i) {
+    auto p = os::place(os::kLargest);
+    REQUIRE(p.has_value());
+    p->heap->Release();
+  }
+  REQUIRE(g_heaps_created.load(std::memory_order_relaxed) == heaps_start + 1);
+  REQUIRE(!g_probe_next_heap.load(std::memory_order_acquire));
+  const auto before_alloc = os::counts();
+
+  // Place a 64 KiB owned copy inside Heap #1 and attach a resource destruction probe.
+  constexpr u64 kStart = 0x7100'0000, kLen = os::kAlign;
+  sh::register_buffer(1, kStart, kLen);
+  sh::ShadowRef s = sh::find(kStart, 16);
+  REQUIRE(s != nullptr && s->buffer != nullptr);
+  CK(g_heaps_created.load(std::memory_order_relaxed) == heaps_start + 1);
+  CK(os::counts().first == before_alloc.first + kLen);
+
+  auto* const raw = static_cast<ID3D12Resource*>(s->buffer.get());
+  std::atomic<u32> res_destroyed{0};
+  CK(sh::com::ComHold<DestroyProbe>::hold(DestroyProbe{&res_destroyed}, [&](void* unknown) {
+    return SUCCEEDED(raw->SetPrivateDataInterface(kResProbeKey, static_cast<IUnknown*>(unknown)));
+  }));
+
+  // Advance ownedslab::g_slabs to Heap #2 so only the placed ID3D12Resource keeps Heap #1 and its Book alive.
+  const u32 heaps_before_rotate = g_heaps_created.load(std::memory_order_relaxed);
+  for (usize i = 0; i < 18 && g_heaps_created.load(std::memory_order_relaxed) == heaps_before_rotate; ++i) {
+    auto p = os::place(os::kLargest);
+    REQUIRE(p.has_value());
+    p->heap->Release();
+  }
+  REQUIRE(g_heaps_created.load(std::memory_order_relaxed) == heaps_before_rotate + 1);
+  const u64 kept_two_heaps = os::counts().second;
+  CK(kept_two_heaps >= before_alloc.second + os::kHeap);
+  CK(g_heap_destroyed.load(std::memory_order_acquire) == 0);
+  CK(res_destroyed.load(std::memory_order_acquire) == 0);
+
+  // Set up real D3D12 GPU work touching the placed resource (upload -> CopyBufferRegion -> fence).
+  D3D12_COMMAND_QUEUE_DESC qdesc{};
+  qdesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+  ID3D12CommandQueue* queue = nullptr;
+  REQUIRE(SUCCEEDED(g_d3d_device->CreateCommandQueue(&qdesc, __uuidof(ID3D12CommandQueue),
+                                                     reinterpret_cast<void**>(&queue))));
+  ID3D12CommandAllocator* alloc = nullptr;
+  REQUIRE(SUCCEEDED(g_d3d_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                         __uuidof(ID3D12CommandAllocator),
+                                                         reinterpret_cast<void**>(&alloc))));
+  ID3D12GraphicsCommandList* list = nullptr;
+  REQUIRE(SUCCEEDED(g_d3d_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, nullptr,
+                                                    __uuidof(ID3D12GraphicsCommandList),
+                                                    reinterpret_cast<void**>(&list))));
+  ID3D12Fence* fence = nullptr;
+  REQUIRE(SUCCEEDED(g_d3d_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence),
+                                              reinterpret_cast<void**>(&fence))));
+  const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  REQUIRE(event != nullptr);
+
+  D3D12_HEAP_PROPERTIES upload_props{};
+  upload_props.Type = D3D12_HEAP_TYPE_UPLOAD;
+  D3D12_RESOURCE_DESC upload_desc{};
+  upload_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  upload_desc.Width = kLen;
+  upload_desc.Height = 1;
+  upload_desc.DepthOrArraySize = 1;
+  upload_desc.MipLevels = 1;
+  upload_desc.SampleDesc.Count = 1;
+  upload_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  ID3D12Resource* upload = nullptr;
+  REQUIRE(SUCCEEDED(g_d3d_device->CreateCommittedResource(&upload_props, D3D12_HEAP_FLAG_NONE, &upload_desc,
+                                                          D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                                          __uuidof(ID3D12Resource),
+                                                          reinterpret_cast<void**>(&upload))));
+  void* mapped = nullptr;
+  REQUIRE(SUCCEEDED(upload->Map(0, nullptr, &mapped)));
+  std::memset(mapped, 0x5a, static_cast<usize>(kLen));
+  upload->Unmap(0, nullptr);
+
+  list->CopyBufferRegion(raw, 0, upload, 0, kLen);
+  REQUIRE(SUCCEEDED(list->Close()));
+
+  std::atomic<u32> release_ret{~u32{0}};
+  std::atomic<u32> release_tid{0};
+  const u32 main_tid = GetCurrentThreadId();
+  {
+    larp::gpu::host::Retirement ret;
+    ret.release_held = [] { return true; };
+    auto guard = ret.enter_submit_guard();
+
+    ID3D12CommandList* const lists[] = {list};
+    queue->ExecuteCommandLists(1, lists);
+    REQUIRE(SUCCEEDED(queue->Signal(fence, 1)));
+    const u64 sub = std::move(guard).advance_started();
+
+    // Hold the deferred GPU retirement COM reference, then tear down Shadow while the submission is in flight.
+    raw->AddRef();
+    ret.retire_release(static_cast<usize>(kLen),
+                       larp::gpu::host::Retired(DeferredComRef(raw, &release_ret, &release_tid)));
+    sh::unregister(1, kStart);
+    s.reset();
+
+    // While GPU completion is pending: Shadow is gone, but resource, ComHold<Placed>, and Heap #1 stay alive.
+    CK(sh::counters().owned_live[0].load() == 0);
+    CK(res_destroyed.load(std::memory_order_acquire) == 0);
+    CK(g_heap_destroyed.load(std::memory_order_acquire) == 0);
+    CK(os::counts().first == before_alloc.first + kLen);
+    CK(os::counts().second == kept_two_heaps);
+
+    // Wait for deferred GPU completion on the real hardware fence.
+    if (fence->GetCompletedValue() < 1) {
+      REQUIRE(SUCCEEDED(fence->SetEventOnCompletion(1, event)));
+      REQUIRE(WaitForSingleObject(event, 10'000) == WAIT_OBJECT_0);
+    }
+    CK(g_d3d_device->GetDeviceRemovedReason() == S_OK);
+
+    // After GPU completion but before retirement bury: only the retired COM reference remains, nothing destroyed yet.
+    raw->AddRef();
+    CK(raw->Release() == 1);
+    CK(res_destroyed.load(std::memory_order_acquire) == 0);
+    CK(g_heap_destroyed.load(std::memory_order_acquire) == 0);
+    CK(os::counts().first == before_alloc.first + kLen);
+    CK(os::counts().second == kept_two_heaps);
+
+    // Bury the finished submission: larp-reaper drops the final COM ref off-thread; ~Retirement() joins the reaper.
+    ret.finished.store(sub, std::memory_order_seq_cst);
+    ret.bury(sub);
+  }
+
+  // After final COM release on the reaper thread: resource, ComHold<Placed>, Book, and 16 MiB ID3D12Heap all gone.
+  CK(release_ret.load(std::memory_order_acquire) == 0);
+  CK(release_tid.load(std::memory_order_acquire) != 0);
+  CK(release_tid.load(std::memory_order_acquire) != main_tid);
+  CK(res_destroyed.load(std::memory_order_acquire) == 1);
+  CK(os::counts().first == before_alloc.first);
+  CK(os::counts().second == kept_two_heaps - os::kHeap);
+  CK(g_heap_destroyed.load(std::memory_order_acquire) == 1);
+  CK(g_d3d_device->GetDeviceRemovedReason() == S_OK);
+
+  upload->Release();
+  CloseHandle(event);
+  fence->Release();
+  list->Release();
+  alloc->Release();
+  queue->Release();
   os::set_ownedslab_hooks({});
   done();
   g_d3d_device->Release();

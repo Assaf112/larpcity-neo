@@ -79,8 +79,7 @@ void stage_drain() {
     g_log += " stage(lost)";
     return;
   }
-  for (auto it = told->rbegin(); it != told->rend(); ++it)
-    g_log += std::format(" stage({:x},{:x})", it->first, it->second);
+  for (auto it = told->rbegin(); it != told->rend(); ++it) g_log += std::format(" stage({:x},{:x})", it->first, it->second);
 }
 template <class... A>
 void lg(std::format_string<A...> f, A&&... a) {
@@ -412,8 +411,7 @@ int cases(u64 n) {
     larp::gpu::regions::detail::reset();
     for (u64 k = 0; k < 16; ++k)
       if (bit(f.heap_mask, kBase + (k << 20)))
-        larp::gpu::regions::reserved(static_cast<usize>(kBase + (k << 20)), usize{1} << 20, 0x2040'2000, 0x27, 0x2404,
-                                     false);
+        larp::gpu::regions::reserved(static_cast<usize>(kBase + (k << 20)), usize{1} << 20, 0x2040'2000, 0x27, 0x2404, false);
     g_stage_seen = larp::gpu::descriptor::stage::seq();
     std::string out = std::format("{}:", c);
     std::vector<sh::ShadowRef> held;
@@ -433,7 +431,7 @@ int cases(u64 n) {
       const bool flag = m.below(2) == 0;
       const u64 start = kBase + slot * 0x10'0000 + sub * 0x1000;
       const u64 len = kLens[li];
-      const u64 address = kind == 0   ? off * 0x40
+      const u64 address = kind == 0 ? off * 0x40
                           : kind == 1 ? 0x7000'0000 + off * 0x40
                           : kind == 2 ? 0x1'0000 + off * 0x100
                                       : kBase + lo * 0x10'0000 + off * 0x100;
@@ -537,16 +535,14 @@ int cases(u64 n) {
     const auto ld = [](const std::atomic<u64>& a) { return a.load(std::memory_order_relaxed); };
     const std::array<u64, 2> let_go = sh::let_go();
     const std::array<u64, 5> up = sh::owned_uploads();
-    out +=
-        std::format(" | live {} {:x} small {} {} {} card {:x} {:x} mapped {:x} {} {} owned {} {:x} {} taken {} {:x}",
-                    ld(k.live[0]), ld(k.live[1]), ld(k.small[0]), ld(k.small[1]), ld(k.small[2]), ld(k.card_bytes[0]),
-                    ld(k.card_bytes[1]), ld(k.mapped[0]), ld(k.mapped[1]), ld(k.mapped[2]), ld(k.owned_live[0]),
-                    ld(k.owned_live[1]), ld(k.owned_live[2]), ld(k.taken_live[0]), ld(k.taken_live[1]));
-    out += std::format(" uploaded {} {:x} let_go {} {:x} null {} uploads {} {:x} {} {:x} {} waiting {} |",
-                       ld(k.uploaded_live[0]), ld(k.uploaded_live[1]), let_go[0], let_go[1], sh::null_asks(), up[0],
-                       up[1], up[2], up[3], up[4], sh::owned_sends_waiting() ? 1 : 0);
-    for (const auto& [key, s] : sh::windows_alive())
-      out += std::format(" w{:x}+{:x}={}", key.first, key.second, num(s->buffer));
+    out += std::format(" | live {} {:x} small {} {} {} card {:x} {:x} mapped {:x} {} {} owned {} {:x} {} taken {} {:x}", ld(k.live[0]),
+                       ld(k.live[1]), ld(k.small[0]), ld(k.small[1]), ld(k.small[2]), ld(k.card_bytes[0]), ld(k.card_bytes[1]),
+                       ld(k.mapped[0]), ld(k.mapped[1]), ld(k.mapped[2]), ld(k.owned_live[0]), ld(k.owned_live[1]),
+                       ld(k.owned_live[2]), ld(k.taken_live[0]), ld(k.taken_live[1]));
+    out += std::format(" uploaded {} {:x} let_go {} {:x} null {} uploads {} {:x} {} {:x} {} waiting {} |", ld(k.uploaded_live[0]),
+                       ld(k.uploaded_live[1]), let_go[0], let_go[1], sh::null_asks(), up[0], up[1], up[2], up[3], up[4],
+                       sh::owned_sends_waiting() ? 1 : 0);
+    for (const auto& [key, s] : sh::windows_alive()) out += std::format(" w{:x}+{:x}={}", key.first, key.second, num(s->buffer));
     {
       const auto table = sh::detail::buffers();
       for (const auto& [key, e] : table.map)

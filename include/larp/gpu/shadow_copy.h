@@ -379,8 +379,7 @@ struct Shadow {
     Range span;
   };
   usize update_pieces(std::span<const Piece> pieces);
-  usize copy_stale_pieces(std::span<const Range> pieces, Range span, u64 now,
-                          std::span<const std::pair<usize, u64>> written);
+  usize copy_stale_pieces(std::span<const Range> pieces, Range span, u64 now, std::span<const std::pair<usize, u64>> written);
   usize update_free(usize from, usize to);
   usize copy_stale(usize from, usize to, u64 now, std::span<const std::pair<usize, u64>> written);
   usize copy(usize from, usize to);
@@ -395,8 +394,8 @@ inline constexpr u8 kNotWatched = 2;
 
 // Counters the frame lines read. `kSmall`-style arrays are swapped or read as the Rust's are.
 struct Counters {
-  std::array<std::atomic<u64>, 2> live;        // copies, bytes
-  std::array<std::atomic<u64>, 3> owned_live;  // copies, bytes, windows
+  std::array<std::atomic<u64>, 2> live;           // copies, bytes
+  std::array<std::atomic<u64>, 3> owned_live;     // copies, bytes, windows
   std::array<std::atomic<u64>, 2> taken_live;
   std::array<std::atomic<u64>, 2> uploaded_live;
   std::array<std::atomic<u64>, 3> small;

@@ -69,8 +69,7 @@ void fresh() {
     if (!g_watched) return std::nullopt;
     sh::Writes w;
     w.now = g_now++;
-    for (auto it = g_journal.lower_bound(from / kPage); it != g_journal.end() && it->first < (to + kPage - 1) / kPage;
-         ++it)
+    for (auto it = g_journal.lower_bound(from / kPage); it != g_journal.end() && it->first < (to + kPage - 1) / kPage; ++it)
       w.written.emplace_back(it->first, it->second);
     return w;
   };

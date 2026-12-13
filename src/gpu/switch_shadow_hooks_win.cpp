@@ -1,6 +1,11 @@
 // The C++ GPU layer's switch-on, part j items 27-28 (gpu/switch_hooks.h): the entries the modules leave for shadow.rs
 // and regions.rs, each pointed at the function the Rust calls there (rs-patched larp-gpu).
 // Before any header that brings in the Windows SDK's `small`/`interface` macros (as switch_on_win.cpp does).
+#include "larp/gpu/shadow_copy.h"
+#include "larp/gpu/shadow_lookup.h"
+#include "larp/gpu/shadow_table.h"
+#include "larp/gpu/switch_hooks.h"
+
 #include <array>
 #include <memory>
 #include <optional>
@@ -14,12 +19,7 @@
 #include "larp/gpu/poolheap.h"
 #include "larp/gpu/regions.h"
 #include "larp/gpu/resource.h"
-#include "larp/gpu/shadow_copy.h"
-#include "larp/gpu/shadow_lookup.h"
-#include "larp/gpu/shadow_table.h"
-#include "larp/gpu/switch_hooks.h"
 
-// After shadow_copy.h and shadow_lookup.h (`rpcndr.h` defines `small` and `near`).
 #include <d3d12.h>
 
 namespace larp::gpu {

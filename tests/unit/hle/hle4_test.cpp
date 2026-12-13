@@ -1699,6 +1699,13 @@ TEST(dsp_worker_bounds_a_burst_and_writes_nothing_after_deactivation) {
   CHECK(dsp::XDspDisconnect(connection) == 0);
   const dsp::detail::Figures figures = dsp::detail::take_figures();
   CHECK(figures.worker_blocks == 203);
+  CHECK(figures.caller_over <= figures.calls);
+  CHECK(figures.worker_over <= figures.queue_to_end_over);
+  CHECK(figures.wait_over <= figures.queue_to_end_over);
+  CHECK(figures.queue_to_end_over <= figures.worker_blocks);
+  const auto cleared = dsp::detail::take_figures();
+  CHECK(cleared.caller_over == 0 && cleared.worker_over == 0);
+  CHECK(cleared.wait_over == 0 && cleared.queue_to_end_over == 0);
 }
 
 // Upstream #5534 (audio.rs `step_output_address_rejects_u32_overflow_wraparound`,

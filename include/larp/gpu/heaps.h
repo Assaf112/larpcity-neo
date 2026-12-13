@@ -79,9 +79,9 @@ void set_heaps_hooks(const HeapsHooks& hooks) noexcept;
 
 // A buffer of `size` bytes of `kind` for `pool`, placed in a heap of ours,
 // starting in `state` (D3D12_RESOURCE_STATES) with `flags`
-// (D3D12_RESOURCE_FLAGS); null where it is too large for one or no heap can
-// be made (the caller makes a committed one, as before). Its bytes are not
-// zeroed. The caller owns the reference returned.
+// (D3D12_RESOURCE_FLAGS). Return null if creation or attachment of the piece
+// fails, so the caller can try a committed buffer. Its bytes are not zeroed.
+// The caller owns the reference returned.
 [[nodiscard]] ID3D12Resource* buffer(ID3D12Device* device, Kind kind, Pool pool, u64 size, u32 state, u32 flags,
                                      const std::source_location& caller = std::source_location::current());
 

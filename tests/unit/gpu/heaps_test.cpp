@@ -88,6 +88,70 @@ TEST(gpu_heaps_buffer_rejects_oversize_before_rounding) {
   hp::detail::reset();
 }
 
+TEST(gpu_heaps_failed_placement_and_attachment_return_the_range) {
+  // Stand in for the two D3D12 calls after taking a piece. Prime the heap
+  // separately so no device or residency probe is needed.
+  static unsigned released, charged, returned;
+  released = charged = returned = 0;
+  struct FakePlacement {
+    void* const* table;
+    void* const* resource;
+    bool fail_create;
+    static HRESULT STDMETHODCALLTYPE place(FakePlacement* self, ID3D12Heap*, UINT64 at, const D3D12_RESOURCE_DESC*,
+                                            D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void** out) {
+      CHECK(at == 0);
+      if (self->fail_create) return E_OUTOFMEMORY;
+      *out = &self->resource;
+      return S_OK;
+    }
+    static HRESULT STDMETHODCALLTYPE refuse(void*, REFGUID, const IUnknown*) { return E_OUTOFMEMORY; }
+    static ULONG STDMETHODCALLTYPE release(void*) {
+      ++released;
+      return 0;
+    }
+  };
+  void* device[32]{};
+  void* resource[6]{};
+  device[31] = reinterpret_cast<void*>(&FakePlacement::place);  // ID3D12Device::CreatePlacedResource
+  resource[5] = reinterpret_cast<void*>(&FakePlacement::refuse);  // ID3D12Object::SetPrivateDataInterface
+  resource[2] = reinterpret_cast<void*>(&FakePlacement::release);
+  FakePlacement fake{device, resource, true};
+  const auto before = hp::heaps_hooks();
+  hp::detail::reset();
+  hp::detail::set_make_heap(&make_fake);
+  hp::set_heaps_hooks({});
+  g_refuse = false;
+  g_made = 0;
+  CHECK(hp::tiles(nullptr, hp::Kind::Card, 1, kTile).has_value());
+  hp::HeapsHooks hooks;
+  hooks.piece = [](hp::Pool pool, hp::Place place, u64 bytes) {
+    CHECK(pool == 7 && place == hp::Place::Card && bytes == kTile);
+    ++charged;
+  };
+  hooks.piece_back = [](hp::Pool, hp::Place, u64 bytes) {
+    CHECK(released == 1 && charged == 1 && bytes == kTile);
+    ++returned;
+  };
+  hp::set_heaps_hooks(hooks);
+  const auto attempt = [&] {
+    return hp::buffer(reinterpret_cast<ID3D12Device*>(&fake), hp::Kind::Card, 7, 1, D3D12_RESOURCE_STATE_COMMON, 0);
+  };
+  CHECK(attempt() == nullptr);
+  CHECK(hp::counts()[0] == 0 && hp::counts()[1] == 0 && !charged && !returned && !released);
+  fake.fail_create = false;
+  CHECK(attempt() == nullptr);
+  CHECK(hp::counts()[0] == 1 && hp::counts()[1] == 1 && hp::counts()[2] == 0);
+  CHECK(charged == 1 && returned == 1 && released == 1);
+  hp::set_heaps_hooks({});
+  {
+    auto again = hp::tiles(nullptr, hp::Kind::Card, 1, kTile);
+    CHECK(again && again->at() == 0 && g_made == 1);
+  }
+  hp::detail::reset();
+  hp::detail::set_make_heap(nullptr);
+  hp::set_heaps_hooks(before);
+}
+
 TEST(gpu_heaps_pieces_gather_and_heaps_go_back) {
   hp::detail::reset();
   hp::detail::set_make_heap(&make_fake);

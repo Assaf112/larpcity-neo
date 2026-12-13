@@ -94,8 +94,7 @@ Pools& pools() {
   return *p;
 }
 
-// Buffers placed, buffers given back, pieces lost (a buffer that took no
-// private data), heaps released.
+// Buffers placed, buffers given back, legacy lost-piece count, heaps released.
 std::atomic<u64> g_count[4];
 
 std::atomic<void (*)(const char*, u64, const std::source_location&)> g_made_at{nullptr};
@@ -398,7 +397,8 @@ ID3D12Resource* buffer(ID3D12Device* device, Kind kind, Pool pool, u64 size, u32
                                    nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&made));
   if (FAILED(placed) || made == nullptr) {
     if (made != nullptr) made->Release();
-    give(static_cast<usize>(kind), took->number, took->at, len);
+    // No placed buffer was counted, so this is only a range rollback.
+    put_back(static_cast<usize>(kind), took->number, took->at, len);
     LARP_LOG_ONCE(Warn, "gpu", "a buffer could not be placed in a heap of ours: committed instead (said once)",
                   log_arg("error", static_cast<u32>(placed)), log_arg("size", size),
                   log_arg("kind", static_cast<usize>(kind)));
@@ -407,15 +407,20 @@ ID3D12Resource* buffer(ID3D12Device* device, Kind kind, Pool pool, u64 size, u32
   auto* const piece = new Piece{&kMethods, 1, pool, kind, took->number, took->at, len};
   // A COM object of ours, its first field its method table. The host takes a
   // reference of its own, and releases it when it destroys the buffer.
-  const bool kept = SUCCEEDED(made->SetPrivateDataInterface(kKey, reinterpret_cast<IUnknown*>(piece)));
-  // Not kept: the piece would be given back when our reference goes, right
-  // here; it stays out of the heap instead, so that nothing else is placed in
-  // it while this buffer lives.
-  if (!kept) g_count[2].fetch_add(1, std::memory_order_relaxed);
-  // Counted while taken; a lost piece stays counted, as it stays taken.
+  const HRESULT attached = made->SetPrivateDataInterface(kKey, reinterpret_cast<IUnknown*>(piece));
   count_piece(pool, place_of(kind), len);
   g_count[0].fetch_add(1, std::memory_order_relaxed);
-  if (kept) piece_release(piece);
+  if (FAILED(attached)) {
+    // No caller has seen this buffer. Destroy it before our last reference
+    // to the piece can put its bytes back into circulation.
+    made->Release();
+    piece_release(piece);
+    LARP_LOG_ONCE(Warn, "gpu", "a placed buffer could not keep its heap allocation, trying committed storage",
+                  log_arg("error", static_cast<u32>(attached)), log_arg("size", size),
+                  log_arg("kind", static_cast<usize>(kind)));
+    return nullptr;
+  }
+  piece_release(piece);
   return made;
 }
 

@@ -42,6 +42,25 @@ unsafe fn give_text(text: &str, buf: *mut u8, cap: usize) -> usize {
     text.len()
 }
 
+#[cfg(test)]
+mod give_text_tests {
+    #[test]
+    fn reports_full_length_and_copies_only_the_capacity() {
+        let mut buffer = [0xAA; 3];
+        assert_eq!(unsafe { super::give_text("hello", buffer.as_mut_ptr(), buffer.len()) }, 5);
+        assert_eq!(&buffer, b"hel");
+    }
+
+    #[test]
+    fn null_and_zero_capacity_outputs_are_safe() {
+        assert_eq!(unsafe { super::give_text("hello", std::ptr::null_mut(), 5) }, 5);
+        let mut buffer = [0xAA; 2];
+        assert_eq!(unsafe { super::give_text("hello", buffer.as_mut_ptr(), 0) }, 5);
+        assert_eq!(buffer, [0xAA; 2]);
+        assert_eq!(unsafe { super::give_text("", std::ptr::null_mut(), 0) }, 0);
+    }
+}
+
 unsafe fn text_of<'a>(text: *const u8, len: usize) -> std::borrow::Cow<'a, str> {
     if text.is_null() {
         return "".into();

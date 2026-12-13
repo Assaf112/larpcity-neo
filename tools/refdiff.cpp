@@ -2098,6 +2098,13 @@ int lower_run(int argc, char** argv);
 int input_run(int argc, char** argv);
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+  // Windows error text in the golden files is English. Request the same UI
+  // language for this comparison thread and the worker threads it starts.
+  ULONG languages = 0;
+  SetProcessPreferredUILanguages(MUI_LANGUAGE_NAME, L"en-US\0", &languages);
+  SetThreadUILanguage(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US));
+#endif
   if (const int input = input_run(argc, argv); input >= 0) return input;
   if (const int lower = lower_run(argc, argv); lower >= 0) return lower;
   if (argc >= 3 && std::strcmp(argv[1], "emit") == 0) return emit_run(argc, argv);

@@ -6,7 +6,8 @@
 // meter's other entries stay the real ones). Every Gauge is its C++ counter: load reads it, take swaps it to 0;
 // CardStats0..9 are shadow::card_stats()'s array, taken whole at CardStats0 (the meter takes them in order on one
 // thread) as the Rust takes it. RecordPriorityLine advances the opt-in recording trial. The two pipeline
-// gameplay sides remain unwired here. tracy_on is the build's LARP_TRACY and plot LARP_PLOT.
+// gameplay sides tell the pipeline maker whether a second was of play (pipeline::note_gameplay_frames and
+// note_non_gameplay_window), as the real side() does. tracy_on is the build's LARP_TRACY and plot LARP_PLOT.
 //
 // fill_lookup_say() sets shadow::LookupHooks::say: the memory lines at info, the taken-buffer warning at warn, as the
 // Rust says them (shadow.rs: tracing::info!/warn!).

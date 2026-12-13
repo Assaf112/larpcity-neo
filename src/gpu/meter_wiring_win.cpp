@@ -143,9 +143,10 @@ void meter_side(Side which, f64 frames) {
       if (void (*const report)() = every_report()) report();
       break;
     case Side::RecordPriorityLine: list::record_priority_line(); break;
-    // The pipeline gameplay notes remain unwired here.
-    case Side::PipelineGameplayFrames:
-    case Side::PipelineNonGameplayWindow: break;
+    // upstream-open/0208: without these the pipeline maker never learns that the world is loaded, and a miss in
+    // play is always waited for (pipeline_misses = worker and the first-miss drop never engage).
+    case Side::PipelineGameplayFrames: pipeline::note_gameplay_frames(static_cast<u64>(frames)); break;
+    case Side::PipelineNonGameplayWindow: pipeline::note_non_gameplay_window(); break;
   }
 }
 

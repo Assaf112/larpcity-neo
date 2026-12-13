@@ -437,6 +437,9 @@ V Shader::annotate(usize block, V h, u32 props0, u32 props1) {
 }
 
 V Shader::heap_handle(usize block, V index, bool sampler, bool nonuniform, std::pair<u32, u32> props) {
+  // iceboerg00/larp-amd #13. The selected compute program can choose
+  // different descriptors in distinct lanes after control flow rejoins.
+  if (divergent_heap_indices && index.kind != V::Const) nonuniform = true;
   // Adapted from dana's AMD shader port e63f5f133 and iceboerg00/larp-amd 5d7f95f.
   // Work around AMD compiler faults with uniform indices held in vector
   // registers. Read the first active lane before either heap clamp.

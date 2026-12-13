@@ -2,6 +2,7 @@
 // and back before the close, the twins' copies (refused for a range with a stencil plane, said once; the plane's pass
 // outside the queries), the title's barrier entries and the layouts they leave. The host textures are real over a
 // stand-in resource. The Rust has no tests here. Every test puts back what it changed.
+#include "larp/gpu/copyback.h"
 #include "larp/gpu/host_list.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -121,6 +122,88 @@ void put_back() {
 }
 
 }  // namespace
+
+TEST(gpu_water_readback_matches_the_host_texture_that_supplied_the_footprint) {
+  namespace cb = larp::gpu::copyback;
+  struct Restore {
+    cb::CopybackCalls saved = cb::copyback_calls();
+    ~Restore() {
+      cb::detail::reset_buffers();
+      cb::set_copyback_calls(saved);
+    }
+  } restore;
+  cb::detail::reset_buffers();
+  static std::weak_ptr<rs::HostTexture> selected;
+  static std::array<u8, 1024> mapped;
+  static ID3D12Resource* recorded;
+  recorded = nullptr;
+  cb::CopybackCalls calls;
+  calls.is_resource = [](usize) { return true; };
+  calls.texture = [](usize) -> std::optional<cb::TextureFacts> {
+    return cb::TextureFacts{4, 1, std::pair<bool, u64>{true, 256}};
+  };
+  calls.host_copy_made = [](usize) { return selected.lock(); };
+  calls.host_present = [] { return true; };
+  calls.shape = [](const rs::HostTexture&) { return cb::CopyShape{}; };
+  calls.footprints = [](const rs::HostTexture& source, u32 sub) {
+    CHECK(selected.lock().get() == &source && sub == 0);
+    return cb::Footprints{{0, 28, 4, 4, 1, 256}, 4, 3 * 256 + 16};
+  };
+  calls.create_readback = [](u64 size) -> ID3D12Resource* {
+    CHECK(size == mapped.size());
+    return new Fake({1, 1, 1});
+  };
+  calls.map = [](ID3D12Resource*) { return mapped.data(); };
+  calls.zero = [](u8* data, usize size) {
+    CHECK(data == mapped.data() && size == mapped.size());
+    mapped.fill(0);
+  };
+  calls.committed = [](ID3D12Resource*) {};
+  calls.add_ref = [](ID3D12Resource* b) { b->AddRef(); };
+  calls.release = [](ID3D12Resource* b) { b->Release(); };
+  calls.retire = calls.release;
+  calls.debug = [](std::string_view) {};
+  calls.copy_region = [](ID3D12GraphicsCommandList*, ID3D12Resource*, const rs::PlacedFootprint& fp,
+                         ID3D12Resource* source) {
+    CHECK(fp.offset == 0 && fp.format == 28 && fp.width == 4 && fp.height == 4);
+    CHECK(fp.depth == 1 && fp.row_pitch == 256);
+    recorded = source;
+  };
+  cb::set_copyback_calls(calls);
+
+  // Distinct host textures can have identical descriptions and the same reused title key.
+  u32 token = 0;
+  const usize id = reinterpret_cast<usize>(&token);
+  const auto old = texture(std::nullopt);
+  const auto current = texture(std::nullopt);
+  ls::HostList previous, fresh;
+  previous.note_wrote(id, old);
+  fresh.note_wrote(id, current);
+  selected = old;
+  REQUIRE(cb::texture_buffer(id, cb::Case::WaterTarget).has_value());
+  cb::forget(id);
+  selected = current;
+  REQUIRE(cb::texture_buffer(id, cb::Case::WaterTarget).has_value());
+
+  const ls::HostList* stale[] = {&previous};
+  auto work = cb::written(stale);
+  REQUIRE(work.size() == 1);
+  CHECK(work.front().second == current);  // first copy survives a stale write
+  cb::record(nullptr, work);
+  CHECK(recorded == current->texture);
+  CHECK(cb::written(stale).empty());
+  const ls::HostList* mixed[] = {&previous, &fresh, &fresh};
+  work = cb::written(mixed);
+  REQUIRE(work.size() == 1 && work.front().second == current);
+  const cb::Work wrong[] = {{work.front().first, old}};
+  cb::not_recorded(wrong);
+  CHECK(cb::written({}).empty());
+  cb::not_recorded(work);
+  CHECK(cb::written(stale) == work);
+  cb::forget(id);
+  cb::not_recorded(work);
+  CHECK(cb::written(mixed).empty());
+}
 
 TEST(gpu_host_list_uses_counts) {
   stand_ins();

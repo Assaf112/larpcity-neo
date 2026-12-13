@@ -130,8 +130,16 @@ struct ItemBlock {
   u32 rows = 0;
 };
 
+// A list can keep an old host texture after the title releases its
+// object. Pair each buffer with the exact texture used for its footprint
+// so a reused title address cannot send an old write to a new buffer.
+struct Registered {
+  std::shared_ptr<Kept> kept;
+  std::shared_ptr<resource::HostTexture> source;
+};
+
 struct Kepts {
-  std::map<usize, std::shared_ptr<Kept>> by_resource;
+  std::map<usize, Registered> by_resource;
   // Asked for with a host copy already made, or owed a copy no list could take: copied behind the next submission.
   std::vector<Work> first;
   std::map<usize, ItemBlock> items;
@@ -225,13 +233,15 @@ std::expected<usize, std::string_view> make_kept(usize resource, Case c) {
   {
     std::unique_lock lock(g_lock);
     if (const auto other = g_kept.by_resource.find(resource); other != g_kept.by_resource.end()) {
-      // Asked for on two threads at once: the first made stands.
-      const usize first = other->second->data;
+      // Concurrent requests may share a buffer only for the same texture.
+      const bool same = other->second.source == copy;
+      const usize first = other->second.kept->data;
       lock.unlock();
       release(block_of(*k));
+      if (!same) return std::unexpected("the host texture changed during readback setup");
       return first;
     }
-    g_kept.by_resource.emplace(resource, k);
+    g_kept.by_resource.emplace(resource, Registered{k, copy});
     if (before) g_kept.first.emplace_back(k, copy);
   }
   add(MADE_BY + at(c), 1);
@@ -248,7 +258,7 @@ std::expected<usize, std::string_view> texture_buffer(usize resource, Case c) {
     std::shared_lock lock(g_lock);
     if (const auto k = g_kept.by_resource.find(resource); k != g_kept.by_resource.end()) {
       add(AGAIN, 1);
-      return k->second->data;
+      return k->second.kept->data;
     }
   }
   auto made = make_kept(resource, c);
@@ -261,16 +271,16 @@ void forget(usize resource) {
     std::shared_lock lock(g_lock);
     if (!g_kept.by_resource.contains(resource)) return;
   }
-  std::shared_ptr<Kept> k;
+  Registered gone;
   {
     std::unique_lock lock(g_lock);
     const auto it = g_kept.by_resource.find(resource);
     if (it == g_kept.by_resource.end()) return;
-    k = std::move(it->second);
+    gone = std::move(it->second);
     g_kept.by_resource.erase(it);
-    std::erase_if(g_kept.first, [&](const Work& f) { return f.first == k; });
+    std::erase_if(g_kept.first, [&](const Work& f) { return f.first == gone.kept; });
   }
-  release(block_of(*k));
+  release(block_of(*gone.kept));
 }
 
 std::vector<Work> written_from(
@@ -282,10 +292,12 @@ std::vector<Work> written_from(
     if (g_kept.by_resource.empty()) return work;
     for (const auto& run : wrote) {
       for (const auto& [resource, copy] : run) {
-        const auto k = g_kept.by_resource.find(resource);
-        if (k != g_kept.by_resource.end() &&
-            std::none_of(work.begin(), work.end(), [&](const Work& w) { return w.first == k->second; }))
-          work.emplace_back(k->second, copy);
+        const auto it = g_kept.by_resource.find(resource);
+        if (it == g_kept.by_resource.end() || it->second.source != copy) continue;
+        // Reject stale writes before they can displace the current first copy.
+        const auto& k = it->second.kept;
+        if (std::none_of(work.begin(), work.end(), [&](const Work& w) { return w.first == k; }))
+          work.emplace_back(k, copy);
       }
     }
     any_first = !g_kept.first.empty();
@@ -330,7 +342,7 @@ void not_recorded(std::span<const Work> work) {
   std::unique_lock lock(g_lock);
   for (const auto& [k, copy] : work) {
     const bool live = std::any_of(g_kept.by_resource.begin(), g_kept.by_resource.end(),
-                                  [&](const auto& e) { return e.second == k; });
+                                  [&](const auto& e) { return e.second.kept == k && e.second.source == copy; });
     const bool owed = std::any_of(g_kept.first.begin(), g_kept.first.end(), [&](const Work& f) { return f.first == k; });
     if (live && !owed) g_kept.first.emplace_back(k, copy);
   }

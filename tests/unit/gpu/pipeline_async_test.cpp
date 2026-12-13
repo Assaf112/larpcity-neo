@@ -7,6 +7,7 @@
 
 #include "check.h"
 #include "larp/gpu/host_meter.h"
+#include "larp/gpu/meter_wiring.h"
 #include "larp/gpu/pipeline.h"
 #include "larp/gpu/pipeline_parts.h"
 
@@ -39,7 +40,7 @@ struct Calls {
   void start(const std::shared_ptr<make::Pending>&) const {}
   std::optional<std::chrono::milliseconds> wait_budget() const { return std::nullopt; }
   bool quad_variant_waits() const { return false; }
-  bool async_pipelines_opt_in() const { return opt_in; }
+  make::detail::MissPolicy miss_policy() const { return make::detail::native_miss_policy(opt_in); }
   bool waits_for_all() const { return true; }
   void wait_budgeted(const std::shared_ptr<make::Pending>&, u64, std::chrono::milliseconds) const {}
   void wait_for(const std::shared_ptr<make::Pending>&, u64) const { ++*waited; }
@@ -79,15 +80,17 @@ TEST(gpu_pipeline_async_world_loaded_resets_across_menu_and_world_reload) {
   CHECK(make::world_loaded());
 }
 
-TEST(gpu_pipeline_async_pending_non_lasting_pipeline_bounds_drops_unless_opted_in) {
+TEST(gpu_pipeline_async_native_wait_policy_includes_the_first_draw) {
+  using make::detail::MissPolicy;
   using make::detail::should_skip_wait_in_play;
-  CHECK(!should_skip_wait_in_play(false, false, false, false));
-  CHECK(!should_skip_wait_in_play(true, true, false, true));
-  // Default: bounded to first miss (dropped_once == false), waits on second use.
-  CHECK(should_skip_wait_in_play(false, true, false, false));
-  CHECK(!should_skip_wait_in_play(false, true, true, false));
-  // Opt-in (LARP_ASYNC_PIPELINES=1): allows repeated async misses while pending.
-  CHECK(should_skip_wait_in_play(false, true, true, true));
+  CHECK(!should_skip_wait_in_play(false, false, false, MissPolicy::Worker));
+  CHECK(!should_skip_wait_in_play(true, true, false, MissPolicy::Worker));
+  CHECK(!should_skip_wait_in_play(false, true, false, MissPolicy::Wait));
+  CHECK(!should_skip_wait_in_play(false, true, true, MissPolicy::Wait));
+  CHECK(should_skip_wait_in_play(false, true, false, MissPolicy::Once));
+  CHECK(!should_skip_wait_in_play(false, true, true, MissPolicy::Once));
+  CHECK(should_skip_wait_in_play(false, true, false, MissPolicy::Worker));
+  CHECK(should_skip_wait_in_play(false, true, true, MissPolicy::Worker));
 }
 
 TEST(gpu_pipeline_async_switch_words) {
@@ -110,7 +113,7 @@ TEST(gpu_profile_warmup_waits_on_first_graphics_miss_in_play) {
   CHECK(waited == 2 && !quad->dropped_once.load());
 }
 
-TEST(gpu_pipeline_async_ready_drops_the_first_miss_in_play_by_default) {
+TEST(gpu_pipeline_async_ready_waits_unless_the_worker_policy_is_selected) {
   const Fresh fresh;
   int waited = 0;
   const auto p = graphics("2222222222222222");
@@ -118,18 +121,19 @@ TEST(gpu_pipeline_async_ready_drops_the_first_miss_in_play_by_default) {
   CHECK(make::detail::ready_with(p, Calls{false, &waited}) == nullptr);
   CHECK(waited == 1 && !p->dropped_once.load());
   load_world();
-  // Loaded, LARP_ASYNC_PIPELINES unset: the first miss is dropped (the patched Rust's default), the next waits.
+  // Native wait mode preserves the first and each later draw.
   CHECK(make::detail::ready_with(p, Calls{false, &waited}) == nullptr);
-  CHECK(waited == 1 && p->dropped_once.load());
+  CHECK(waited == 2 && !p->dropped_once.load());
   CHECK(make::detail::ready_with(p, Calls{false, &waited}) == nullptr);
-  CHECK(waited == 2);
-  // Opted in: every miss is dropped.
+  CHECK(waited == 3 && !p->dropped_once.load());
+  // Worker mode may skip repeated misses during gameplay.
   CHECK(make::detail::ready_with(p, Calls{true, &waited}) == nullptr);
-  CHECK(waited == 2);
+  CHECK(make::detail::ready_with(p, Calls{true, &waited}) == nullptr);
+  CHECK(waited == 3 && p->dropped_once.load());
   // A lasting one (the decoration bake) is always waited for.
   const auto bake = graphics("c0a7fe77b1862e10");
   CHECK(make::detail::ready_with(bake, Calls{true, &waited}) == nullptr);
-  CHECK(waited == 3 && !bake->dropped_once.load());
+  CHECK(waited == 4 && !bake->dropped_once.load());
 }
 
 // host::Side PipelineGameplayFrames / PipelineNonGameplayWindow: the real meter's side() feeds the counters, as
@@ -148,3 +152,32 @@ TEST(gpu_pipeline_async_meter_side_feeds_the_world_frames) {
   for (int i = 0; i < 3; ++i) side(ho::Side::PipelineNonGameplayWindow, 0.0);
   CHECK(!make::world_loaded());
 }
+
+#ifdef _WIN32
+TEST(gpu_pipeline_installed_meter_preserves_startup_and_menu_waits) {
+  namespace ho = larp::gpu::host;
+  const Fresh fresh;
+  struct RestoreMeter {
+    ho::MeterCalls saved = ho::meter_calls();
+    ~RestoreMeter() { ho::set_meter_calls(saved); }
+  } restore;
+  ho::fill_meter_calls();
+  const auto side = ho::meter_calls().side;
+  REQUIRE(side != nullptr);
+  int waited = 0;
+  const auto p = graphics("2222222222222222");
+  const Calls worker{true, &waited};
+  make::detail::set_phases_done(true);
+  side(ho::Side::PipelineGameplayFrames, 119.0);
+  CHECK(make::detail::ready_with(p, worker) == nullptr);
+  CHECK(waited == 1 && !p->dropped_once.load());
+  side(ho::Side::PipelineGameplayFrames, 1.0);
+  CHECK(make::world_loaded());
+  CHECK(make::detail::ready_with(p, worker) == nullptr);
+  CHECK(waited == 1 && p->dropped_once.load());
+  for (int i = 0; i < 3; ++i) side(ho::Side::PipelineNonGameplayWindow, 0.0);
+  CHECK(!make::world_loaded());
+  CHECK(make::detail::ready_with(p, worker) == nullptr);
+  CHECK(waited == 2);
+}
+#endif

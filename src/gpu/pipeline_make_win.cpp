@@ -446,7 +446,7 @@ bool raise_in_hold() {
 }
 
 // upstream-open/0208: LARP_ASYNC_PIPELINES=1 lets a non-lasting graphics pipeline's draws be dropped every
-// time in play until it is made, not only the first time (ready). Read once.
+// time in play until it is made. Wait mode includes the first miss. Read once.
 bool async_pipelines_opt_in() {
   if (const u8 v = g_async_pipelines.load(kRelaxed); v != 0) return v == 2;
   const bool on = detail::async_pipelines_asked(view(env("LARP_ASYNC_PIPELINES")));
@@ -1380,7 +1380,7 @@ struct ReadyCalls {
   void start(const std::shared_ptr<Pending>& p) const { make::start(p, kRequested); }
   std::optional<milliseconds> wait_budget() const { return pipeline_wait_budget(); }
   bool quad_variant_waits() const { return make::quad_variant_waits(); }
-  bool async_pipelines_opt_in() const { return make::async_pipelines_opt_in(); }
+  detail::MissPolicy miss_policy() const { return detail::native_miss_policy(make::async_pipelines_opt_in()); }
   bool profile_wait() const { return profile_requested() && !make::async_pipelines_opt_in(); }
   bool waits_for_all() const { return make::waits_for_all(); }
   void wait_budgeted(const std::shared_ptr<Pending>& p, u64 frame, milliseconds budget) const {

@@ -880,9 +880,8 @@ void configure_graphics_pipeline_residency(bool keep);
 // set the count back to 0, so a world loaded again gets its first frames' waits again.
 void note_gameplay_frames(u64 frames) noexcept;
 void note_non_gameplay_window() noexcept;
-// Whether the world is loaded: the render phases are built and 120 frames of play were drawn since. Then a
-// non-lasting graphics pipeline not made at its draw is not waited for once (`ready`), and never again with
-// LARP_ASYNC_PIPELINES.
+// The render phases are ready and the meter has observed at least 120 gameplay frames.
+// This gates the optional worker policy. It never changes the explicit wait policy.
 [[nodiscard]] bool world_loaded() noexcept;
 
 // The pixel shaders of the title's decoration bake (draw.rs), by the first
@@ -1149,12 +1148,15 @@ void set_hold_empty_ms(u32 ms) noexcept;
 // Tests: forgets the pipelines shared by key.
 void forget_shared();
 
-// upstream-open/0208: whether `ready`'s default path drops a draw or dispatch instead of waiting for its pipeline:
-// one not lasting, the world loaded, and the first time (dropped_once) or every time with LARP_ASYNC_PIPELINES
-// (`repeat_opt_in`). NB with LARP_ASYNC_PIPELINES unset the first miss is dropped too, as the patched Rust does.
+// A native wait request includes the first miss. The Rust comparison
+// exercises its own historical one-miss policy with the same decision.
+enum class MissPolicy : u8 { Wait, Once, Worker };
+[[nodiscard]] constexpr MissPolicy native_miss_policy(bool worker) noexcept {
+  return worker ? MissPolicy::Worker : MissPolicy::Wait;
+}
 [[nodiscard]] constexpr bool should_skip_wait_in_play(bool lasting, bool loaded, bool dropped_once,
-                                                      bool repeat_opt_in) noexcept {
-  return !lasting && loaded && (repeat_opt_in || !dropped_once);
+                                                      MissPolicy policy) noexcept {
+  return !lasting && loaded && (policy == MissPolicy::Worker || (policy == MissPolicy::Once && !dropped_once));
 }
 // LARP_ASYNC_PIPELINES: on for 1, true, yes or on (any case, trimmed).
 [[nodiscard]] bool async_pipelines_asked(std::optional<std::string_view> value);
@@ -1164,7 +1166,7 @@ void forget_world_frames() noexcept;
 
 // make.rs's `ready` over the calls `c` gives: the real ones (pipeline_make_win.cpp) or a test's. `c` has
 // frame(), note_quad(key), note_drawn(key), start(p), wait_budget(), quad_variant_waits(),
-// async_pipelines_opt_in(), waits_for_all(), wait_budgeted(p, frame, budget), wait_for(p, frame), wait(p, frame)
+// miss_policy(), waits_for_all(), wait_budgeted(p, frame, budget), wait_for(p, frame), wait(p, frame)
 // and wait_lasting(p, frame); world_loaded() is the module's. With first_ask(key, made) too (Neo common/0001,
 // pipeline_ahead.h) it is told of each first ask of a graphics pipeline.
 template <class C>
@@ -1210,16 +1212,9 @@ const HostPipeline* ready_with(const std::shared_ptr<Pending>& p, C&& c) {
         break;
       case BudgetedWait::DefaultPath:
         if (c.waits_for_all()) {
-          // Keep synchronous waits for every compute and skin-bake pipeline
-          // (lasting()) and during initial world load (the phases not built
-          // or < 120 gameplay frames). Once in gameplay, non-lasting graphics
-          // pipelines allow a bounded 1-frame miss (dropped_once, or repeated
-          // async skips when LARP_ASYNC_PIPELINES=1) so background workers
-          // compile them without multi-second driving stalls.
-          const bool l = p->lasting();
-          const bool loaded = world_loaded();
-          const bool dropped = p->dropped_once.load(relaxed);
-          const bool async_ok = should_skip_wait_in_play(l, loaded, dropped, c.async_pipelines_opt_in());
+          // Never skip compute, lasting draws or initial world loading.
+          const bool async_ok = should_skip_wait_in_play(p->lasting(), world_loaded(), p->dropped_once.load(relaxed),
+                                                         c.miss_policy());
           if (async_ok)
             p->dropped_once.store(true, relaxed);
           else

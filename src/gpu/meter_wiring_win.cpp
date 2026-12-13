@@ -143,9 +143,8 @@ void meter_side(Side which, f64 frames) {
       if (void (*const report)() = every_report()) report();
       break;
     case Side::RecordPriorityLine: list::record_priority_line(); break;
-    // The pipeline gameplay notes remain unwired here.
-    case Side::PipelineGameplayFrames:
-    case Side::PipelineNonGameplayWindow: break;
+    case Side::PipelineGameplayFrames: pipeline::note_gameplay_frames(static_cast<u64>(frames)); break;
+    case Side::PipelineNonGameplayWindow: pipeline::note_non_gameplay_window(); break;
   }
 }
 

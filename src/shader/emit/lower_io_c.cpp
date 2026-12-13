@@ -730,6 +730,7 @@ void Lower::fill_round(std::vector<std::tuple<ir::Value, usize, Why>>& zeroed, s
     // Resolve independent failures together. Dependent joins can still
     // trigger a later pass. Never finish a module with an incomplete phi.
     JoinRetries retries;
+    detail::RetryWindow window{read_phis_.size()};
     for (const auto& [v, b, i] : data_phis) try {
       const ir::Phi& phi = p.blocks[b].phis[i];
       const bool bit = phi.reg.is_scc();
@@ -837,11 +838,21 @@ void Lower::fill_round(std::vector<std::tuple<ir::Value, usize, Why>>& zeroed, s
       if (!(emit::shader_opt() & kOptJoined)) throw;
       if (stop.kind != Stop::Retry) {
         if (retries.entries.empty()) throw;
+        window.stopped = true;
         break;
       }
+      if (retries.entries.empty()) window.sites = detail::switches.needs.size();
       retries.entries.emplace_back(stop.v, stop.why);
     }
-    if (!retries.entries.empty()) throw retries;
+    if (!retries.entries.empty()) {
+      // A new read can stale the live-edge snapshot. On a later Ask/Fail or
+      // a change to the driver's widening hints, revisit the rest in order.
+      if (!window.stable(detail::switches.needs, read_phis_.size())) {
+        const auto& [value, why] = retries.entries.front();
+        throw Stop::retry(value, why);
+      }
+      throw retries;
+    }
   }
   {
     auto free_phis = std::move(free_phis_);

@@ -126,6 +126,22 @@ struct Switches {
 };
 extern thread_local Switches switches;
 
+// need() appends unique sites across lowering attempts. A serial retry
+// would have retained only the prefix present at the first rejected join.
+struct RetryWindow {
+  usize reads;
+  usize sites = 0;
+  bool stopped = false;
+
+  [[nodiscard]] bool stable(std::vector<usize>& needs, usize reads_now) const {
+    if (needs.size() > sites) {
+      needs.resize(sites);
+      return false;
+    }
+    return needs.size() == sites && reads_now == reads && !stopped;
+  }
+};
+
 // Sets a switch for the time of `f`, and puts back what it was (also when `f` throws).
 template <class T, class F>
 auto with(T Switches::* flag, T value, F&& f) {

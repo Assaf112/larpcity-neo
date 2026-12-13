@@ -370,6 +370,22 @@ TEST(emit_rules_amd_integer_call_isolation) {
 #endif
 }
 
+TEST(emit_join_retries_preserve_the_first_failure) {
+  std::vector<usize> needs{3, 5};
+  em::lower::detail::RetryWindow window{4, needs.size()};
+  CHECK(window.stable(needs, 4));
+  CHECK(!window.stable(needs, 5));  // A new read can make a dead edge live.
+  needs.push_back(7);
+  needs.push_back(9);
+  CHECK(!window.stable(needs, 4));
+  CHECK(needs == std::vector<usize>({3, 5}));
+  window.stopped = true;
+  CHECK(!window.stable(needs, 4));
+  needs.push_back(11);
+  CHECK(!window.stable(needs, 5));
+  CHECK(needs == std::vector<usize>({3, 5}));
+}
+
 TEST(emit_rules_for) {
   // Not a container, and a program no table names: no rules.
   const u8 junk[4] = {1, 2, 3, 4};

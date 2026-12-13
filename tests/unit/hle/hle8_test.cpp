@@ -308,4 +308,22 @@ TEST(app_cli) {
   CHECK(!parse_of({"run", "game.exe", "-x"}).has_value());
   cli = parse_of({"run", "-"});
   CHECK(cli.has_value() && cli->run.exe == "-");
+  // Before the command, as the released Rust build (v1.3.1-rc.4) takes it: the help, whatever follows,
+  // also after `--lang`.
+  for (const char* help : {"-h", "--help"}) {
+    CHECK(is_help({help, "run"}));
+    CHECK(is_help({help, "run", "game.exe", "--execute"}));
+    CHECK(is_help({help, "config"}));
+    CHECK(is_help({help, "nv-profile", "--mb", "1024"}));
+    CHECK(is_help({"--lang", "de", help, "run"}));
+  }
+  // run's arguments: its options before or after the executable; none is the executable; it needs one.
+  cli = parse_of({"run", "--execute", "game.exe"});
+  CHECK(cli.has_value() && cli->command == Command::Run && cli->run.exe == "game.exe");
+  cli = parse_of({"run", "game.exe", "--execute"});
+  CHECK(cli.has_value() && cli->command == Command::Run && cli->run.exe == "game.exe");
+  CHECK(!parse_of({"run", "--execute"}).has_value());
+  CHECK(!parse_of({"run", "--execute", "-x", "game.exe"}).has_value());
+  const auto refused = parse_of({"run", "game.exe", "-x"});
+  CHECK(!refused.has_value() && refused.error().starts_with("error: unexpected argument '-x' found"));
 }

@@ -8,6 +8,7 @@
 #include <system_error>
 
 #include "larp/core/log.h"
+#include "larp/core/platform.h"
 #include "larp/gpu/host.h"
 
 #ifdef _WIN32
@@ -316,6 +317,7 @@ ReplaceCalls real_replace_calls() noexcept {
   c.log = &log_line;
   c.log_debug = &log_debug_line;
   c.nvidia_shadow_info = &nvidia_shadow_info;
+  c.native_windows = [] { return !thread::under_wine(); };
 #endif
   return c;
 }

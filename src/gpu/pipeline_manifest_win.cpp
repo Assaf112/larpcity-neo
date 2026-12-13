@@ -173,6 +173,10 @@ std::array<u8, 32> translation_settings() {
   hash.pod(u8{translator.host_uses_wave32 != nullptr && translator.host_uses_wave32()});
   const auto vendor = shader::emit::host_vendor();
   hash.pod(static_cast<u8>(vendor));
+  // Host defaults need a distinct manifest even with no explicit setting.
+  // Per-program shader keys already include the effective discard rule.
+  if (vendor == shader::emit::HostVendor::Intel && shader::emit::no_live_quads().all)
+    hash.str("INTEL_EARLY_DISCARD");
   hash.pod(shader::emit::shader_opt());
   if (const auto options = shader::emit::translation_options(); options.native_f16) {
     hash.pod(static_cast<u8>(options.supports_f16));

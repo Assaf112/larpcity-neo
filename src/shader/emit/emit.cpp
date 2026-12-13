@@ -131,9 +131,23 @@ NoLiveQuads parse_no_live_quads(std::string_view setting) {
   return result;
 }
 
+const NoLiveQuads& no_live_quads_for(HostVendor vendor, bool wine, const NoLiveQuads* configured) {
+  if (configured) return *configured;
+  // The native IGC compiler can fail while creating a discard pipeline.
+  // Never cache the vendor here. It can be unknown at first lookup.
+  static const NoLiveQuads early{true, {}};
+  static const NoLiveQuads live{};
+  return vendor == HostVendor::Intel && !wine ? early : live;
+}
+
 const NoLiveQuads& no_live_quads() {
-  static const auto selected = parse_no_live_quads(env("LARP_NO_LIVE_QUADS").value_or(""));
-  return selected;
+  static const auto setting = env("LARP_NO_LIVE_QUADS").transform(parse_no_live_quads);
+#ifdef _WIN32
+  const bool wine = thread::under_wine();
+#else
+  constexpr bool wine = true;
+#endif
+  return no_live_quads_for(host_vendor(), wine, setting ? &*setting : nullptr);
 }
 
 void set_host_max_wave(u32 lanes) noexcept { g_host_max_wave.store(lanes, std::memory_order_relaxed); }

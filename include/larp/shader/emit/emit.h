@@ -115,15 +115,18 @@ void set_host_nvidia(bool nvidia) noexcept;
 // (shader::kUserZero says why, Neo patch upstream/0105).
 [[nodiscard]] bool host_nvidia() noexcept;
 
-// Explicit compatibility mode for pixel shaders (LarpCity #353, Dyll-Dot).
+// Pixel discard compatibility (LarpCity #353, Dyll-Dot, and Arc 0ecb14e51).
 // Discarded lanes leave at the discard. Derivatives along alpha-tested edges
-// can differ. No adapter opts in automatically.
+// can differ. Only the native Windows Intel profile takes this by default.
 struct NoLiveQuads {
   bool all = false;
   std::vector<u64> named;
   [[nodiscard]] bool takes(u64 hash) const noexcept;
 };
 [[nodiscard]] NoLiveQuads parse_no_live_quads(std::string_view setting);
+// Resolve after adapter discovery. Even an explicit off setting wins.
+[[nodiscard]] const NoLiveQuads& no_live_quads_for(HostVendor vendor, bool wine,
+                                                  const NoLiveQuads* configured);
 [[nodiscard]] const NoLiveQuads& no_live_quads();
 
 // Optional lowering rules. Keep the requested bits distinct from hardware support

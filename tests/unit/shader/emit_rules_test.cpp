@@ -397,6 +397,23 @@ TEST(emit_first_lane_preserves_divergent_indices_and_precedes_the_clamp) {
   }
 }
 
+TEST(emit_native_intel_early_discard_tracks_the_adapter_and_explicit_overrides) {
+  using Host = em::HostVendor;
+  const auto off = em::parse_no_live_quads("0");
+  const auto named = em::parse_no_live_quads("b4f899363a543ccb");
+  const auto all = em::parse_no_live_quads("all");
+  constexpr u64 pixel = 0xb4f899363a543ccbull;
+  for (const auto vendor : {Host::Other, Host::Intel, Host::Amd, Host::Nvidia, Host::Intel}) {
+    for (const bool wine : {true, false}) {
+      CHECK(em::no_live_quads_for(vendor, wine, nullptr).all == (vendor == Host::Intel && !wine));
+      CHECK(!em::no_live_quads_for(vendor, wine, &off).takes(pixel));
+      CHECK(em::no_live_quads_for(vendor, wine, &all).all);
+      CHECK(em::no_live_quads_for(vendor, wine, &named).takes(pixel));
+      CHECK(!em::no_live_quads_for(vendor, wine, &named).takes(pixel + 1));
+    }
+  }
+}
+
 TEST(emit_early_discard_selects_only_requested_pixel_keys) {
   constexpr u64 named = 0xabcd;
   const auto selected = em::parse_no_live_quads(" 0X000000000000ABcD, ,0000000000000001,000000000000abcd ");

@@ -1015,6 +1015,10 @@ auto warm_or_make(bool skip, Describe&& describe, Release&& release, Host&& host
 [[nodiscard]] constexpr bool world_load_may_mark(u64 marked, bool commit_low) noexcept {
   return kept_under_commit_guard(marked < kWorldLoadMax, commit_low);
 }
+// Reserve a world-load slot and request residency under the queue's
+// release lock. The caller has checked the graphics creation window.
+[[nodiscard]] bool mark_world_load(Pending& p, std::atomic<u64>& marked, const std::atomic<bool>& commit_low,
+                                   void (*refresh)());
 // LARP_KEEP_WORLD_LOAD and LARP_QUAD_PREWARM: on only for `1`.
 [[nodiscard]] bool parse_keep_world_load(std::optional<std::string_view> value);
 [[nodiscard]] bool parse_quad_prewarm(std::optional<std::string_view> value);

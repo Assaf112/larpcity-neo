@@ -2123,6 +2123,59 @@ TEST(gpu_pipeline_without_workers_hands_off_warmup_to_the_first_draw) {
   CHECK(queued->queue_state.load() == kRequested);
 }
 
+TEST(gpu_pipeline_world_load_spends_a_slot_only_on_new_residency) {
+  using namespace pl::make;
+  namespace d = pl::make::detail;
+  std::atomic<u64> marked{0};
+  static std::atomic<bool> low{false};
+  low.store(false);
+  static std::atomic<u64> samples{0};
+  samples.store(0);
+  const auto mark = [&](const std::shared_ptr<Pending>& p) {
+    return d::mark_world_load(*p, marked, low, [] { samples.fetch_add(1); });
+  };
+  const auto resident = pending("pixel", "already resident");
+  REQUIRE(resident->made.set(std::make_unique<pl::HostPipeline>()));
+  const auto failed = pending("pixel", "terminal failure");
+  REQUIRE(failed->made.set(nullptr));
+  const auto asked = pending("pixel", "first ask already wins");
+  asked->asked.store(2);
+  const auto ranked = pending("pixel", "ranked neighbor");
+  ranked->select_warmup(WarmHint::Neighbor);
+  CHECK(!mark(resident) && !mark(failed) && !mark(asked) && !mark(ranked));
+  CHECK(ranked->warm_hint.load() == WarmHint::Neighbor && marked.load() == 0 && samples.load() == 0);
+
+  const auto p = pending("pixel", "deferred then created twice");
+  REQUIRE(p->release_if_unasked(false, true));
+  CHECK(!d::mark_world_load(*p, marked, low, [] { low.store(true); }));
+  CHECK(!mark(p) && p->deferred.load() && marked.load() == 0);
+  low.store(false);
+  CHECK(mark(p) && !mark(p));
+  CHECK(!p->deferred.load() && p->warm_hint.load() == WarmHint::World);
+  CHECK(marked.load() == 1 && samples.load() == 1);
+  CHECK(!p->release_if_unasked(false));
+
+  marked.store(kWorldLoadMax - 1);
+  const auto a = pending("pixel", "last slot a"), b = pending("pixel", "last slot b");
+  a->select_warmup(WarmHint::Family);
+  b->select_warmup(WarmHint::Family);
+  std::barrier start(3);
+  {
+    std::jthread first([&] {
+      start.arrive_and_wait();
+      (void)mark(a);
+    });
+    std::jthread second([&] {
+      start.arrive_and_wait();
+      (void)mark(b);
+    });
+    start.arrive_and_wait();
+  }
+  CHECK(a->wants_residency() != b->wants_residency());
+  CHECK(marked.load() == kWorldLoadMax);
+  CHECK(!mark(pending("pixel", "over budget")) && samples.load() == 1);
+}
+
 TEST(gpu_pipeline_late_residency_survives_both_warmup_orders) {
   using namespace pl::make;
   namespace d = pl::make::detail;

@@ -380,16 +380,6 @@ void note_hold_ended() {
   if (keep_world_load()) g_hold_ended_ms.store(std::max<u64>(now_ms(), 1), kRelaxed);
 }
 
-// Whether one more creation in the world's load may be marked to keep: not
-// past kWorldLoadMax, and not once Windows commit headroom is low.
-bool world_load_admits(const Pending& p) {
-  if (p.warm_hint.load(kRelaxed) == WarmHint::World) return true;
-  const u64 marked = g_world_load_marked.load(kRelaxed);
-  if (marked % kDrawnCommitCheckStride == 0) refresh_drawn_commit_guard();
-  if (!detail::world_load_may_mark(marked, g_drawn_commit_low.load(kRelaxed))) return false;
-  return g_world_load_marked.fetch_add(1, kRelaxed) < kWorldLoadMax;
-}
-
 // LARP_QUAD_PREWARM=1: `listed` and `created` also prewarm the quad mask
 // variant of every pipeline that can take the mask, not only those a draw
 // asked for in an earlier run.
@@ -1805,14 +1795,14 @@ void Pending::make() {
   // the drawn ones: released, each was made again at its first draw, and
   // drawn whole with its base pipeline until then, which shows.
   const bool keep_quad = !compute && detail::keeps_quad_variant(base != nullptr, g_drawn_commit_low.load(kRelaxed));
-  // One the title created during its world's load (LARP_KEEP_WORLD_LOAD) is
-  // made and kept too, under the same commit guard.
+  // Neighbors and world-load hints share the residency guard, but only
+  // creations marked during world load use that mode's budget.
   const bool selected = warm_hint.load(kRelaxed) != WarmHint::None;
-  const auto keep_world = [&] {
+  const auto keep_hint = [&] {
     return !compute && detail::kept_under_commit_guard(wants_residency(), g_drawn_commit_low.load(kRelaxed));
   };
-  const bool in_world = keep_world();
-  const bool keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn || in_world;
+  const bool hinted = keep_hint();
+  const bool keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn || hinted;
   const bool warming = needs_blob_only(keep_resident);
   // Avoid producing disk blobs for unseen permutations on a translator change.
   // Use the same locked handoff as a manifest hit. A concurrent first draw wins,
@@ -1871,10 +1861,11 @@ void Pending::make() {
   Host host_pipeline = std::move(*warmed_or_made);
   if (host_pipeline == nullptr || !release_if_unasked(keep_resident)) {
     const bool is_made = host_pipeline != nullptr;
-    const bool kept_for_world = in_world || keep_world();
-    if (kept_for_world && is_made) g_world_load_kept.fetch_add(1, kRelaxed);
+    const bool kept_for_hint = hinted || keep_hint();
+    if (kept_for_hint && is_made && warm_hint.load(kRelaxed) == WarmHint::World)
+      g_world_load_kept.fetch_add(1, kRelaxed);
     const u64 prev = (compute ? g_kept_compute : g_kept_for_draws).fetch_add(is_made ? 1 : 0, kRelaxed);
-    if ((keep_drawn || keep_quad || kept_for_world) && is_made && (prev + 1) % kDrawnCommitCheckStride == 0)
+    if ((keep_drawn || keep_quad || kept_for_hint) && is_made && (prev + 1) % kDrawnCommitCheckStride == 0)
       refresh_drawn_commit_guard();
     (void)made.set(std::move(host_pipeline));
   } else {
@@ -1903,9 +1894,8 @@ std::shared_ptr<Pending> created(std::shared_ptr<Pending> p) {
   // at their draws.
   if (keep_world_load() && !one->computes() &&
       detail::in_world_load(g_phases_hooked.load(kRelaxed), g_hold.load(kRelaxed), g_phases_done.load(kRelaxed),
-                            g_hold_ended_ms.load(kRelaxed), now_ms()) &&
-      world_load_admits(*one))
-    one->select_warmup(WarmHint::World);
+                            g_hold_ended_ms.load(kRelaxed), now_ms()))
+    (void)detail::mark_world_load(*one, g_world_load_marked, g_drawn_commit_low, refresh_drawn_commit_guard);
   enqueue(one);
   // LARP_QUAD_PREWARM: a creation before the render phases (the menu's set,
   // the world's load) has its quad mask variant queued with it, so that the
@@ -2053,6 +2043,29 @@ bool parse_keep_drawn_pipelines(std::optional<std::string_view> value) {
   if (!value) return true;
   const std::string v = lower(trim(*value));
   return !(v == "0" || v == "off" || v == "false" || v == "no");
+}
+
+bool mark_world_load(Pending& p, std::atomic<u64>& marked, const std::atomic<bool>& commit_low, void (*refresh)()) {
+  const auto eligible = [&](u64 n) {
+    return world_load_may_mark(n, commit_low.load(kRelaxed)) && p.made.get() == nullptr && !p.wants_residency() &&
+           p.asked.load(kRelaxed) == kNotAsked;
+  };
+  // The cap is a multiple of the sample stride. Once full, stop sampling.
+  for (;;) {
+    const u64 seen = marked.load(kRelaxed);
+    if (!eligible(seen)) return false;
+    if (seen % kDrawnCommitCheckStride == 0) refresh();
+    // Recheck after sampling outside the queue lock. Other creations may
+    // have taken the last slot or brought us to the next sample boundary.
+    std::lock_guard lock(state().queue_mu);
+    const u64 n = marked.load(kRelaxed);
+    if (!eligible(n)) return false;
+    if (n != seen && n % kDrawnCommitCheckStride == 0) continue;
+    p.warm_hint.store(WarmHint::World, kRelaxed);
+    p.deferred.store(false, kRelaxed);
+    marked.store(n + 1, kRelaxed);
+    return true;
+  }
 }
 
 bool parse_keep_world_load(std::optional<std::string_view> value) { return value && trim(*value) == "1"; }

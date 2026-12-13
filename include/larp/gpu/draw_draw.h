@@ -12,7 +12,8 @@
 // counted and noted (the program it runs, for the device-removed report);
 // with the interface laid out anew its viewport and scissors are set for it
 // alone and the title's set back after. A draw of the front end's 4K
-// projection on a native output is drawn on a 3840x2160 viewport. The
+// projection uses a 3840x2160 viewport, centered when the draw pass
+// handles layout on an ultrawide interface plane. The
 // title's open queries count it (State::queried); one not recorded is
 // counted as dropped. An indexed draw of rectangles the pipeline does not
 // complete is not recorded (said once).
@@ -100,9 +101,11 @@ void set_hud_scissors_by(A& a, St& st, const HostList* list, const Viewport& vie
 // texture (994x624) and what follows it until the next group go by the
 // minimap's. `a`: hud_layout_active, host_copy_made, texture_desc,
 // host_pipeline, view, read_into, hud_layout_viewport. `st`: targets,
-// viewports, pipeline, roots_ref, hud_radar_group.
+// viewports, pipeline, roots_ref, hud_radar_group. The optional flag also
+// identifies the target when a front-end draw still has its native viewport.
 template <class A, class St>
-[[nodiscard]] std::optional<Viewport> hud_viewport_by(A& a, St& st) {
+[[nodiscard]] std::optional<Viewport> hud_viewport_by(A& a, St& st, bool* layout_target = nullptr) {
+  if (layout_target) *layout_target = false;
   if (!a.hud_layout_active()) return std::nullopt;
   if (st.targets.size() != 1) return std::nullopt;
   const usize target = st.targets[0];
@@ -111,8 +114,9 @@ template <class A, class St>
   const std::array<u64, 3> desc = a.texture_desc(*resource);
   if (st.viewports.size() != 1) return std::nullopt;
   const Viewport viewport = st.viewports[0];
-  if (!hud_layout::draw_target(desc[0], desc[1], desc[2]) ||
-      !(viewport.x == 0.0f && viewport.y == 0.0f && viewport.width == 3840.0f && viewport.height == 2160.0f)) {
+  if (!hud_layout::draw_target(desc[0], desc[1], desc[2])) return std::nullopt;
+  if (layout_target) *layout_target = true;
+  if (!(viewport.x == 0.0f && viewport.y == 0.0f && viewport.width == 3840.0f && viewport.height == 2160.0f)) {
     return std::nullopt;
   }
   const auto* pipeline = a.host_pipeline(st.pipeline);
@@ -228,14 +232,23 @@ void draw_by(A& a, St& st, const HostList* list, u32 vertices, u32 instances, u3
     const u32 count = rects ? vertices / 3 * 6 : vertices;
     const u32 from = rects ? 0 : first;
     note_program_by(a, st, list, "draw");
-    const std::optional<Viewport> hud = hud_viewport_by(a, st);
-    std::optional<Viewport> frontend = hud;
-    if (!frontend && count == 3 && instances == 1) frontend = native_frontend_viewport_by(a, st);
+    bool layout_target = false;
+    auto hud = hud_viewport_by(a, st, &layout_target);
+    std::optional<Viewport> frontend;
+    if (!hud && count == 3 && instances == 1) {
+      frontend = native_frontend_viewport_by(a, st);
+      // The presenter blends this exact target at full width. The front-end
+      // check just converted the native viewport to a 4K interface viewport.
+      if (frontend && layout_target && st.viewports[0].width * 9.0f > st.viewports[0].height * 16.0f) {
+        hud = a.hud_layout_viewport(*frontend, false);
+      }
+    }
+    const auto& applied = hud ? hud : frontend;
     if (hud) set_hud_scissors_by(a, st, list, *hud);
-    if (frontend) a.viewports(list, std::span<const Viewport>(&*frontend, 1));
+    if (applied) a.viewports(list, std::span<const Viewport>(&*applied, 1));
     a.draw_instanced(list, count, instances, from, first_instance);
     if (hud) a.scissors(list, st.scissors);
-    if (frontend) a.viewports(list, st.viewports);
+    if (applied) a.viewports(list, st.viewports);
     a.drawn();
   }
   a.queried(st, list, ran);

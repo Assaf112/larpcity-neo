@@ -220,6 +220,10 @@ void set_host_native_f16(bool supported) noexcept {
   g_host_native_f16.store(supported, std::memory_order_relaxed);
 }
 
+bool heap_first_lane_for(HostVendor vendor, std::string_view setting) noexcept {
+  return vendor == HostVendor::Amd && trimmed(setting) == "1";
+}
+
 TranslationOptions translation_options() {
   static const bool convert = env("LARP_NATIVE_F16") == "convert";
   static const TranslationOptions requested = {
@@ -227,7 +231,10 @@ TranslationOptions translation_options() {
   TranslationOptions result = requested;
   // A tool can query translation options before it selects the adapter.
   static const auto layout = env("LARP_DXIL_LAYOUT").value_or("");
-  result.sdk_layout = sdk_layout_for(host_vendor(), layout);
+  static const auto first_lane = env("LARP_HEAP_FIRST_LANE").value_or("");
+  const auto vendor = host_vendor();
+  result.sdk_layout = sdk_layout_for(vendor, layout);
+  result.heap_first_lane = heap_first_lane_for(vendor, first_lane);
   result.convert_half = convert;
   result.supports_f16 = requested.native_f16 && g_host_native_f16.load(std::memory_order_relaxed);
   static const bool compact = env("LARP_COMPACT_HALF") == "1";

@@ -282,6 +282,79 @@ std::array<u8, 32> digest(u64 h, const shader::NativeProgram* p, bool wave32, st
 }
 }  // namespace
 
+TEST(emit_first_lane_requires_an_explicit_amd_setting) {
+  using Vendor = em::HostVendor;
+  for (const Vendor vendor : {Vendor::Other, Vendor::Intel, Vendor::Nvidia, Vendor::Amd}) {
+    for (const char* setting : {"", "0", "default", "on", "01", "1x"})
+      CHECK(!em::heap_first_lane_for(vendor, setting));
+    for (const char* setting : {"1", " 1 "})
+      CHECK(em::heap_first_lane_for(vendor, setting) == (vendor == Vendor::Amd));
+  }
+}
+
+TEST(emit_first_lane_changes_only_pixel_cache_rules) {
+  using Stage = shader::HwStage;
+  const auto key = [](Stage stage, bool first_lane, bool discard) {
+    shader::NativeProgram p;
+    p.stage = stage;
+    p.code = words_of({0xbf81'0000});
+    if (stage == Stage::Ps) p.io = shader::PsIo{};
+    em::TranslationOptions options;
+    options.heap_first_lane = first_lane;
+    em::NoLiveQuads quads;
+    quads.all = discard;
+    std::vector<u64> tags;
+    const auto result = bh::detail::rules_digest(&p, std::nullopt, 1, false, bh::scoped_digests(), &tags,
+                                                 &options, &quads);
+    CHECK(has(tags, 29) == (stage == Stage::Ps && first_lane));
+    CHECK(has(tags, 27) == (stage == Stage::Ps && discard));
+    return result;
+  };
+  for (const Stage stage : {Stage::Ls, Stage::Hs, Stage::Es, Stage::Gs, Stage::Vs, Stage::Ps, Stage::Ms, Stage::Cs})
+    for (const bool discard : {false, true})
+      CHECK((key(stage, false, discard) != key(stage, true, discard)) == (stage == Stage::Ps));
+  CHECK(key(Stage::Ps, true, false) != key(Stage::Ps, false, true));
+}
+
+TEST(emit_first_lane_preserves_divergent_indices_and_precedes_the_clamp) {
+  namespace bc = em::bitcode;
+  struct Input {
+    bool enabled = true;
+    bool pixel = true;
+    bool nonuniform = false;
+    bool constant = false;
+  };
+  for (const bool sampler : {false, true}) {
+    const auto probe = [sampler](Input in, bool expect_wave) {
+      // Make a dynamic index from a table load, as in Lower::heap_index.
+      em::shader::Shader s(in.pixel);
+      s.heap_first_lane = in.enabled;
+      const auto row = s.table_slot(s.entry, s.m.i32_const(32));
+      const auto slot = s.m.cast(s.entry, bc::Cast::Bitcast, s.m.extract(s.entry, row, 0), s.t.i32);
+      REQUIRE(slot.kind == bc::V::Inst);
+      const auto index = in.constant ? s.m.i32_const(7) : slot;
+      const auto handle = s.heap_handle(s.entry, index, sampler, in.nonuniform, {sampler ? 14u : 11u, 0});
+      REQUIRE(handle.kind == bc::V::Inst);
+      u32 next = slot.index + 1;
+      if (expect_wave) CHECK(s.m.dx_code(next++) == 118);
+      if (sampler || em::shader::view_heap_limit() != 0) CHECK(s.m.dx_code(next++) == 40);
+      CHECK(s.m.dx_code(next++) == 218);
+      CHECK(handle.index == next && s.m.dx_code(next) == 216);
+      CHECK(((s.flags & em::shader::flags::kWaveOps) != 0) == expect_wave);
+      s.m.terminate(s.entry, bc::Term::ret());
+      CHECK(s.m.usage().wave_ops == expect_wave);
+      CHECK(!s.m.failed() && s.m.write().has_value());
+    };
+    probe({}, true);
+    probe({.enabled = false}, false);
+    probe({.pixel = false}, false);
+    probe({.nonuniform = true}, false);
+    probe({.constant = true}, false);
+    em::with_lane_pairs([&] { probe({}, false); });
+    probe({}, true);
+  }
+}
+
 TEST(emit_early_discard_selects_only_requested_pixel_keys) {
   constexpr u64 named = 0xabcd;
   const auto selected = em::parse_no_live_quads(" 0X000000000000ABcD, ,0000000000000001,000000000000abcd ");

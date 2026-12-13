@@ -409,6 +409,13 @@ V Shader::annotate(usize block, V h, u32 props0, u32 props1) {
 }
 
 V Shader::heap_handle(usize block, V index, bool sampler, bool nonuniform, std::pair<u32, u32> props) {
+  // Adapted from dana's AMD shader port e63f5f133 and iceboerg00/larp-amd 5d7f95f.
+  // Work around AMD compiler faults with uniform indices held in vector
+  // registers. Read the first active lane before either heap clamp.
+  if (heap_first_lane && pixel && !nonuniform && index.kind != V::Const && !emit::detail::lane_pairs) {
+    flags |= flags::kWaveOps;
+    index = op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, t.i32, 118, {index});
+  }
   // a view index past the host heap (set_view_heap_limit) reads its null slot instead
   const u32 limit = g_view_limit.load(std::memory_order_relaxed);
   // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)

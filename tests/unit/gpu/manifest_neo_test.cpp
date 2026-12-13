@@ -69,7 +69,8 @@ TEST(gpu_manifest_reuses_blobs_across_control_modes_and_memory_trace) {
                           "LARP_ADS_SENS", "LARP_WHEEL_SCROLL_INVERT"})
     CHECK(!mf::detail::affects_blobs(key));
   for (const char* key : {"LARP_DEVICE_MEMORY_TRACE_EXTRA", "LARP_MOUSE_SENS_EXTRA", "LARP_CONTROLS_INI_OTHER",
-                          "LARP_MESH_LINK_DIR", "LARP_SHADER_OPT", "LARP_DXIL_LAYOUT", "VKD3D_CONFIG"})
+                          "LARP_MESH_LINK_DIR", "LARP_SHADER_OPT", "LARP_DXIL_LAYOUT", "LARP_HEAP_FIRST_LANE",
+                          "VKD3D_CONFIG"})
     CHECK(mf::detail::affects_blobs(key));
   keyboard.front().second = "other";
   CHECK(mf::detail::blob_env(keyboard) != base);

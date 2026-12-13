@@ -91,6 +91,10 @@ void set_host_vendor(HostVendor vendor) noexcept;
   return setting.empty() ? (vendor == HostVendor::Amd || vendor == HostVendor::Intel) : setting == "sdk";
 }
 
+// LARP_HEAP_FIRST_LANE=1 is experimental on AMD. Its cache key belongs to
+// pixel programs in rules_for, leaving the other stages unchanged.
+[[nodiscard]] bool heap_first_lane_for(HostVendor vendor, std::string_view setting) noexcept;
+
 // This compatibility setter treats false as an unspecified vendor.
 // Use set_host_vendor for AMD and Intel.
 void set_host_nvidia(bool nvidia) noexcept;
@@ -123,6 +127,7 @@ struct TranslationOptions {
   bool compact_half = false;
   bool fixed_cbv = false;  // Promote only fixed-offset table loads.
   bool direct_words = false;  // Put fixed descriptor entries in user data.
+  bool heap_first_lane = false;  // Scalarize uniform pixel shader heap indices.
 };
 void set_host_native_f16(bool supported) noexcept;
 [[nodiscard]] TranslationOptions translation_options();

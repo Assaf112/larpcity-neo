@@ -276,6 +276,9 @@ pub struct D3d12xExports {
 /// the allocator and the failure report first, as `larp-hle` d3d12x does.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_d3d12x_exports(out: *mut D3d12xExports) {
+    if out.is_null() {
+        return;
+    }
     use larp_gpu::{device, root};
     let exports = D3d12xExports {
         configure_virtual_memory: device::configure_virtual_memory as *const () as usize,
@@ -286,6 +289,27 @@ pub unsafe extern "C" fn larp_rs_d3d12x_exports(out: *mut D3d12xExports) {
         iid_device: (&raw const device::IID) as usize,
     };
     unsafe { out.write(exports) };
+}
+
+#[cfg(test)]
+mod d3d12x_exports_tests {
+    #[test]
+    fn null_output_is_ignored() {
+        unsafe { super::larp_rs_d3d12x_exports(std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn fills_export_table() {
+        let mut exports = std::mem::MaybeUninit::uninit();
+        unsafe { super::larp_rs_d3d12x_exports(exports.as_mut_ptr()) };
+        let exports = unsafe { exports.assume_init() };
+        assert!(exports.configure_virtual_memory != 0);
+        assert!(exports.create_device != 0);
+        assert!(exports.serialize_root_signature != 0);
+        assert!(exports.serialize_versioned_root_signature != 0);
+        assert!(exports.create_root_signature_deserializer != 0);
+        assert!(exports.iid_device != 0);
+    }
 }
 
 /// `device::create` (`D3D12XboxCreateDevice` without the set-up).

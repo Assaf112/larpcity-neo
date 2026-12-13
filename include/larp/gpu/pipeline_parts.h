@@ -384,7 +384,7 @@ auto in_play(F&& f, WaitCreations* sample = nullptr);
 
 // Appends the title's creations the list on disk lacks, and says so.
 void save_created();
-// Called once a second by the host's sweep: at most every 20 s, when the
+// The host sweep and long pipeline waits share a 20 s interval. When the
 // title created pipelines the list lacks or entries were written since the
 // last time, the writer appends to the list and says the counts.
 void save_soon();
@@ -400,6 +400,24 @@ void end();
 void prepare_host();
 
 namespace detail {
+
+// Submissions and slow pipeline waits may race. Give just one caller a
+// save opportunity per interval. A clean check must not consume it.
+class SaveInterval {
+ public:
+  template <class Dirty, class Queue>
+  void request(u64 now, u64 written, Dirty&& dirty, Queue&& queue) {
+    constexpr auto relaxed = std::memory_order_relaxed;
+    u64 prior = last_.load(relaxed);
+    if (now < prior || now - prior < 20'000) return;
+    if (written == written_.load(relaxed) && !dirty()) return;
+    if (!last_.compare_exchange_strong(prior, now, relaxed)) return;
+    if (queue()) written_.store(written, relaxed);
+  }
+
+ private:
+  std::atomic<u64> last_{0}, written_{0};
+};
 // During an ahead probe, allow live sharing and verified cached creates
 // only. A miss sets passed_over() so mesh and rectangle fallbacks stop.
 class CachedOnly {

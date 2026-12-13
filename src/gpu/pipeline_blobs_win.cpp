@@ -938,14 +938,9 @@ void save_created() {
 }
 
 void save_soon() {
-  static std::atomic<u64> last{0}, last_written{0};
-  const u64 now = now_ms();
-  if (now < last.load(std::memory_order_relaxed) + 20'000) return;
-  const u64 written = state().counts.written.load(std::memory_order_relaxed);
-  if (!created::waiting() && last_written.load(std::memory_order_relaxed) == written) return;
-  last.store(now, std::memory_order_relaxed);
-  last_written.store(written, std::memory_order_relaxed);
-  (void)send(Job{});
+  static detail::SaveInterval interval;
+  interval.request(now_ms(), state().counts.written.load(std::memory_order_relaxed),
+                   [] { return created::waiting(); }, [] { return send(Job{}); });
 }
 
 void end() {

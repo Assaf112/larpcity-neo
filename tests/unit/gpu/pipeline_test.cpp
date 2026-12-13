@@ -1356,6 +1356,39 @@ TEST(gpu_pipeline_blobs_corrupt_or_refused_is_repaired_once) {
   drop_scratch();
 }
 
+TEST(gpu_pipeline_history_saves_share_one_interval_during_a_stalled_frame) {
+  bl::detail::SaveInterval interval;
+  std::atomic<int> saves{0};
+  const auto enqueue = [&] {
+    saves.fetch_add(1, std::memory_order_relaxed);
+    return true;
+  };
+  const auto drawn = [] { return true; };
+  const auto clean = [] { return false; };
+  interval.request(19'999, 0, drawn, enqueue);
+  interval.request(20'000, 0, clean, enqueue);
+  CHECK(saves.load() == 0);
+  {
+    std::vector<std::jthread> waiters;
+    for (int i = 0; i < 8; ++i) {
+      waiters.emplace_back([&] { interval.request(20'000, 0, drawn, enqueue); });
+    }
+  }
+  CHECK(saves.load() == 1);
+  interval.request(19'900, 0, drawn, enqueue);  // Another thread sampled its clock earlier.
+  interval.request(39'999, 0, drawn, enqueue);
+  CHECK(saves.load() == 1);
+  interval.request(40'000, 0, drawn, enqueue);
+  interval.request(60'000, 1, clean, enqueue);  // New blobs, no new catalog keys.
+  interval.request(80'000, 1, clean, enqueue);
+  CHECK(saves.load() == 3);
+  interval.request(80'000, 2, clean, [] { return false; });
+  interval.request(80'001, 2, clean, enqueue);
+  CHECK(saves.load() == 3);
+  interval.request(100'000, 2, clean, enqueue);
+  CHECK(saves.load() == 4);
+}
+
 TEST(gpu_pipeline_wait_creations_are_local_to_the_active_make) {
   Driver driver;
   const auto store = memory_store(scratch("blobs-title-wait"), kCap);

@@ -756,6 +756,10 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
   const Duration waited = since(started);
   g_blocked_us.fetch_add(static_cast<u64>(waited.count() / 1000), kRelaxed);
   if (detail::long_in_play(waited, holding_input())) {
+    // A transition can spend many seconds making cached pipelines without
+    // another submission sweep. Queue pending draw history on the existing
+    // writer, after releasing the completion lock. Never write it inline.
+    blobs::save_soon();
     // Said for the first 16 and then at each power of two: which pipeline a
     // frame of the world stood for, and whether this thread made it.
     static std::atomic<u64> said{0};

@@ -376,6 +376,32 @@ TEST(gpu_hostmem_counts_host_objects_until_the_host_destroys_them) {
   hm::set_hostmem_hooks(before_hooks);
 }
 
+TEST(gpu_texheap_failed_attachment_destroys_texture_before_returning_memory) {
+  struct Reference {
+    unsigned& calls;
+    unsigned& order;
+    void Release() { order = ++calls; }
+  };
+  unsigned calls = 0, texture_order = 0, allocation_order = 0;
+  Reference resource{calls, texture_order}, piece{calls, allocation_order};
+  Reference* texture = &resource;
+
+  // CreatePlacedResource succeeded but SetPrivateDataInterface failed.
+  th::detail::finish_placement(texture, &piece, false);
+  CHECK(texture == nullptr && calls == 2 && texture_order == 1 && allocation_order == 2);
+
+  // Creation itself failed. Only the allocation needs releasing.
+  calls = texture_order = allocation_order = 0;
+  th::detail::finish_placement(texture, &piece, false);
+  CHECK(texture == nullptr && calls == 1 && texture_order == 0 && allocation_order == 1);
+
+  // The texture holds its own allocation reference and stays with the caller.
+  calls = texture_order = allocation_order = 0;
+  texture = &resource;
+  th::detail::finish_placement(texture, &piece, true);
+  CHECK(texture == &resource && calls == 1 && texture_order == 0 && allocation_order == 1);
+}
+
 // Textures placed in the allocator's heaps on the host's device: tiny ones
 // on 4 KiB, larger ones in the pools' heaps, one larger than a heap in a
 // heap of its own; a piece goes back when the host destroys its texture.

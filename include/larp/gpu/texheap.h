@@ -65,6 +65,19 @@ bool packed() noexcept;
 // first texture. A pass over the heaps: for a line, not a frame.
 [[nodiscard]] std::optional<std::array<u64, 3>> blocks();
 
+namespace detail {
+// The caller owns the allocation until the texture holds it. Destroy an unattached
+// placed resource before giving its storage back to the allocator.
+template <class Texture, class Allocation>
+void finish_placement(Texture*& texture, Allocation* allocation, bool attached) noexcept {
+  if (!attached && texture != nullptr) {
+    texture->Release();
+    texture = nullptr;
+  }
+  allocation->Release();
+}
+}  // namespace detail
+
 struct TexheapHooks {
   // host::host()'s device (null: no host, no texture).
   ID3D12Device* (*host_device)() = nullptr;

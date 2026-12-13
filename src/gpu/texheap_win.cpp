@@ -198,13 +198,7 @@ HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* des
   hr = device->CreatePlacedResource(piece->GetHeap(), piece->GetOffset(), desc, state, nullptr,
                                     __uuidof(ID3D12Resource), reinterpret_cast<void**>(texture));
   if (SUCCEEDED(hr)) hr = (*texture)->SetPrivateDataInterface(kPiece, piece);
-  // The texture holds the piece now; where it does not, this gives the piece
-  // back.
-  piece->Release();
-  if (FAILED(hr) && *texture != nullptr) {
-    (*texture)->Release();
-    *texture = nullptr;
-  }
+  detail::finish_placement(*texture, piece, SUCCEEDED(hr));
   return hr;
 }
 

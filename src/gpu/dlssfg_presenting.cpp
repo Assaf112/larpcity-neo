@@ -397,9 +397,16 @@ void Presenting::catch_up() {
   }
 }
 
-void Presenting::wait() {
+bool Presenting::wait() {
   const Instant until = now() + std::chrono::seconds(2);
-  while (completed(fence) < sent && now() < until) sleep(std::chrono::microseconds(200));
+  for (;;) {
+    const u64 value = completed(fence);
+    if (sent == 0) return true;
+    if (value == ~u64{0}) return false;
+    if (value >= sent) return true;
+    if (now() >= until) return false;
+    sleep(std::chrono::microseconds(200));
+  }
 }
 
 void Presenting::defer_release(DeferredReason why, i32 hr) noexcept {

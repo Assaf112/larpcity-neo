@@ -467,7 +467,7 @@ void one_case() {
       }
       case 8:
         said(" wait");
-        p->wait();
+        (void)p->wait();
         break;
       default: {
         const u32 pj = r(2);

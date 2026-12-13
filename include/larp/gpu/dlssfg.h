@@ -709,8 +709,8 @@ struct Presenting {
   // The title's next frame is here: of what still waits, the generated pictures are let go and the title's own
   // picture is shown now.
   void catch_up();
-  // Waits until every list of ours has run (bounded: 2 s).
-  void wait();
+  // A timeout or a missing completion value leaves the list in flight.
+  [[nodiscard]] bool wait();
   // Stop presenting from this owner and retain it until completion or confirmed device loss.
   void defer_release(DeferredReason reason, i32 hr = 0) noexcept;
   // Our pictures for a frame of this size and format, with `count` generated ones, and our copies for the planes

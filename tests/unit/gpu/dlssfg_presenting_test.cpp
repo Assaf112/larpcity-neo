@@ -150,6 +150,10 @@ TEST(dlssfg_presenting_catch_up_and_a_bounded_wait) {
   CK(s.presented.load() == 0);  // no pictures yet: nothing shown
   CK(p->run("a", [](ID3D12GraphicsCommandList*, gpu::cardzones::OwnerLanded&) {}));
   // The fence never passes 1: the wait ends after 2 s of the clock.
-  p->wait();
+  CK(!p->wait());
   CK(g_clock >= 2'000'000'000 && g_clock < 2'000'300'000);
+  g_completed = ~u64{0};
+  CK(!p->wait());
+  g_completed = 1;
+  CK(p->wait());
 }

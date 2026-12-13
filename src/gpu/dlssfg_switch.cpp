@@ -167,7 +167,10 @@ u32 switch_to(std::optional<Presenting>& presenting, void* swap_chain, std::arra
       // not move the owner off the shared state until that risk has passed.
       presenting->catch_up();
       if (state.draining.load(kRelaxed)) return 0;
-      presenting->wait();
+      if (!presenting->wait()) {
+        presenting->defer_release(DeferredReason::Fence);
+        return 0;
+      }
       presenting->land();
       presenting.reset();
     }
@@ -211,8 +214,9 @@ bool before_resize() {
   p.anchor.reset();
   p.anew = true;
   p.earlier.reset();
-  p.wait();
-  return true;
+  if (p.wait()) return true;
+  p.defer_release(DeferredReason::Fence);
+  return false;
 }
 
 void pacer(const PacerWait& wait) {

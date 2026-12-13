@@ -196,6 +196,43 @@ TEST(dlssfg_before_resize_drops_what_waits) {
   CK(s.dropped.load() == 2 && s.presenting->waiting.empty() && !s.presenting->anchor && s.presenting->anew);
 }
 
+TEST(dlssfg_inflight_resize_and_switch_off_retain_resources_after_the_wait_limit) {
+  for (const bool resize : {false, true}) {
+    for (const bool unavailable : {false, true}) {
+      Calls calls;
+      auto c = fg::dlssfg_calls();
+      c.signal_only = [](void*, u64) {
+        CK(false);  // The original submission already has a signal.
+        return false;
+      };
+      fg::set_dlssfg_calls(c);
+      auto& s = fg::detail::presenting_state();
+      const auto resource = std::make_shared<int>(7);
+      const auto change = [&](u32 n) { return fg::switch_to(s.presenting, ptr(5), {64, 64}, 28, fg::Generator::Fsr, n); };
+      {
+        std::lock_guard held(s.lock);
+        CK(change(1) == 1);
+        REQUIRE(s.presenting);
+        CK(s.presenting->run("tracked", [](ID3D12GraphicsCommandList*, gpu::cardzones::OwnerLanded&) {}));
+        s.presenting->retire(resource);
+        if (unavailable) g_completed = ~u64{0};
+        if (!resize) CK(change(0) == 0);
+      }
+      if (resize) CK(!fg::before_resize());
+      CK(s.draining.load() && s.presenting && !s.retry_signal);
+      CK(s.uncertain_submissions == 0 && resource.use_count() == 2);
+      CK(g_clock == (unavailable ? 0u : 2'000'000'000u));
+      const u64 waited = g_clock;
+      CK(!fg::before_resize() && g_clock == waited);
+      CK(!fg::running() && fg::generated_each() == 0 && resource.use_count() == 2);
+      g_completed = 1;
+      CK(fg::before_resize() && !s.draining.load() && !s.presenting);
+      CK(resource.use_count() == 1 && s.deferred_released == 1);
+      CK(fg::before_resize() && s.deferred_released == 1);
+    }
+  }
+}
+
 TEST(dlssfg_rejected_list_can_be_reused_without_a_recovery_signal) {
   Calls calls;
   auto& s = fg::detail::presenting_state();

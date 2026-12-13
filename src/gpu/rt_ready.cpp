@@ -6,11 +6,14 @@
 #include <mutex>
 #include <vector>
 
+#include "larp/gpu/neo.h"
+
 namespace larp::gpu::rt {
 
 namespace {
 
 ReadyCalls g_calls;
+neo::Switch g_counts_on_card_switch{0};
 
 // D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE and _UNORDERED_ACCESS (rt_memory.h).
 constexpr u32 kStructures = kStateStructures;
@@ -69,6 +72,15 @@ const Ready* made() noexcept {
   return g_ready ? &*g_ready : nullptr;
 }
 
+bool counts_on_card_enabled() {
+  return neo::opt_in(g_counts_on_card_switch, "LARP_NEO_RT_COUNTS_ON_CARD",
+                     "the ray-tracing counts buffer in the card's memory (upstream #2335)");
+}
+
+namespace detail {
+void reset_counts_on_card_switch() noexcept { g_counts_on_card_switch.store(0, std::memory_order_relaxed); }
+}  // namespace detail
+
 std::optional<Ready> make_ready() {
   const HostRef host = g_calls.host_device != nullptr ? g_calls.host_device() : nullptr;
   if (!host) return std::nullopt;
@@ -94,13 +106,18 @@ std::optional<Ready> make_ready() {
     return std::nullopt;
   }
   if (g_calls.said_on != nullptr) g_calls.said_on(size >> 20);
-  const u32 dwords = kCountsDwords;
-  if (g_calls.shared_buffer == nullptr) return std::nullopt;
-  std::optional<std::pair<HostRef, u8*>> shared = g_calls.shared_buffer(u64{dwords} * 4);
-  if (!shared) return std::nullopt;
-  HostRef counts = std::move(shared->first);
+  HostRef counts;
+  if (counts_heap_for(false, counts_on_card_enabled()) == CountsHeap::DeviceLocal) {
+    counts = buffer(kCountsBytes, kUnordered, "ray tracing counts");
+    if (!counts) return std::nullopt;
+  } else {
+    if (g_calls.shared_buffer == nullptr) return std::nullopt;
+    std::optional<std::pair<HostRef, u8*>> shared = g_calls.shared_buffer(kCountsBytes);
+    if (!shared) return std::nullopt;
+    counts = std::move(shared->first);
+    std::memset(shared->second, 0, static_cast<usize>(kCountsBytes));
+  }
   name(counts, "host ray tracing counts");
-  std::memset(shared->second, 0, usize{dwords} * 4);
   HostRef empty = make_empty(device);
   if (!empty) return std::nullopt;
   const u64 empty_gpu = gpu_of(empty);

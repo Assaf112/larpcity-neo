@@ -17,6 +17,7 @@
 #include "larp/core/prof.h"
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/device.h"
+#include "larp/gpu/neo.h"
 #include "larp/gpu/perf_flags.h"
 #include "larp/gpu/pix.h"
 #include "larp/gpu/signature.h"
@@ -842,8 +843,67 @@ Hresult close(This self) {
   return object::kOk;
 }
 
+// 0: unread, 1: off (mode 0), 2: on (mode 1), 3: ab (mode 2).
+std::atomic<u8> g_record_priority_state{0};
+std::atomic<bool> g_record_priority_phase{true};
+
+u8 read_record_priority_mode() {
+  const u8 cached = g_record_priority_state.load(std::memory_order_acquire);
+  if (cached != 0) return static_cast<u8>(cached - 1);
+  std::optional<std::string> raw = neo::var("LARP_NEO_RECORD_PRIORITY");
+  std::string_view chosen_name = "LARP_NEO_RECORD_PRIORITY";
+  if (!raw) {
+    raw = neo::var("LARP_OPT_RECORD_PRIORITY");
+    if (raw) chosen_name = "LARP_OPT_RECORD_PRIORITY";
+  }
+  const u8 mode = detail::parse_record_priority_mode(
+      raw ? std::optional<std::string_view>(*raw) : std::nullopt);
+  u8 expected = 0;
+  if (g_record_priority_state.compare_exchange_strong(expected, static_cast<u8>(mode + 1),
+                                                      std::memory_order_acq_rel)) {
+    if (mode != 0) {
+      neo::say(Level::Info, "larp_gpu::neo",
+               std::format("neo switch: recording threads priority ({}) mode={}", chosen_name,
+                           mode == 1 ? "on" : "ab"));
+    }
+    return mode;
+  }
+  return static_cast<u8>(expected - 1);
+}
+
+void recording_priority() {
+  const u8 mode = read_record_priority_mode();
+  if (mode == 0) return;
+  static_assert(detail::kRecordPriorityHighest == THREAD_PRIORITY_HIGHEST);
+  static_assert(detail::kRecordPriorityLeft == THREAD_PRIORITY_ERROR_RETURN);
+  thread_local i32 t_raised_from = detail::kRecordPriorityUnseen;
+  thread_local bool t_named = false;
+
+  const bool phase = g_record_priority_phase.load(std::memory_order_relaxed);
+  if (t_raised_from == detail::kRecordPriorityLeft) return;
+  if (!detail::record_priority_wanted(mode, phase) && t_raised_from == detail::kRecordPriorityUnseen) return;
+
+  const HANDLE thread = GetCurrentThread();
+  const i32 now = t_raised_from == detail::kRecordPriorityUnseen ? GetThreadPriority(thread) : 0;
+  const detail::RecordPriorityPlan plan = detail::record_priority_plan(mode, phase, t_raised_from, now);
+  bool set_ok = false;
+  if (plan.call_set) {
+    set_ok = SetThreadPriority(thread, plan.target_priority) != 0;
+  }
+  t_raised_from = detail::record_priority_commit(plan, t_raised_from, now, set_ok);
+  if (plan.raising || plan.already_high) {
+    if (!t_named) {
+      t_named = true;
+      LARP_LOG(Info, "gpu", "recording threads: a thread that records the title's lists",
+               log_arg("thread", static_cast<u32>(GetCurrentThreadId())), log_arg("priority", now),
+               log_arg("status", (plan.raising && set_ok) ? "raised to HIGHEST" : "left as it is"));
+    }
+  }
+}
+
 Hresult reset(This self, This allocator, This pipeline) {
   if (allocator == nullptr) return object::kInvalidArg;
+  recording_priority();
   LARP_ZONE("list: reset");
   if (const auto f = hooks().dlssfg_discard_recording) f(self);
   // Every submission of the list has run (submissions are waited for).
@@ -2278,6 +2338,15 @@ void install() noexcept {
   queue::set_queue_hooks(h);
 }
 
+void record_priority_line() {
+  if (g_record_priority_state.load(std::memory_order_acquire) != 3) return;
+  const bool was = g_record_priority_phase.load(std::memory_order_relaxed);
+  g_record_priority_phase.store(!was, std::memory_order_relaxed);
+  LARP_LOG(Info, "gpu", "recording threads (LARP_NEO_RECORD_PRIORITY=ab)",
+           log_arg("previous", was ? "raised" : "as the title made them"),
+           log_arg("next", was ? "as the title made them" : "raised"));
+}
+
 namespace detail {
 std::pair<usize, u64> idle() noexcept {
   Pools& p = pools();
@@ -2307,6 +2376,8 @@ void reset() noexcept {
     p.waited.clear();
   }
   g_indirect.store(0);
+  g_record_priority_state.store(0, std::memory_order_relaxed);
+  g_record_priority_phase.store(true, std::memory_order_relaxed);
 }
 }  // namespace detail
 

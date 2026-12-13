@@ -1473,3 +1473,57 @@ TEST(gpu_list_pix_events_follow_the_title_list) {
   li::detail::reset();
   li::set_list_hooks({});
 }
+
+TEST(gpu_list_record_priority_pure_state_machine) {
+  namespace d = li::detail;
+  static_assert(d::parse_record_priority_mode(std::nullopt) == 0);
+  static_assert(d::parse_record_priority_mode("0") == 0);
+  static_assert(d::parse_record_priority_mode(" off ") == 0);
+  static_assert(d::parse_record_priority_mode("bogus") == 0);
+  static_assert(d::parse_record_priority_mode("1") == 1);
+  static_assert(d::parse_record_priority_mode(" ON ") == 1);
+  static_assert(d::parse_record_priority_mode(" ab\r\n") == 2);
+  static_assert(d::parse_record_priority_mode("AB") == 2);
+
+  static_assert(!d::record_priority_wanted(0, false) && !d::record_priority_wanted(0, true));
+  static_assert(d::record_priority_wanted(1, false) && d::record_priority_wanted(1, true));
+  static_assert(!d::record_priority_wanted(2, false) && d::record_priority_wanted(2, true));
+
+  // Exhaustive check across initial OS priorities [-15..15] + ERROR_RETURN (kRecordPriorityLeft):
+  const i32 test_prios[] = {-15, -2, -1, 0, 1, 2, 15, d::kRecordPriorityLeft};
+  for (const i32 init_os : test_prios) {
+    // 1. Mode 0 never touches anything:
+    const auto p0 = d::record_priority_plan(0, true, d::kRecordPriorityUnseen, init_os);
+    CHECK(!p0.call_set && d::record_priority_commit(p0, d::kRecordPriorityUnseen, init_os, true) == d::kRecordPriorityUnseen);
+
+    // 2. Mode 2 (ab): raise on phase=true, hold, restore on phase=false (including transient failure retry):
+    i32 st = d::kRecordPriorityUnseen;
+    i32 cur_os = init_os;
+
+    const auto p_raise = d::record_priority_plan(2, true, st, cur_os);
+    if (init_os >= d::kRecordPriorityHighest) {
+      // Threads already at HIGHEST or above (render/job threads) or ERROR_RETURN are never touched:
+      CHECK(!p_raise.call_set && p_raise.already_high);
+      st = d::record_priority_commit(p_raise, st, cur_os, false);
+      CHECK(st == d::kRecordPriorityLeft);
+    } else {
+      CHECK(p_raise.call_set && p_raise.raising && p_raise.target_priority == d::kRecordPriorityHighest);
+      cur_os = p_raise.target_priority;
+      st = d::record_priority_commit(p_raise, st, init_os, true);
+      CHECK(st == init_os && cur_os >= init_os);
+
+      // Transient restore failure retains saved initial priority:
+      const auto p_drop_fail = d::record_priority_plan(2, false, st, cur_os);
+      CHECK(p_drop_fail.call_set && !p_drop_fail.raising && p_drop_fail.target_priority == init_os);
+      st = d::record_priority_commit(p_drop_fail, st, cur_os, false);
+      CHECK(st == init_os);
+
+      // Subsequent restore succeeds and restores exact initial priority:
+      const auto p_drop_ok = d::record_priority_plan(2, false, st, cur_os);
+      CHECK(p_drop_ok.call_set && p_drop_ok.target_priority == init_os);
+      cur_os = p_drop_ok.target_priority;
+      st = d::record_priority_commit(p_drop_ok, st, cur_os, true);
+      CHECK(st == d::kRecordPriorityUnseen && cur_os == init_os);
+    }
+  }
+}

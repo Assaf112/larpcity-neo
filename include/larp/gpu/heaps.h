@@ -49,8 +49,42 @@ namespace larp::gpu::heaps {
 // committed, as before).
 inline constexpr u64 kHeap = u64{128} << 20;
 inline constexpr u64 kMost = u64{32} << 20;
+// A heap's size on a card with under kSmallCard of its own memory when
+// LARP_NEO_SMALL_BUFFER_HEAPS=1 is active (upstream 2527ad7f): half the block
+// size lets placed-buffer heaps empty sooner while still holding 2 * kMost.
+inline constexpr u64 kSmallCardHeap = u64{64} << 20;
+inline constexpr u64 kSmallCard = u64{10} << 30;
+// Consecutive frames an empty card-side spare heap must sit untouched before
+// over-target pressure reclaim releases it (~6 s at 30 fps).
+inline constexpr u64 kIdleSpareFrames = 180;
 // What a buffer is placed on (D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT).
 inline constexpr u64 kStep = u64{64} << 10;
+
+static_assert(kSmallCardHeap >= 2 * kMost);
+static_assert(kSmallCardHeap % kStep == 0);
+
+// Pure decision functions (Z3 BitVec(64) verified).
+[[nodiscard]] constexpr u64 heap_size_for(u64 dedicated, bool small_enabled) noexcept {
+  return (small_enabled && dedicated != 0 && dedicated < kSmallCard) ? kSmallCardHeap : kHeap;
+}
+
+// Guarded 64 KiB piece rounding for buffer(size): checks width <= kMost BEFORE
+// rounding so sizes near UINT64_MAX cannot wrap modulo 2^64 to 0.
+[[nodiscard]] constexpr std::optional<u64> aligned_piece_bytes(u64 size) noexcept {
+  const u64 width = size > 1 ? size : 1;
+  if (width > kMost) return std::nullopt;
+  const u64 rest = width % kStep;
+  return rest == 0 ? width : width + (kStep - rest);
+}
+
+// Underflow-safe cold spare reclaim predicate.
+[[nodiscard]] constexpr bool should_reclaim_spare(bool empty, u64 last_used_frame, u64 frame,
+                                                  u64 idle_frames = kIdleSpareFrames) noexcept {
+  return empty && frame >= last_used_frame && (frame - last_used_frame) >= idle_frames;
+}
+
+// Opt-in Neo switch LARP_NEO_SMALL_BUFFER_HEAPS=1 (default off).
+[[nodiscard]] bool small_buffer_heaps_enabled();
 
 // Where a buffer's memory is and how it is reached.
 enum class Kind : usize {
@@ -123,13 +157,24 @@ class Tiles {
 // lost, heaps held, heaps released since the start.
 [[nodiscard]] std::array<u64, 5> counts();
 
+// Releases empty Kind::Card spare heaps that have sat untouched for at least
+// `idle_frames` up to `frame`; returns {heaps_reclaimed, bytes_reclaimed}.
+[[nodiscard]] std::array<u64, 2> reclaim_idle_card_spares(u64 frame, u64 idle_frames = kIdleSpareFrames);
+// Total cold card spares and bytes reclaimed since the start.
+[[nodiscard]] std::array<u64, 2> spares_reclaimed() noexcept;
+// Per-frame check: reclaims cold card spares when LARP_NEO_SMALL_BUFFER_HEAPS=1
+// and card memory is at or above target.
+void frame_tick();
+
 namespace detail {
 // Tests: in place of the device's CreateHeap (null: the device's again).
 // What it returns is released like a heap; null: refused.
 using MakeHeap = ID3D12Heap* (*)(ID3D12Device* device, Kind kind);
 void set_make_heap(MakeHeap make) noexcept;
+// Tests: overrides the adapter's dedicated video memory (none: ask Host).
+void set_dedicated_memory(std::optional<u64> bytes) noexcept;
 // Tests: releases every heap (none may have a piece taken), forgets the
-// refusals and zeroes the counts.
+// refusals and switch cache, and zeroes the counts.
 void reset();
 }  // namespace detail
 

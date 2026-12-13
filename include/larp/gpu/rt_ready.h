@@ -34,6 +34,25 @@ inline constexpr u32 kPositionCounts = 16;
 static_assert(kCountDwords <= kPositionCountsAt);
 // Dwords of the counts buffer.
 inline constexpr u32 kCountsDwords = kPositionCountsAt + kPositionCounts;
+// Byte size of the counts buffer (u252), covering translated site counters and
+// all 16 replacement position counters starting at byte 34000.
+inline constexpr u64 kCountsBytes = u64{kCountsDwords} * 4;
+static_assert(kCountsBytes >= u64{kCountDwords} * 4);
+static_assert(kCountsBytes >= 34000 + u64{kPositionCounts} * 4);
+
+// Heap selection for Ready::counts (u252) (Neo patch 0201 / upstream #2335):
+// non-diagnostics builds never read counts on the CPU, so LARP_NEO_RT_COUNTS_ON_CARD=1
+// places u252 in device-local DEFAULT VRAM instead of CPU-mapped L0 system RAM.
+enum class CountsHeap : u8 {
+  DeviceLocal,
+  CpuShared,
+};
+
+[[nodiscard]] constexpr CountsHeap counts_heap_for(bool diagnostics, bool neo_on_card) noexcept {
+  return (!diagnostics && neo_on_card) ? CountsHeap::DeviceLocal : CountsHeap::CpuShared;
+}
+
+[[nodiscard]] bool counts_on_card_enabled();
 // Bytes of vertex format 16's header before the vertex buffer (kPositions).
 inline constexpr u64 kHeader = 32;
 // D3D12_RAYTRACING_TIER_1_1.
@@ -210,5 +229,9 @@ struct ReadyCalls {
 [[nodiscard]] const ReadyCalls& ready_calls() noexcept;
 void set_ready_calls(const ReadyCalls& calls) noexcept;
 [[nodiscard]] ReadyCalls real_ready_calls() noexcept;
+
+namespace detail {
+void reset_counts_on_card_switch() noexcept;
+}  // namespace detail
 
 }  // namespace larp::gpu::rt

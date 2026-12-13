@@ -11,11 +11,22 @@
 #include <vector>
 
 #include "larp/core/log.h"
+#include "larp/gpu/cardmem.h"
+#include "larp/gpu/frame.h"
+#include "larp/gpu/host.h"
+#include "larp/gpu/host_adapter.h"
+#include "larp/gpu/neo.h"
 #include "larp/gpu/object.h"
 #include "larp/gpu/residency.h"
 
 namespace larp::gpu::heaps {
 namespace {
+
+neo::Switch g_small_heaps_switch{0};
+std::atomic<bool> g_has_dedicated_override{false};
+std::atomic<u64> g_dedicated_override{0};
+std::atomic<u64> g_cached_heap_size{0};
+std::atomic<u64> g_spares_reclaimed[2]{};
 
 // A reference to a host object, released when it goes.
 template <class T>
@@ -49,8 +60,12 @@ struct Heap {
   std::map<u64, u64> free;
   // Their bytes.
   u64 free_bytes = 0;
+  // Its size when it was made (64 MiB or 128 MiB).
+  u64 size = kHeap;
+  // Last frame that took a piece from this heap or emptied it.
+  u64 last_used_frame = 0;
 
-  [[nodiscard]] bool empty() const noexcept { return free_bytes == kHeap; }
+  [[nodiscard]] bool empty() const noexcept { return free_bytes == size; }
 };
 
 struct PoolTable {
@@ -89,10 +104,23 @@ void count_piece_back(Pool pool, Place place, u64 bytes) {
   if (const auto f = g_piece_back.load(std::memory_order_acquire)) f(pool, place, bytes);
 }
 
-ID3D12Heap* make_heap(ID3D12Device* device, Kind kind) {
+u64 current_heap_size() {
+  if (!small_buffer_heaps_enabled()) return kHeap;
+  if (g_has_dedicated_override.load(std::memory_order_acquire)) {
+    return heap_size_for(g_dedicated_override.load(std::memory_order_relaxed), true);
+  }
+  if (const u64 cached = g_cached_heap_size.load(std::memory_order_acquire); cached != 0) return cached;
+  host::Host* const h = host::host_if_initialized();
+  if (h == nullptr) return kHeap;
+  const u64 chosen = heap_size_for(host::adapter_memory(h->adapter), true);
+  g_cached_heap_size.store(chosen, std::memory_order_release);
+  return chosen;
+}
+
+ID3D12Heap* make_heap(ID3D12Device* device, Kind kind, u64 size_bytes) {
   if (const auto make = g_make_heap.load(std::memory_order_acquire)) return make(device, kind);
   D3D12_HEAP_DESC desc{};
-  desc.SizeInBytes = kHeap;
+  desc.SizeInBytes = size_bytes;
   switch (kind) {
     case Kind::Card: desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT; break;
     case Kind::Upload: desc.Properties.Type = D3D12_HEAP_TYPE_UPLOAD; break;
@@ -133,6 +161,7 @@ struct Took {
 // before. Two takes short of room at once make a heap each; one that empties
 // goes by the rule for empty heaps, as any other.
 std::optional<Took> take(ID3D12Device* device, Kind kind, u64 len, const std::source_location& caller) {
+  const u64 now_frame = frame::current();
   Pools& all = pools();
   {
     std::lock_guard lock(all.mu);
@@ -161,11 +190,13 @@ std::optional<Took> take(ID3D12Device* device, Kind kind, u64 len, const std::so
       h.free.erase(at);
       if (n > len) h.free.emplace(at + len, n - len);
       h.free_bytes -= len;
+      h.last_used_frame = now_frame;
       return Took{h.heap, number, at};
     }
     if (pool.refused) return std::nullopt;
   }
-  Com<ID3D12Heap> heap(make_heap(device, kind));
+  const u64 size_bytes = current_heap_size();
+  Com<ID3D12Heap> heap(make_heap(device, kind, size_bytes));
   if (heap.get() == nullptr) {
     std::lock_guard lock(all.mu);
     PoolTable& pool = all.pools[static_cast<usize>(kind)];
@@ -176,15 +207,17 @@ std::optional<Took> take(ID3D12Device* device, Kind kind, u64 len, const std::so
     }
     return std::nullopt;
   }
-  if (const auto f = g_made_at.load(std::memory_order_acquire)) f("heap of placed buffers", kHeap, caller);
-  if (const auto f = g_heap_of_pieces.load(std::memory_order_acquire)) f(place_of(kind), kHeap);
+  if (const auto f = g_made_at.load(std::memory_order_acquire)) f("heap of placed buffers", size_bytes, caller);
+  if (const auto f = g_heap_of_pieces.load(std::memory_order_acquire)) f(place_of(kind), size_bytes);
   residency::set_heap(device, heap.get(), kind == Kind::Card ? residency::Priority::Critical : residency::Priority::Low);
   if (const auto names_on = object::object_hooks().names_on; names_on != nullptr && names_on())
     (void)heap.get()->SetName(L"a heap of placed buffers");
   Heap made;
   made.heap = heap;
-  if (kHeap > len) made.free.emplace(len, kHeap - len);
-  made.free_bytes = kHeap - len;
+  if (size_bytes > len) made.free.emplace(len, size_bytes - len);
+  made.free_bytes = size_bytes - len;
+  made.size = size_bytes;
+  made.last_used_frame = now_frame;
   std::lock_guard lock(all.mu);
   PoolTable& pool = all.pools[static_cast<usize>(kind)];
   usize number = 0;
@@ -199,6 +232,7 @@ std::optional<Took> take(ID3D12Device* device, Kind kind, u64 len, const std::so
 // A piece free again: joined with the free pieces beside it. A heap it leaves
 // empty is released unless it is its kind's spare.
 void put_back(usize kind, usize heap, u64 at, u64 len) {
+  const u64 now_frame = frame::current();
   std::optional<Heap> released;
   {
     Pools& all = pools();
@@ -221,6 +255,7 @@ void put_back(usize kind, usize heap, u64 at, u64 len) {
     }
     h.free.insert_or_assign(at, len);
     if (h.empty()) {
+      h.last_used_frame = now_frame;
       bool other_empty = false;
       for (usize i = 0; i < pool.heaps.size() && !other_empty; ++i)
         other_empty = i != heap && pool.heaps[i] && pool.heaps[i]->empty();
@@ -230,7 +265,7 @@ void put_back(usize kind, usize heap, u64 at, u64 len) {
   // Let go outside the lock: the host's release of the heap.
   if (released) {
     const Place place = kind == static_cast<usize>(Kind::Card) ? Place::Card : Place::Pc;
-    if (const auto f = g_heap_of_pieces_gone.load(std::memory_order_acquire)) f(place, kHeap);
+    if (const auto f = g_heap_of_pieces_gone.load(std::memory_order_acquire)) f(place, released->size);
     g_count[3].fetch_add(1, std::memory_order_relaxed);
     released.reset();
   }
@@ -294,12 +329,6 @@ constexpr Methods kMethods{&piece_query, &piece_add_ref, &piece_release};
 // The key of a Piece in a buffer's private data.
 constexpr GUID kKey{0x8f3a2c51, 0x6d0b, 0x4e7a, {0x9c, 0x14, 0x5b, 0x2e, 0x71, 0xd8, 0xa6, 0xf3}};
 
-// u64::next_multiple_of as a release build of the Rust computes it (it wraps).
-constexpr u64 next_multiple_of(u64 value, u64 of) noexcept {
-  const u64 rest = value % of;
-  return rest == 0 ? value : value + (of - rest);
-}
-
 }  // namespace
 
 void set_heaps_hooks(const HeapsHooks& h) noexcept {
@@ -320,11 +349,17 @@ HeapsHooks heaps_hooks() noexcept {
   return h;
 }
 
+bool small_buffer_heaps_enabled() {
+  return neo::opt_in(g_small_heaps_switch, "LARP_NEO_SMALL_BUFFER_HEAPS",
+                     "64 MiB placed-buffer heaps on <10 GiB cards and cold spare reclaim");
+}
+
 ID3D12Resource* buffer(ID3D12Device* device, Kind kind, Pool pool, u64 size, u32 state, u32 flags,
                        const std::source_location& caller) {
   const u64 width = size > 1 ? size : 1;
-  const u64 len = next_multiple_of(width, kStep);
-  if (len > kMost) return nullptr;
+  const std::optional<u64> aligned = aligned_piece_bytes(size);
+  if (!aligned) return nullptr;
+  const u64 len = *aligned;
   const std::optional<Took> took = take(device, kind, len, caller);
   if (!took) return nullptr;
   D3D12_RESOURCE_DESC desc{};
@@ -411,9 +446,63 @@ std::array<u64, 5> counts() {
           g_count[2].load(std::memory_order_relaxed), held, g_count[3].load(std::memory_order_relaxed)};
 }
 
+std::array<u64, 2> reclaim_idle_card_spares(u64 frame, u64 idle_frames) {
+  std::vector<Heap> released;
+  {
+    Pools& all = pools();
+    std::lock_guard lock(all.mu);
+    PoolTable& card = all.pools[static_cast<usize>(Kind::Card)];
+    for (auto& slot : card.heaps) {
+      if (slot && should_reclaim_spare(slot->empty(), slot->last_used_frame, frame, idle_frames)) {
+        released.push_back(std::move(*slot));
+        slot.reset();
+      }
+    }
+  }
+  u64 count = 0;
+  u64 bytes = 0;
+  const auto gone = g_heap_of_pieces_gone.load(std::memory_order_acquire);
+  for (Heap& h : released) {
+    if (gone != nullptr) gone(Place::Card, h.size);
+    g_count[3].fetch_add(1, std::memory_order_relaxed);
+    ++count;
+    bytes += h.size;
+  }
+  released.clear();
+  if (count > 0) {
+    g_spares_reclaimed[0].fetch_add(count, std::memory_order_relaxed);
+    g_spares_reclaimed[1].fetch_add(bytes, std::memory_order_relaxed);
+  }
+  return {count, bytes};
+}
+
+std::array<u64, 2> spares_reclaimed() noexcept {
+  return {g_spares_reclaimed[0].load(std::memory_order_relaxed),
+          g_spares_reclaimed[1].load(std::memory_order_relaxed)};
+}
+
+void frame_tick() {
+  if (!small_buffer_heaps_enabled()) return;
+  const std::optional<cardmem::Figures> f = cardmem::figures();
+  if (f && f->used >= f->target()) {
+    (void)reclaim_idle_card_spares(frame::current(), kIdleSpareFrames);
+  }
+}
+
 namespace detail {
 
 void set_make_heap(MakeHeap make) noexcept { g_make_heap.store(make, std::memory_order_release); }
+
+void set_dedicated_memory(std::optional<u64> bytes) noexcept {
+  if (bytes) {
+    g_dedicated_override.store(*bytes, std::memory_order_relaxed);
+    g_has_dedicated_override.store(true, std::memory_order_release);
+  } else {
+    g_has_dedicated_override.store(false, std::memory_order_release);
+    g_dedicated_override.store(0, std::memory_order_relaxed);
+  }
+  g_cached_heap_size.store(0, std::memory_order_release);
+}
 
 void reset() {
   std::vector<std::optional<Heap>> gone;
@@ -428,6 +517,10 @@ void reset() {
   }
   gone.clear();
   for (auto& c : g_count) c.store(0, std::memory_order_relaxed);
+  for (auto& s : g_spares_reclaimed) s.store(0, std::memory_order_relaxed);
+  g_small_heaps_switch.store(0, std::memory_order_relaxed);
+  g_cached_heap_size.store(0, std::memory_order_relaxed);
+  set_dedicated_memory(std::nullopt);
 }
 
 }  // namespace detail

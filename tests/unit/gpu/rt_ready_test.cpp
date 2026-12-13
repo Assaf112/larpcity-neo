@@ -2,10 +2,12 @@
 // empty top level over stand-in calls (the tables and the pool are put back after).
 #include "larp/gpu/rt_ready.h"
 
+#include <array>
 #include <string>
 #include <vector>
 
 #include "check.h"
+#include "larp/gpu/neo.h"
 
 using namespace larp;
 namespace rt = larp::gpu::rt;
@@ -97,5 +99,78 @@ TEST(gpu_rt_ready_buffers_passes_empty) {
   rt::set_pool(std::nullopt);
   CK(rt::ready() == nullptr && rt::made() == nullptr);  // hooked null: not made
   rt::set_ready_calls(saved);
+  rt::set_pool_calls(saved_pool);
+}
+
+TEST(gpu_rt_ready_counts_on_card_switch_and_bounds) {
+  static_assert(rt::kCountsBytes == u64{rt::kCountsDwords} * 4);
+  static_assert(rt::kCountsBytes == 34064);
+  static_assert(rt::counts_heap_for(false, false) == rt::CountsHeap::CpuShared);
+  static_assert(rt::counts_heap_for(true, true) == rt::CountsHeap::CpuShared);
+  static_assert(rt::counts_heap_for(false, true) == rt::CountsHeap::DeviceLocal);
+
+  const rt::ReadyCalls saved_ready = rt::ready_calls();
+  const rt::PoolCalls saved_pool = rt::pool_calls();
+  const gpu::neo::NeoCalls saved_neo = gpu::neo::neo_calls();
+
+  static std::array<u8, rt::kCountsBytes> s_cpu_backing{};
+  static u64 s_shared_calls = 0;
+  static std::vector<u64> s_card_widths;
+  static bool s_switch_on = false;
+  s_cpu_backing.fill(0xAB);
+  s_shared_calls = 0;
+  s_card_widths.clear();
+  s_switch_on = false;
+
+  rt::ReadyCalls c = stand_ins();
+  c.raytracing_tier = [](const rt::HostRef&) -> std::optional<i32> { return rt::kTier11; };
+  c.device5 = [](const rt::HostRef&) { return obj(); };
+  c.shared_buffer = [](u64 size) -> std::optional<std::pair<rt::HostRef, u8*>> {
+    ++s_shared_calls;
+    if (size != rt::kCountsBytes) return std::nullopt;
+    return std::pair<rt::HostRef, u8*>(obj(), s_cpu_backing.data());
+  };
+  c.heaps_buffer = [](const rt::HostRef&, u64 width, u32) -> rt::HostRef {
+    s_card_widths.push_back(width);
+    return obj();
+  };
+  rt::set_ready_calls(c);
+
+  rt::PoolCalls p;
+  p.gpu = [](const rt::HostRef& b) { return id(b) << 26; };
+  rt::set_pool_calls(p);
+
+  // 1. Default (LARP_NEO_RT_COUNTS_ON_CARD unset): uses shared_buffer and zeroes it.
+  gpu::neo::NeoCalls neo_cfg;
+  neo_cfg.var = [](std::string_view name) -> std::optional<std::string> {
+    if (name == "LARP_NEO_RT_COUNTS_ON_CARD" && s_switch_on) return std::string("1");
+    return std::nullopt;
+  };
+  neo_cfg.say = [](Level, std::string_view, std::string_view) {};
+  gpu::neo::set_neo_calls(neo_cfg);
+
+  rt::detail::reset_counts_on_card_switch();
+  const std::optional<rt::Ready> r_off = rt::make_ready();
+  REQUIRE(r_off.has_value());
+  CK(s_shared_calls == 1 && s_cpu_backing[0] == 0 && s_cpu_backing.back() == 0);
+  const usize base_card_calls = s_card_widths.size();  // pool + empty structure + scratch
+
+  // 2. LARP_NEO_RT_COUNTS_ON_CARD=1: bypasses shared_buffer, places counts in device-local VRAM!
+  s_switch_on = true;
+  rt::detail::reset_counts_on_card_switch();
+  s_shared_calls = 0;
+  s_card_widths.clear();
+  const std::optional<rt::Ready> r_on = rt::make_ready();
+  REQUIRE(r_on.has_value());
+  CK(s_shared_calls == 0 && s_card_widths.size() == base_card_calls + 1);
+  // Order inside make_ready: [0] = copies pool, [1] = counts (34304 B), [2] = empty AS, [3] = scratch:
+  REQUIRE(s_card_widths.size() >= 2);
+  CK(s_card_widths[1] == ((rt::kCountsBytes + 255) & ~u64{255}));
+  CK(r_on->counts != nullptr && r_on->counts_gpu == (id(r_on->counts) << 26));
+
+  rt::detail::reset_counts_on_card_switch();
+  rt::set_pool(std::nullopt);
+  gpu::neo::set_neo_calls(saved_neo);
+  rt::set_ready_calls(saved_ready);
   rt::set_pool_calls(saved_pool);
 }

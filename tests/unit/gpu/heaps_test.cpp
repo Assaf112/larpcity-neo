@@ -9,7 +9,9 @@
 #include <vector>
 
 #include "check.h"
+#include "larp/gpu/frame.h"
 #include "larp/gpu/heaps.h"
+#include "larp/gpu/neo.h"
 #include "larp/gpu/residency.h"
 
 using namespace larp;
@@ -230,4 +232,103 @@ TEST(gpu_heaps_buffers_placed_by_the_host) {
   CHECK((hp::counts() == std::array<u64, 5>{2, 2, 0, 1, 0}));
   hp::detail::reset();
   device->Release();
+}
+
+TEST(gpu_heaps_small_card_sizing_wraparound_witness_and_idle_spare_reclaim) {
+  // Compile-time proofs of Z3 invariants:
+  static_assert(hp::heap_size_for(u64{6} << 30, false) == hp::kHeap);
+  static_assert(hp::heap_size_for(u64{6} << 30, true) == hp::kSmallCardHeap);
+  static_assert(hp::heap_size_for(u64{10} << 30, true) == hp::kHeap);
+  static_assert(hp::heap_size_for(0, true) == hp::kHeap);
+  static_assert(hp::aligned_piece_bytes(0) == hp::kStep);
+  static_assert(hp::aligned_piece_bytes(1) == hp::kStep);
+  static_assert(hp::aligned_piece_bytes(hp::kMost) == hp::kMost);
+  static_assert(!hp::aligned_piece_bytes(hp::kMost + 1).has_value());
+  // Z3 BUG4 witness (`buf_size = 18446744073709518855ULL`): wrapping next_multiple_of
+  // wrapped modulo 2^64 to 0; aligned_piece_bytes must reject it cleanly.
+  static_assert(!hp::aligned_piece_bytes(18446744073709518855ULL).has_value());
+  static_assert(!hp::aligned_piece_bytes(UINT64_MAX).has_value());
+  // Out-of-order frame counter (`frame < last_used_frame`) must never underflow to true:
+  static_assert(!hp::should_reclaim_spare(true, 100, 99, 180));
+  static_assert(!hp::should_reclaim_spare(true, 100, 279, 180));
+  static_assert(hp::should_reclaim_spare(true, 100, 280, 180));
+  static_assert(!hp::should_reclaim_spare(false, 100, 500, 180));
+
+  const gpu::neo::NeoCalls saved_neo = gpu::neo::neo_calls();
+  gpu::neo::NeoCalls neo_on;
+  neo_on.var = [](std::string_view name) -> std::optional<std::string> {
+    if (name == "LARP_NEO_SMALL_BUFFER_HEAPS") return std::string("1");
+    return std::nullopt;
+  };
+  neo_on.say = [](Level, std::string_view, std::string_view) {};
+  gpu::neo::set_neo_calls(neo_on);
+
+  gpu::frame::detail::reset();
+  hp::detail::reset();
+  hp::detail::set_make_heap(&make_fake);
+  g_alive = 0;
+  g_made = 0;
+  g_refuse = false;
+  g_heap_bytes[0] = g_heap_bytes[1] = g_piece_bytes[0] = g_piece_bytes[1] = g_made_bytes = 0;
+  g_made_calls = 0;
+
+  hp::HeapsHooks hooks;
+  hooks.made_at = [](const char*, u64 bytes, const std::source_location&) {
+    g_made_bytes += bytes;
+    ++g_made_calls;
+  };
+  hooks.heap_of_pieces = [](hp::Place p, u64 n) { g_heap_bytes[static_cast<usize>(p)] += n; };
+  hooks.heap_of_pieces_gone = [](hp::Place p, u64 n) { g_heap_bytes[static_cast<usize>(p)] -= n; };
+  hooks.piece = [](hp::Pool, hp::Place p, u64 n) { g_piece_bytes[static_cast<usize>(p)] += n; };
+  hooks.piece_back = [](hp::Pool, hp::Place p, u64 n) { g_piece_bytes[static_cast<usize>(p)] -= n; };
+  hp::set_heaps_hooks(hooks);
+
+  // Z3 wraparound witness rejected by buffer() without making any heap:
+  CHECK(hp::buffer(nullptr, hp::Kind::Card, 1, 18446744073709518855ULL, 0, 0) == nullptr);
+  CHECK(g_made == 0);
+
+  // Mixed-size conservation: 128 MiB heap made before adapter memory is known (dedicated = 0),
+  // followed by 64 MiB heaps once adapter memory is 6 GiB (< 10 GiB):
+  hp::detail::set_dedicated_memory(0);
+  std::vector<hp::Tiles> held_128;
+  for (int i = 0; i < 4; ++i) {
+    auto t = hp::tiles(nullptr, hp::Kind::Card, 1, hp::kMost);
+    REQUIRE(t.has_value());
+    held_128.push_back(std::move(*t));
+  }
+  CHECK(g_made == 1 && g_heap_bytes[0] == hp::kHeap);
+
+  hp::detail::set_dedicated_memory(u64{6} << 30);
+  auto small_a = hp::tiles(nullptr, hp::Kind::Card, 1, hp::kMost);
+  auto small_b = hp::tiles(nullptr, hp::Kind::Card, 1, hp::kMost);
+  REQUIRE(small_a.has_value() && small_b.has_value());
+  // Both 32 MiB pieces fit inside one 64 MiB small-card heap:
+  CHECK(g_made == 2 && small_a->heap() == small_b->heap());
+  CHECK(g_heap_bytes[0] == hp::kHeap + hp::kSmallCardHeap);
+
+  // Emptying the 64 MiB heap first leaves it as the one spare; then emptying the 128 MiB heap
+  // releases the 128 MiB heap with its exact 128 MiB creation size!
+  small_a.reset();
+  small_b.reset();
+  CHECK(hp::counts()[3] == 2 && g_heap_bytes[0] == hp::kHeap + hp::kSmallCardHeap);
+  held_128.clear();
+  CHECK(hp::counts()[3] == 1 && hp::counts()[4] == 1 && g_heap_bytes[0] == hp::kSmallCardHeap);
+
+  // Upload spare is untouched by card spare reclaim; active card spare (< 180 frames) is untouched:
+  auto up = hp::tiles(nullptr, hp::Kind::Upload, 2, kTile);
+  REQUIRE(up.has_value());
+  up.reset();
+  CHECK(g_heap_bytes[1] == hp::kSmallCardHeap);
+  CHECK((hp::reclaim_idle_card_spares(179) == std::array<u64, 2>{0, 0}));
+  CHECK(g_heap_bytes[0] == hp::kSmallCardHeap && g_heap_bytes[1] == hp::kSmallCardHeap);
+
+  // At frame 180 (>= kIdleSpareFrames), cold empty Kind::Card spare is reclaimed; Upload spare stays:
+  CHECK((hp::reclaim_idle_card_spares(180) == std::array<u64, 2>{1, hp::kSmallCardHeap}));
+  CHECK((hp::spares_reclaimed() == std::array<u64, 2>{1, hp::kSmallCardHeap}));
+  CHECK(g_heap_bytes[0] == 0 && g_heap_bytes[1] == hp::kSmallCardHeap);
+
+  hp::detail::reset();
+  hp::detail::set_make_heap(nullptr);
+  hp::set_heaps_hooks({});
+  gpu::neo::set_neo_calls(saved_neo);
 }

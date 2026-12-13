@@ -17,6 +17,7 @@
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/draw.h"
 #include "larp/gpu/heapfeed.h"
+#include "larp/gpu/heaps.h"
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_adapter.h"
 #include "larp/gpu/host_cardwork.h"
@@ -122,7 +123,10 @@ u64 meter_take(Gauge g) {
 
 void meter_side(Side which, f64 frames) {
   switch (which) {
-    case Side::OverlayFrame: overlay::perf::frame(); break;
+    case Side::OverlayFrame:
+      overlay::perf::frame();
+      heaps::frame_tick();
+      break;
     case Side::CardzonesFrame: cardzones::frame(); break;
     case Side::LateLine: late_line(frames); break;
     case Side::HostmemSecond: hostmem::second(); break;
@@ -141,9 +145,8 @@ void meter_side(Side which, f64 frames) {
     case Side::EveryReport:
       if (void (*const report)() = every_report()) report();
       break;
-    // Release patches 0207 and 0208: list.rs's record_priority_line and pipeline.rs's gameplay notes are not ported
-    // yet (their own defaults are off / do nothing to the release's pipelines until then).
-    case Side::RecordPriorityLine:
+    case Side::RecordPriorityLine: list::record_priority_line(); break;
+    // Release patch 0208: pipeline.rs's gameplay notes are not ported yet.
     case Side::PipelineGameplayFrames:
     case Side::PipelineNonGameplayWindow: break;
   }

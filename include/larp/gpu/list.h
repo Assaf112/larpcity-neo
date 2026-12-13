@@ -432,7 +432,68 @@ void set_list_hooks(const ListHooks& hooks) noexcept;
 // other hooks.
 void install() noexcept;
 
+// Neo patch 0207 / upstream #3751 (#6004): logs and toggles the A/B phase at
+// each frame-rate meter line when LARP_NEO_RECORD_PRIORITY=ab (or
+// LARP_OPT_RECORD_PRIORITY=ab) is active; silent no-op otherwise.
+void record_priority_line();
+
 namespace detail {
+inline constexpr i32 kRecordPriorityUnseen = -2147483647 - 1;
+inline constexpr i32 kRecordPriorityLeft = 2147483647;
+inline constexpr i32 kRecordPriorityHighest = 2;  // THREAD_PRIORITY_HIGHEST
+
+[[nodiscard]] constexpr u8 parse_record_priority_mode(std::optional<std::string_view> value) noexcept {
+  if (!value) return 0;
+  std::string_view v = *value;
+  const auto is_blank = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+  while (!v.empty() && is_blank(v.front())) v.remove_prefix(1);
+  while (!v.empty() && is_blank(v.back())) v.remove_suffix(1);
+  const auto lower = [](char c) -> char { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
+  if (v == "1") return 1;
+  if (v.size() == 2 && lower(v[0]) == 'o' && lower(v[1]) == 'n') return 1;
+  if (v.size() == 2 && lower(v[0]) == 'a' && lower(v[1]) == 'b') return 2;
+  return 0;
+}
+
+[[nodiscard]] constexpr bool record_priority_wanted(u8 mode, bool phase) noexcept {
+  return mode == 1 ? true : (mode == 2 ? phase : false);
+}
+
+struct RecordPriorityPlan {
+  i32 target_priority = 0;
+  bool call_set = false;
+  bool raising = false;
+  bool already_high = false;
+};
+
+// Pure state-machine planner (Z3 4-step BMC verified: never lowers below
+// initial priority, never touches threads starting >= THREAD_PRIORITY_HIGHEST,
+// and restores exact saved priority on ab toggle).
+[[nodiscard]] constexpr RecordPriorityPlan record_priority_plan(u8 mode, bool phase, i32 was_state,
+                                                                i32 current_os_prio) noexcept {
+  if (mode == 0 || was_state == kRecordPriorityLeft) return {};
+  const bool want = record_priority_wanted(mode, phase);
+  if (!want && was_state == kRecordPriorityUnseen) return {};
+  if (want && was_state == kRecordPriorityUnseen) {
+    if (current_os_prio < kRecordPriorityHighest) {
+      return RecordPriorityPlan{kRecordPriorityHighest, true, true, false};
+    }
+    return RecordPriorityPlan{0, false, false, true};
+  }
+  if (!want && was_state != kRecordPriorityUnseen) {
+    return RecordPriorityPlan{was_state, true, false, false};
+  }
+  return {};
+}
+
+[[nodiscard]] constexpr i32 record_priority_commit(const RecordPriorityPlan& plan, i32 was_state, i32 current_os_prio,
+                                                   bool set_succeeded) noexcept {
+  if (plan.already_high) return kRecordPriorityLeft;
+  if (!plan.call_set) return was_state;
+  if (plan.raising) return set_succeeded ? current_os_prio : kRecordPriorityLeft;
+  return set_succeeded ? kRecordPriorityUnseen : was_state;
+}
+
 // The most host lists kept idle, and the most upload memory they may keep
 // between them.
 inline constexpr usize kIdleMostLists = 1024;

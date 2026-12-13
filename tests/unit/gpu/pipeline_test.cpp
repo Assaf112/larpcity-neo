@@ -1795,6 +1795,64 @@ TEST(gpu_pipeline_created_seed_is_checked_against_the_files) {
   drop_scratch();
 }
 
+TEST(gpu_pipeline_created_later_saves_preserve_other_writers_and_retry_contention) {
+  const Path dir = scratch("catalog-writers");
+  const auto first = cr::detail::make_catalog(), second = cr::detail::make_catalog();
+  std::set<std::string> expected;
+  const auto note = [&](cr::detail::Catalog& catalog, std::string_view source) {
+    const auto shader = pl::shader("compute", bytes_of(source));
+    cr::Record record(false);
+    record.shader(*shader);
+    const std::vector<std::pair<std::string_view, std::string_view>> named = {{"compute", shader->hash}};
+    const std::string key = pl::make::key_of(named, nullptr);
+    expected.insert(key);
+    cr::detail::note_in(catalog, key, record, pl::Shaders{shader});
+  };
+  const auto saved = [&](cr::detail::Catalog& catalog, usize added) {
+    const auto result = cr::detail::save_in(catalog, dir);
+    return result && result->has_value() && **result == cr::Saved{added, expected.size()};
+  };
+  note(*first, "writer one");
+  REQUIRE(saved(*first, 1));
+  note(*second, "writer two");
+  REQUIRE(saved(*second, 1));
+  const auto list = read_text(dir / cr::kFile), shaders = read_text(dir / cr::kShadersFile);
+  // The first writer's cached append offsets now point inside the other writer's files.
+  note(*first, "writer one again");
+  REQUIRE(saved(*first, 1));
+  CHECK(read_text(dir / cr::kFile).starts_with(list));
+  CHECK(read_text(dir / cr::kShadersFile).starts_with(shaders));
+  note(*second, "writer one again");
+  CHECK(saved(*second, 0));
+
+  // A process that stops between the two appends changes only the shader store.
+  write_text(dir / cr::kShadersFile, std::string_view("\x05\0\0\0spare", 9), true);
+  const auto before = read_text(dir / cr::kFile), store = read_text(dir / cr::kShadersFile);
+  note(*second, "retry after contention");
+  const std::string drawn(32, 'a');
+  cr::detail::note_drawn_in(*second, drawn);
+  cr::detail::note_quad_in(*second, drawn);
+  for (const auto name : {cr::kFile, cr::kShadersFile}) {
+    const HANDLE busy = CreateFileW((dir / name).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    REQUIRE(busy != INVALID_HANDLE_VALUE);
+    const auto blocked = cr::detail::save_in(*second, dir);
+    CHECK(CloseHandle(busy) != 0);
+    CHECK(blocked && !blocked->has_value());
+    CHECK(read_text(dir / cr::kFile) == before && read_text(dir / cr::kShadersFile) == store);
+  }
+  REQUIRE(saved(*second, 1));
+  CHECK(read_text(dir / cr::kShadersFile).starts_with(store));
+  CHECK(read_text(dir / cr::kDrawnFile) == drawn + "\n" && read_text(dir / cr::kQuadsFile) == drawn + "\n");
+  std::set<std::string> actual;
+  auto listed = cr::read_listed(dir, [&](std::shared_ptr<pl::make::Pending> p) {
+    CHECK(actual.insert(p->key()).second);
+    return p;
+  });
+  CHECK(listed && listed->without_shader == 0 && actual == expected);
+  drop_scratch();
+}
+
 // ---- pipeline/make.rs ----
 
 TEST(gpu_pipeline_make_policies) {

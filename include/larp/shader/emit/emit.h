@@ -169,6 +169,8 @@ inline constexpr u32 kOptAddress = 8192;
 inline constexpr u32 kOptLoopTables = 16384;
 inline constexpr u32 kOptDynamicSmem = 32768;
 inline constexpr u32 kOptScaled = 1u << 24;
+// LARP_SHADER_OPT=grouped adds only grouped phi retries to the default
+// passes. The joined profile also enables the scaled profile's passes.
 inline constexpr u32 kOptJoined = 1u << 25;
 inline constexpr u32 kOptSaturate = 1u << 26;
 inline constexpr u32 kOptReadSpans = 1u << 23;

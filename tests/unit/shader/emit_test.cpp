@@ -697,6 +697,16 @@ TEST(emit_saturate_zero_guards) {
   }
 }
 
+TEST(emit_grouped_retries_preserve_the_default_passes) {
+  namespace em = shader::emit;
+  const u32 ordinary = em::parse_shader_opt(std::nullopt);
+  const u32 grouped = em::parse_shader_opt("grouped");
+  CHECK((ordinary & em::kOptJoined) == 0);
+  CHECK(grouped == (ordinary | em::kOptJoined));
+  CHECK((grouped & (em::kOptScaled | em::kOptDirectWords | em::kOptReadSpans)) == 0);
+  CHECK(grouped != em::parse_shader_opt("joined"));
+}
+
 TEST(emit_scaled_zero_guards) {
   namespace em = shader::emit;
   CHECK(em::parse_shader_opt("joined") == (em::parse_shader_opt("scaled") | em::kOptJoined));

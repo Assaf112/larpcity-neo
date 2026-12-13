@@ -254,6 +254,16 @@ bool loop_report() {
   return on;
 }
 
+bool join_edges() {
+  if (!host_amd()) return false;
+  // The AMD line's `windows_switch`: `1` on, `0` off (trimmed), anything else the default.
+  static const auto value = env("LARP_JOIN_EDGES");
+  const std::string_view t = value ? trimmed(*value) : std::string_view();
+  if (t == "1") return true;
+  if (t == "0") return false;
+  return !thread::under_wine();
+}
+
 u32 shader_opt() {
   static const u32 passes = [] {
     const auto v = env("LARP_SHADER_OPT");

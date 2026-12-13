@@ -220,6 +220,8 @@ class PageDir {
 
   [[nodiscard]] usize allocated_leaves() const noexcept { return allocated_leaves_.load(std::memory_order_acquire); }
 
+  [[nodiscard]] usize resident_bytes() const noexcept { return sizeof(*this) + allocated_leaves() * sizeof(Leaf); }
+
  private:
   usize count_dirty_from(usize first, usize last, usize cur_lw, usize cur_l1_bit, u64 rem_l1_word, usize cur_w,
                          u64 cur_word) const noexcept {

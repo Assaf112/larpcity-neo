@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <latch>
+#include <map>
+#include <new>
 #include <optional>
 #include <set>
 #include <string>
@@ -154,6 +156,32 @@ bool print_bench_receipt() {
   const char* v = std::getenv("LARP_WATCH_BENCH_PRINT");
   return v != nullptr && v[0] != '\0' && v[0] != '0';
 }
+
+template <class T>
+struct CountingAlloc {
+  using value_type = T;
+  usize* live_bytes = nullptr;
+
+  CountingAlloc() noexcept = default;
+  explicit CountingAlloc(usize* bytes) noexcept : live_bytes(bytes) {}
+  template <class U>
+  CountingAlloc(const CountingAlloc<U>& other) noexcept : live_bytes(other.live_bytes) {}
+
+  T* allocate(usize n) {
+    const usize bytes = n * sizeof(T);
+    if (live_bytes != nullptr) *live_bytes += bytes;
+    return static_cast<T*>(::operator new(bytes));
+  }
+  void deallocate(T* p, usize n) noexcept {
+    const usize bytes = n * sizeof(T);
+    if (live_bytes != nullptr) *live_bytes -= bytes;
+    ::operator delete(p);
+  }
+  template <class U>
+  bool operator==(const CountingAlloc<U>& other) const noexcept {
+    return live_bytes == other.live_bytes;
+  }
+};
 
 }  // namespace
 
@@ -821,4 +849,149 @@ TEST(watch_pagedir_concurrent_writer_and_readers_never_tear_snapshots) {
   gw::set_watch_calls(calls_before);
   gpu::neo::set_neo_calls(neo_before);
   gw::detail::reset_for_tests();
+}
+
+TEST(watch_pagedir_standalone_memory_and_lookup_vs_map) {
+  // Single-thread measurement of PageDir alone against std::map<usize, u64>
+  // with no mutexes and no seqlock, reporting exact allocated bytes and lookup
+  // time across sparse, crossover, dense, and wide 12 GiB dirty-page layouts.
+  using TrackedMap =
+      std::map<usize, u64, std::less<usize>, CountingAlloc<std::pair<const usize, u64>>>;
+
+  struct Case {
+    const char* name;
+    usize base_page;
+    usize span_pages;
+    usize clusters;
+    usize cluster_len;
+    usize scattered;
+  };
+  constexpr std::array<Case, 4> kCases = {{
+      {"sparse_4gib_64p", 16'384, 65'536, 0, 0, 64},
+      {"medium_4gib_4300p", 16'384, 65'536, 64, 64, 256},
+      {"dense_4gib_24576p", 16'384, 65'536, 384, 64, 512},
+      {"wide_12gib_512p", 16'384, 196'608, 12, 32, 128},
+  }};
+  constexpr usize kBlocks = 7;
+  constexpr usize kQueries = 8'000;
+
+  const bool verbose = print_bench_receipt();
+  if (verbose) {
+    std::printf("  [PageDir standalone] sizeof(PageDir)=%zu B, sizeof(Leaf)=%zu B\n", sizeof(gw::PageDir),
+                sizeof(gw::PageDir::Leaf));
+  }
+
+  for (usize ci = 0; ci < kCases.size(); ++ci) {
+    const Case& c = kCases[ci];
+    std::vector<std::pair<usize, u64>> stamps;
+    {
+      std::map<usize, u64> uniq;
+      Rng64 rng{0x2468'ACE0'1357'9BDFull + ci * 0x9e37'79b9ull};
+      u64 ep = 1;
+      for (usize cl = 0; cl < c.clusters; ++cl) {
+        const usize start = c.base_page + rng.below(static_cast<u32>(c.span_pages - c.cluster_len));
+        for (usize k = 0; k < c.cluster_len; ++k) uniq[start + k] = ++ep;
+      }
+      for (usize s = 0; s < c.scattered; ++s) {
+        uniq[c.base_page + rng.below(static_cast<u32>(c.span_pages))] = ++ep;
+      }
+      stamps.assign(uniq.begin(), uniq.end());
+    }
+
+    usize map_heap_bytes = 0;
+    {
+      TrackedMap m{std::less<usize>{}, CountingAlloc<std::pair<const usize, u64>>{&map_heap_bytes}};
+      gw::PageDir dir;
+      CK(dir.resident_bytes() == sizeof(gw::PageDir));
+      for (const auto& [p, ep] : stamps) {
+        m[p] = ep;
+        CK(dir.stamp(p, ep));
+      }
+      const usize map_total_bytes = sizeof(m) + map_heap_bytes;
+      const usize dir_total_bytes = dir.resident_bytes();
+      CK(dir_total_bytes == sizeof(gw::PageDir) + dir.allocated_leaves() * sizeof(gw::PageDir::Leaf));
+
+      std::vector<std::pair<usize, usize>> queries;
+      queries.reserve(kQueries);
+      Rng64 qrng{0x55AA'33CC'77EE'1199ull + ci};
+      for (usize q = 0; q < kQueries; ++q) {
+        const usize win = usize{1} << qrng.below(9);  // 64 KiB .. 16 MiB
+        const usize lo = c.base_page + qrng.below(static_cast<u32>(c.span_pages - win));
+        queries.emplace_back(lo, lo + win);
+      }
+
+      // Exact output equivalence check across all 8,000 range queries.
+      std::vector<std::pair<usize, u64>> out_map;
+      std::vector<std::pair<usize, u64>> out_dir;
+      for (const auto& [lo, hi] : queries) {
+        out_map.clear();
+        for (auto it = m.lower_bound(lo); it != m.end() && it->first < hi; ++it) out_map.emplace_back(*it);
+        out_dir.clear();
+        dir.append_range(lo, hi, out_dir);
+        CK(out_map == out_dir);
+      }
+
+      const auto run_map = [&](u64* sum_out) -> double {
+        std::vector<std::pair<usize, u64>> buf;
+        u64 acc = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (const auto& [lo, hi] : queries) {
+          buf.clear();
+          for (auto it = m.lower_bound(lo); it != m.end() && it->first < hi; ++it) buf.emplace_back(*it);
+          acc += buf.size();
+          if (!buf.empty()) acc ^= (buf.front().first * 1315423911ull) + buf.back().second;
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        *sum_out = acc;
+        return ms;
+      };
+
+      const auto run_dir = [&](u64* sum_out) -> double {
+        std::vector<std::pair<usize, u64>> buf;
+        u64 acc = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (const auto& [lo, hi] : queries) {
+          buf.clear();
+          dir.append_range(lo, hi, buf);
+          acc += buf.size();
+          if (!buf.empty()) acc ^= (buf.front().first * 1315423911ull) + buf.back().second;
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        *sum_out = acc;
+        return ms;
+      };
+
+      u64 wm = 0;
+      u64 wd = 0;
+      (void)run_map(&wm);
+      (void)run_dir(&wd);
+      CK(wm == wd);
+
+      std::array<double, kBlocks> a_ms{};
+      std::array<double, kBlocks> b_ms{};
+      for (usize b = 0; b < kBlocks; ++b) {
+        u64 s1 = 0, s2 = 0, s3 = 0, s4 = 0;
+        const double a1 = run_map(&s1);
+        const double b1 = run_dir(&s2);
+        const double b2 = run_dir(&s3);
+        const double a2 = run_map(&s4);
+        CK(s1 == wm && s2 == wm && s3 == wm && s4 == wm);
+        a_ms[b] = 0.5 * (a1 + a2);
+        b_ms[b] = 0.5 * (b1 + b2);
+      }
+      std::sort(a_ms.begin(), a_ms.end());
+      std::sort(b_ms.begin(), b_ms.end());
+      const double med_a = a_ms[kBlocks / 2];
+      const double med_b = b_ms[kBlocks / 2];
+      if (verbose) {
+        std::printf(
+            "  case %-18s dirty=%5zu leaves=%2zu | map_bytes=%8zu dir_bytes=%8zu | "
+            "map=%.3f ms (%.1f ns/q) dir=%.3f ms (%.1f ns/q) speedup=%.2fx\n",
+            c.name, stamps.size(), dir.allocated_leaves(), map_total_bytes, dir_total_bytes, med_a,
+            (med_a * 1e6) / static_cast<double>(kQueries), med_b, (med_b * 1e6) / static_cast<double>(kQueries),
+            med_b > 0.0 ? med_a / med_b : 0.0);
+      }
+    }
+    CK(map_heap_bytes == 0u);
+  }
 }

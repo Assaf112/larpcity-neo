@@ -77,6 +77,58 @@ TEST(gpu_rt_ready_constants_and_texts) {
   CK(rt::uav_barrier_for(r).resource == r.get());
 }
 
+TEST(gpu_rt_ready_instance_counter_compiler_fallback) {
+  const auto saved = rt::ready_calls();
+  auto calls = stand_ins();
+  const auto instances = [] { return rt::pass(obj(), "instances", rt::kInstances, rt::kInstancesRoot); };
+  const auto reject = [](std::string_view source) {
+    g_seen.emplace_back(source);
+    rt::Compiled r;
+    r.failed = true;
+    r.errors = source == rt::kInstances ? "original error" : "other error";
+    return r;
+  };
+  calls.said_compile = [](const char*, const std::string& error) { g_seen.push_back(error); };
+
+  // A compiler accepting the original sees just that source. The root signature has seven parameters.
+  g_seen.clear();
+  calls.compile = [](std::string_view source) {
+    g_seen.emplace_back(source);
+    return stand_ins().compile(source);
+  };
+  rt::set_ready_calls(calls);
+  CK(instances().has_value());
+  CK(g_seen.size() == 2 && g_seen[0] == rt::kInstances && g_seen[1] == "7");
+
+  // Reject the raw atomic, but accept the indexed form. Only the miss counter has a different view.
+  g_seen.clear();
+  calls.compile = [](std::string_view source) {
+    g_seen.emplace_back(source);
+    return stand_ins().compile(source == rt::kInstances ? std::string_view() : source);
+  };
+  rt::set_ready_calls(calls);
+  CK(instances().has_value());
+  CK(g_seen.size() == 3 && g_seen[0] == rt::kInstances && g_seen[2] == "7");
+  if (g_seen.size() == 3) {
+    const std::string_view retry = g_seen[1];
+    CK(retry.contains("RWStructuredBuffer<uint> misses : register(u1);"));
+    CK(retry.contains("InterlockedAdd(misses[0], 1u, was);") && !retry.contains("misses.InterlockedAdd"));
+    CK(retry.contains("RWByteAddressBuffer outb : register(u0);"));
+    CK(retry.contains("RWByteAddressBuffer arrayb : register(u2);"));
+  }
+
+  // A second rejection reports the first failure. Other passes get no retry.
+  g_seen.clear();
+  calls.compile = reject;
+  rt::set_ready_calls(calls);
+  CK(!instances());
+  CK(g_seen.size() == 3 && g_seen[0] == rt::kInstances && g_seen[2] == "original error");
+  g_seen.clear();
+  CK(!rt::pass(obj(), "copy", rt::kCopy, rt::kCopyRoot));
+  CK(g_seen.size() == 2 && g_seen[0] == rt::kCopy && g_seen[1] == "other error");
+  rt::set_ready_calls(saved);
+}
+
 TEST(gpu_rt_ready_buffers_passes_empty) {
   const rt::ReadyCalls saved = rt::ready_calls();
   const rt::PoolCalls saved_pool = rt::pool_calls();

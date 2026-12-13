@@ -822,7 +822,7 @@ TEST(dsp_commands_and_status) {
     CHECK(dsp::XDspDisconnect(connection) == kOk);
     return;
   }
-  CHECK(reverb_status->submitted == 1 && reverb_status->completed == 1);
+  CHECK(reverb_status->submitted == 1 && dsp::detail::load_completed(*reverb_status) == 1);
   auto direct = dsp::convolution::ConvolutionState::from_desc(reverb);
   REQUIRE(direct.has_value());
   std::vector<float> want(kBlock, 0.0f);
@@ -1513,7 +1513,7 @@ struct DspWorker {
 
 bool dsp_done(const dsp::Status* status, u32 ticket) {
   for (int k = 0; k < 200'000; ++k) {
-    if (*static_cast<const volatile u32*>(&status->completed) == ticket) return true;
+    if (dsp::detail::load_completed(*status) == ticket) return true;
     if (k > 100) Sleep(0);
   }
   return false;
@@ -1611,13 +1611,14 @@ TEST(dsp_worker_preserves_tickets_for_empty_and_silent_blocks) {
   REQUIRE(connected == kOk);
   const std::unique_ptr<dsp::Dsp, decltype(&dsp::XDspDisconnect)> owner(connection, &dsp::XDspDisconnect);
   REQUIRE(dsp::detail::on_worker(connection));
-  std::vector<float> ir(kN, 0.01f), out(kBlock);
+  std::vector<float> ir(kN, 0.01f), out(kBlock), other(kBlock);
   const dsp::StreamDesc desc = conv_desc(ir);
   const dsp::Status* status = nullptr;
   dsp::Stream* stream = nullptr;
   const auto activated = dsp::XDspActivate(connection, &desc, &status, &stream);
   REQUIRE(activated == kOk);
   const std::unique_ptr<dsp::Stream, decltype(&dsp::XDspDeactivate)> active(stream, &dsp::XDspDeactivate);
+  CHECK(dsp::detail::load_completed(*status) == 0);
   for (u32 pair = 0; pair < 64; ++pair) {
     std::fill(out.begin(), out.end(), 1.0f);
     dsp::Command command{};
@@ -1629,9 +1630,26 @@ TEST(dsp_worker_preserves_tickets_for_empty_and_silent_blocks) {
     CHECK(ticket == 2 * pair + 2);
     const bool done = dsp_done(status, ticket);
     REQUIRE(done);
-    CHECK(status->submitted == ticket && status->completed == ticket && status->result == kOk);
+    CHECK(status->submitted == ticket && dsp::detail::load_completed(*status) == ticket && status->result == kOk);
     CHECK(std::all_of(out.begin(), out.end(), [](float x) { return x == 0.0f; }));
   }
+
+  // Waiting on the second ticket must publish both buffers, including the earlier job.
+  std::fill(out.begin(), out.end(), 1.0f);
+  std::fill(other.begin(), other.end(), -1.0f);
+  dsp::Command silent{};
+  silent.output = out.data();
+  const auto first = dsp::XDspSubmitCommand(stream, &silent, nullptr);
+  REQUIRE(first == kOk);
+  silent.output = other.data();
+  u32 last = 0;
+  const auto second = dsp::XDspSubmitCommand(stream, &silent, &last);
+  REQUIRE(second == kOk);
+  const bool finished = dsp_done(status, last);
+  REQUIRE(finished);
+  CHECK(last == 130 && status->result == kOk);
+  CHECK(std::all_of(out.begin(), out.end(), [](float x) { return x == 0.0f; }));
+  CHECK(std::all_of(other.begin(), other.end(), [](float x) { return x == 0.0f; }));
 }
 
 // A title that runs ahead (blocks submitted without waiting) is held at the

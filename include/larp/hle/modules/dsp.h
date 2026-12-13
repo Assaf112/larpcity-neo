@@ -24,6 +24,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <span>
@@ -71,6 +73,9 @@ struct Status {
   Hresult result;
 };
 static_assert(sizeof(Status) == 16);
+static_assert(offsetof(Status, completed) == 4);
+static_assert(alignof(u32) >= std::atomic_ref<u32>::required_alignment);
+static_assert(std::atomic_ref<u32>::is_always_lock_free);
 
 // One block of work.
 struct Command {
@@ -167,6 +172,12 @@ class ConvolutionState {
 }  // namespace convolution
 
 namespace detail {
+// C++ readers acquire the ticket before inspecting the result or the output samples.
+// The owner exposes a const view of a writable stream status block.
+[[nodiscard]] inline u32 load_completed(const Status& status) noexcept {
+  return std::atomic_ref<u32>(const_cast<u32&>(status.completed)).load(std::memory_order_acquire);
+}
+
 // Whether a stream description is one the DSP accepts.
 [[nodiscard]] bool valid(const StreamDesc& desc) noexcept;
 // Whether a value of LARP_DSP_REVERB (none: unset) leaves the CPU

@@ -567,13 +567,10 @@ Hresult XDspConnectWithMaximumStreamLimit(void* base, u32 base_length, u32 ir_se
 
 namespace {
 
-// Publishes a block's completion in the stream's status block, read by title
-// code on other threads: the fence makes the output samples visible before
-// `completed`.
+// Keep the ABI word in place. Pair with detail::load_completed in C++ consumers.
 void complete(Status& status, u32 ticket, Hresult result) noexcept {
   *static_cast<volatile Hresult*>(&status.result) = result;
-  std::atomic_thread_fence(std::memory_order_release);
-  *static_cast<volatile u32*>(&status.completed) = ticket;
+  std::atomic_ref<u32>(status.completed).store(ticket, std::memory_order_release);
 }
 
 // The connection's worker: each queued block in turn.
@@ -800,8 +797,7 @@ Hresult XDspSubmitCommand(Stream* stream, const Command* command, u32* ticket) {
   }
   Status& status = stream->status;
   const u32 next = status.submitted + 1;
-  // The status block is read by title code on other threads; the fence makes
-  // the output samples visible before `completed`.
+  // Publish the submitted ticket before completion on the inline path too.
   *static_cast<volatile u32*>(&status.submitted) = next;
   complete(status, next, kOk);
   if (ticket != nullptr) *ticket = next;

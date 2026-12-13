@@ -1,6 +1,8 @@
 // Console texture layouts against the Rust texture.rs: the format table and
 // the first 300 cases of the refdiff generator (texture_cases.h), each line
 // the exact text the Rust harness printed (see design/PROGRESS.md row 9).
+#include "larp/formats/texture.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
@@ -9,7 +11,6 @@
 
 #include "check.h"
 #include "formats/texture_cases.h"
-#include "larp/formats/texture.h"
 
 using namespace larp;
 
@@ -106,9 +107,10 @@ TEST(texture_addresses_are_disjoint_and_copies_round_trip) {
         for (u32 z = 0; z < m.depth; ++z) {
           for (u32 y = 0; y < m.height; ++y) {
             const usize row = z * depth_pitch + y * row_pitch;
-            same = same && std::equal(rows.begin() + static_cast<std::ptrdiff_t>(row),
-                                      rows.begin() + static_cast<std::ptrdiff_t>(row + usize{m.width} * desc.element_bytes),
-                                      back.begin() + static_cast<std::ptrdiff_t>(row));
+            same = same &&
+                   std::equal(rows.begin() + static_cast<std::ptrdiff_t>(row),
+                              rows.begin() + static_cast<std::ptrdiff_t>(row + usize{m.width} * desc.element_bytes),
+                              back.begin() + static_cast<std::ptrdiff_t>(row));
           }
         }
         CHECK(same);
@@ -197,4 +199,66 @@ TEST(texture_planes_and_formats) {
   REQUIRE(chain.has_value());
   CHECK(chain->planes.size() == 1 && chain->planes[0].layout.mips.size() == 11);
   CHECK(chain->planes[0].layout.mips[0].width == 480 && chain->planes[0].layout.mips[0].height == 270);
+}
+
+// Exercises every specialized <ToLinear, StripKind, RunBytes> macro-tile path
+// (Rows4x16 super_group 1/2/4, Rows2x32, Rows2x16, SingleRow 4/8/16/32B) on
+// aligned and prime-sized grids against an independent element-by-element
+// Layout::offset() scalar coordinate walk oracle.
+TEST(texture_consteval_swizzle_matches_scalar_offset_oracle) {
+  using tex::Dimension;
+  using tex::Swizzle;
+  const auto verify_layout = [](const tex::Desc& d, u64& seed) {
+    const auto made = tex::Layout::make(d);
+    REQUIRE(made.has_value());
+    const tex::Layout& l = *made;
+    REQUIRE(l.addressable());
+    const tex::Mip& m = l.mips[0];
+    const usize eb = d.element_bytes;
+    const usize row_pitch = usize{m.width} * eb + 11;
+    const usize depth_pitch = row_pitch * m.height + 7;
+    std::vector<u8> tiled(static_cast<usize>(l.size));
+    for (u8& b : tiled) b = static_cast<u8>(mix64(seed += 0x9e3779b97f4a7c15ULL));
+
+    std::vector<u8> linear(depth_pitch * m.depth, 0xA5);
+    std::vector<u8> oracle(depth_pitch * m.depth, 0xA5);
+    REQUIRE(l.detile(tiled, 0, 0, linear, row_pitch, depth_pitch).has_value());
+    const bool three_d = d.dimension == Dimension::Tex3d;
+    for (u32 z = 0; z < m.depth; ++z) {
+      for (u32 y = 0; y < m.height; ++y) {
+        u8* dst_row = oracle.data() + usize{z} * depth_pitch + usize{y} * row_pitch;
+        for (u32 x = 0; x < m.width; ++x) {
+          const auto off = l.offset(0, x, y, three_d ? z : 0);
+          REQUIRE(off.has_value());
+          std::memcpy(dst_row + usize{x} * eb, tiled.data() + static_cast<usize>(*off), eb);
+        }
+      }
+    }
+    CHECK(linear == oracle);
+
+    std::vector<u8> retiled(tiled.size(), 0);
+    REQUIRE(l.tile(retiled, 0, 0, linear, row_pitch, depth_pitch).has_value());
+    std::vector<u8> roundtrip(depth_pitch * m.depth, 0x5A);
+    REQUIRE(l.detile(retiled, 0, 0, roundtrip, row_pitch, depth_pitch).has_value());
+    for (u32 z = 0; z < m.depth; ++z) {
+      for (u32 y = 0; y < m.height; ++y) {
+        const usize at = usize{z} * depth_pitch + usize{y} * row_pitch;
+        CHECK(std::equal(oracle.begin() + static_cast<std::ptrdiff_t>(at),
+                         oracle.begin() + static_cast<std::ptrdiff_t>(at + usize{m.width} * eb),
+                         roundtrip.begin() + static_cast<std::ptrdiff_t>(at)));
+      }
+    }
+  };
+
+  u64 seed = 0xC0457E7AULL;
+  const u32 elem_sizes[] = {1, 2, 4, 8, 16};
+  const Swizzle sw2d[] = {Swizzle::k256bS, Swizzle::k256bD, Swizzle::k4kbS,
+                          Swizzle::k4kbD,  Swizzle::k64kbS, Swizzle::k64kbD};
+  for (u32 eb : elem_sizes) {
+    for (Swizzle sw : sw2d) {
+      verify_layout(desc_of(Dimension::Tex2d, 128, 64, 1, 1, eb, sw), seed);
+      verify_layout(desc_of(Dimension::Tex2d, 73, 39, 1, 1, eb, sw), seed);
+    }
+    verify_layout(desc_of(Dimension::Tex3d, 21, 13, 9, 1, eb, Swizzle::k4kbS), seed);
+  }
 }

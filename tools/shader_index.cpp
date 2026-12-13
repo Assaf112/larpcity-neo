@@ -3,6 +3,8 @@
  * Defaults to the build vendor. Specify --vendor=amd or --vendor=nvidia before
  * CACHE when the original capture used a different adapter.
  * Use --native-f16 when indexing a run with native 16-bit hardware support.
+ * --replay-quad takes pixel input IDs and emits the runtime quad-mask variant.
+ * As with --replay, these are translations before any file replacements.
  * The optional directory supplies earlier versions of translator source files
  * for comparisons where the rule selection and entry format are unchanged. */
 #include <array>
@@ -11,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <span>
 #include <string>
 #include <set>
 #include <vector>
@@ -38,6 +41,21 @@ std::string digits(std::span<const u8> bytes) {
   }
   return out;
 }
+
+// The translator accepts other stages in quad mode but leaves them unmasked.
+constexpr bool quad_pixel(shader::HwStage stage, std::span<const em::UserData> words) {
+  if (stage != shader::HwStage::Ps) return false;
+  for (const auto& word : words)
+    if (static_cast<u32>(word.root) == em::shader::kUserQuadMask) return true;
+  return false;
+}
+
+static_assert([] {
+  constexpr auto mask = static_cast<shader::RootType>(em::shader::kUserQuadMask);
+  constexpr std::array data{em::UserData{}, em::UserData{.root = mask}};
+  return quad_pixel(shader::HwStage::Ps, data) && !quad_pixel(shader::HwStage::Ps, std::span(data).first(1)) &&
+         !quad_pixel(shader::HwStage::Cs, data);
+}());
 
 u32 number(std::string_view text) {
   u32 v{};
@@ -93,11 +111,12 @@ int run(int argc, char** argv) {
   const int index_args = argc - (native ? 1 : 0);
   const bool columns = argc == 9 && std::string_view(argv[5]) == "--link-columns";
   const bool link = columns || (argc == 9 && std::string_view(argv[5]) == "--link");
-  const bool replay = link || (argc > 7 && std::string_view(argv[5]) == "--replay");
+  const bool quad = argc > 5 && std::string_view(argv[5]) == "--replay-quad";
+  const bool replay = link || quad || (argc > 5 && std::string_view(argv[5]) == "--replay");
   std::vector<u8> mesh, pixel;
-  if (!replay && index_args != 5 && index_args != 6) {
+  if ((replay && argc < 8) || (!replay && index_args != 5 && index_args != 6)) {
     std::cerr << "usage: shader_index [--vendor=amd|nvidia] CACHE VIEW_COUNT TITLE_END WAVE_LANES [--native-f16] [SOURCE_OVERLAY]\n"
-                 "       shader_index [--vendor=amd|nvidia] CACHE VIEW_COUNT TITLE_END WAVE_LANES (--replay NEW_DIR HASH ... | --link[-columns] NEW_DIR MESH PIXEL)\n";
+                 "       shader_index [--vendor=amd|nvidia] CACHE VIEW_COUNT TITLE_END WAVE_LANES (--replay[-quad] NEW_DIR HASH ... | --link[-columns] NEW_DIR MESH PIXEL)\n";
     return 2;
   }
   const fs::path dir(argv[1]);
@@ -157,12 +176,16 @@ int run(int argc, char** argv) {
         std::cerr << "removed " << linked->removed << " fields\n";
         return 0;
       }
-      const auto result = em::translate(bytes);
+      const auto result = quad ? em::translate_quad_masked(bytes) : em::translate(bytes);
       if (!result) {
         std::cerr << name << " failed " << result.error().message() << '\n';
         return 8;
       }
-      std::ofstream out(fs::path(argv[6]) / (name + ".dxil"), std::ios::binary);
+      if (quad && !quad_pixel(result->stage, result->user_data)) {
+        std::cerr << name << " expected a pixel shader with a quad mask\n";
+        return 8;
+      }
+      std::ofstream out(fs::path(argv[6]) / (name + (quad ? ".quad.dxil" : ".dxil")), std::ios::binary);
       out.write(reinterpret_cast<const char*>(result->dxil.data()), static_cast<std::streamsize>(result->dxil.size()));
       out.close();
       if (!out) return 9;

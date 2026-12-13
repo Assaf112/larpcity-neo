@@ -227,3 +227,47 @@ TEST(gpu_graphics_submissions_exclude_present_but_not_other_queues) {
   }
   { auto old = ho::detail::reset_host_cell(); }
 }
+
+TEST(gpu_graphics_queue_failure_is_checked_after_unlock) {
+  g_fail_fence = -1;
+  g_device_ok = true;
+  const RestoreHost saved;
+  stand_in();
+  { auto old = ho::detail::reset_host_cell(); }
+  ho::Host* h = ho::host();
+  REQUIRE(h != nullptr);
+
+  // Probe from a different thread. A blocking probe would hang on regression.
+  const auto can_present = [] {
+    bool locked = false;
+    std::thread pacer([&] {
+      for (int i = 0; i < 16 && !locked; ++i) {
+        const std::unique_lock present(ho::graphics_queue_lock(), std::try_to_lock);
+        locked = present.owns_lock();
+      }
+    });
+    pacer.join();
+    return locked;
+  };
+  const auto check_scope = [&](void* queue, bool graphics, i32 hr) {
+    bool during = false, after = false;
+    int calls = 0;
+    const auto operation = [&] {
+      ++calls;
+      during = can_present();
+      return hr;
+    };
+    const auto inspect = [&](i32 result) {
+      after = can_present();
+      return result;
+    };
+    const i32 result = ho::checked_queue_call(queue, operation, inspect);
+    CHECK(calls == 1);
+    CHECK(result == hr);
+    CHECK(during == !graphics);
+    CHECK(after);
+  };
+  check_scope(h->queues[gpu::queues::kGraphics], true, static_cast<i32>(0x887A'0005u));
+  check_scope(h->queues[gpu::queues::kGraphics], true, 0);
+  check_scope(h->copy_queue, false, -1);
+}

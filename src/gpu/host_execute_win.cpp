@@ -68,12 +68,10 @@ ExecuteCalls real_execute_calls() noexcept {
     return fence;
   };
   r.wait = [](void* queue, ID3D12Fence* fence, u64 value) {
-    const auto guard = lock_if_graphics(queue);
-    return checked(q(queue)->Wait(fence, value));
+    return checked_queue_call(queue, [&] { return q(queue)->Wait(fence, value); }, checked);
   };
   r.signal = [](void* queue, ID3D12Fence* fence, u64 value) {
-    const auto guard = lock_if_graphics(queue);
-    return checked(q(queue)->Signal(fence, value));
+    return checked_queue_call(queue, [&] { return q(queue)->Signal(fence, value); }, checked);
   };
   r.execute = [](void* queue, std::span<ID3D12CommandList* const> lists) {
     const auto guard = lock_if_graphics(queue);

@@ -291,6 +291,17 @@ void fill_buffer_hooks();
 [[nodiscard]] std::mutex& graphics_queue_lock() noexcept;
 [[nodiscard]] std::unique_lock<std::mutex> lock_if_graphics(const void* queue);
 
+// Return the raw HRESULT before inspecting thread error information. Its COM
+// callbacks may re-enter the host, so they must run outside the graphics lock.
+template <class Operation, class Check>
+[[nodiscard]] auto checked_queue_call(const void* queue, Operation operation, Check check) {
+  const auto hr = [&] {
+    const auto guard = lock_if_graphics(queue);
+    return operation();
+  }();
+  return check(hr);
+}
+
 namespace detail {
 // Empties the cell, giving back its host (tests and the refdiff; the Rust's OnceLock is never emptied).
 [[nodiscard]] std::unique_ptr<Host> reset_host_cell() noexcept;

@@ -38,8 +38,8 @@ RelayBackCalls real_relay_back_calls() noexcept {
     return static_cast<void*>(event);
   };
   r.signal = [](void* queue, ID3D12Fence* fence, u64 value) {
-    const auto guard = lock_if_graphics(queue);
-    return checked(static_cast<ID3D12CommandQueue*>(queue)->Signal(fence, value));
+    return checked_queue_call(queue,
+                              [&] { return static_cast<ID3D12CommandQueue*>(queue)->Signal(fence, value); }, checked);
   };
   r.set_event_on_completion = [](ID3D12Fence* fence, u64 value, void* event) {
     return checked(fence->SetEventOnCompletion(value, static_cast<HANDLE>(event)));

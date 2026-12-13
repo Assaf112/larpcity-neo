@@ -37,12 +37,10 @@ OrderCalls real_order_calls() noexcept {
   OrderCalls r;
   r.completed = [](void* fence) -> u64 { return f(fence)->GetCompletedValue(); };
   r.wait = [](void* queue, void* fence, u64 value) {
-    const auto guard = lock_if_graphics(queue);
-    return checked(q(queue)->Wait(f(fence), value));
+    return checked_queue_call(queue, [&] { return q(queue)->Wait(f(fence), value); }, checked);
   };
   r.signal = [](void* queue, void* fence, u64 value) {
-    const auto guard = lock_if_graphics(queue);
-    return checked(q(queue)->Signal(f(fence), value));
+    return checked_queue_call(queue, [&] { return q(queue)->Signal(f(fence), value); }, checked);
   };
   r.execute = [](void* queue, std::span<ID3D12CommandList* const> lists) {
     const auto guard = lock_if_graphics(queue);

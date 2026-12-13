@@ -52,6 +52,45 @@ __declspec(noinline) uptr known_function() {
   return keep != 0 ? inside : 0;
 }
 
+// Keep this frame live for both walks. The instruction inside this helper
+// differs between captures, but its saved return address must be the same.
+__declspec(noinline) void check_live_caller(u64& callers) {
+  alignas(16) CONTEXT context{};
+  RtlCaptureContext(&context);
+  void* trace[2]{};
+  const USHORT count = RtlCaptureStackBackTrace(0, 2, trace, nullptr);
+  REQUIRE(count == 2);
+  const uptr saved = reinterpret_cast<uptr>(_ReturnAddress());
+  CHECK(reinterpret_cast<uptr>(trace[1]) == saved);
+
+  DWORD64 image = 0;
+  const PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(context.Rip, &image, nullptr);
+  REQUIRE(entry != nullptr);
+  // Ask this runtime for its call indication. A stale bit in the input
+  // must not turn an unmarked frame into a confirmed return.
+#ifdef CONTEXT_UNWOUND_TO_CALL
+  constexpr DWORD call = CONTEXT_UNWOUND_TO_CALL;
+#else
+  constexpr DWORD call = 0;
+#endif
+  alignas(16) CONTEXT reference = context;
+  reference.ContextFlags &= ~call;
+  PVOID data = nullptr;
+  DWORD64 frame = 0;
+  RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, context.Rip, entry, &reference, &data, &frame, nullptr);
+  CHECK(reference.Rip == saved);
+
+  ULONG_PTR low = 0, high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  context.ContextFlags |= call;
+  std::vector<u64> frames;
+  crash::unwind_into(context, low, high, frames, &callers);
+  REQUIRE(frames.size() >= 2);
+  CHECK(frames[0] == context.Rip);
+  CHECK(frames[1] == saved);
+  CHECK(((callers & 2u) != 0) == ((reference.ContextFlags & call) != 0));
+}
+
 // The start of the function `address` is in, as an offset in this program.
 std::optional<u32> start_of(uptr address) {
   DWORD64 image = 0;
@@ -341,6 +380,12 @@ TEST(crash_report_module_and_rva) {
   int local = 0;
   const uptr stack = reinterpret_cast<uptr>(&local);
   CHECK(crash::locate(stack) == rva_text("", stack));
+}
+
+TEST(crash_report_nonleaf_return_matches_the_system_stack_trace) {
+  u64 callers = ~u64{0};
+  check_live_caller(callers);
+  CHECK((callers & 1u) == 0);  // The captured instruction is always exact.
 }
 
 TEST(crash_report_names_from_the_tables) {

@@ -593,8 +593,8 @@ class TextureAtCache {
 // ---- Placed descriptions ----
 
 // `desc` (of a texture of `mips` levels) with its levels from `first` on as
-// the whole texture: width and height halved `first` times (at least 1),
-// `first` fewer levels.
+// the whole texture. Each skipped level halves width, height and volume
+// depth down to 1. Array layers stay in the texture at every level.
 [[nodiscard]] Words placed_desc_from(const Words& desc, u32 first, u32 mips) noexcept;
 // The console layout of plane 0 of a texture with the description `desc`;
 // none for a buffer or a description the layout library does not know.

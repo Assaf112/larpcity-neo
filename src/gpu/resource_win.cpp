@@ -1963,6 +1963,10 @@ Words placed_desc_from(const Words& desc, u32 first, u32 mips) noexcept {
   ResourceDesc d = from_words(desc);
   d.width = std::max<u64>(d.width >> std::min<u32>(first, 63), 1);
   d.height = std::max<u32>(d.height >> std::min<u32>(first, 31), 1);
+  if (d.dimension == kTexture3d) {
+    const u32 depth = u32{d.depth_or_array_size} >> std::min<u32>(first, 31);
+    d.depth_or_array_size = static_cast<u16>(std::max<u32>(depth, 1));
+  }
   d.mip_levels = static_cast<u16>(std::clamp<u32>(mips > first ? mips - first : 0, 1, 0xffff));
   Words out{};
   std::memcpy(out.data(), &d, sizeof d);

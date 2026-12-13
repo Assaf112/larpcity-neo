@@ -183,8 +183,8 @@ TEST(emit_adapter_vendor_and_fog_scope) {
   CHECK(em::vendor_for_pci(0x8086) == Vendor::Other);
   CHECK(em::vendor_for_pci(0x10de) == Vendor::Nvidia);
   CHECK(em::vendor_for_pci(0x1002) == Vendor::Amd);
-  CHECK(static_cast<u8>(Vendor::Nvidia) == 1 && static_cast<u8>(Vendor::Other) == 0);
-  CHECK(Vendor::Amd != Vendor::Other && Vendor::Amd != Vendor::Nvidia);
+  static_assert(static_cast<u8>(Vendor::Nvidia) == 1 && static_cast<u8>(Vendor::Other) == 0);
+  static_assert(Vendor::Amd != Vendor::Other && Vendor::Amd != Vendor::Nvidia);
   for (const Vendor vendor : {Vendor::Other, Vendor::Nvidia, Vendor::Amd}) {
     em::set_host_vendor(vendor);
     CHECK(em::host_nvidia() == (vendor == Vendor::Nvidia));

@@ -4,6 +4,7 @@
 // ports' install().
 #include <Windows.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -163,6 +164,9 @@ void install() {
   n.command_list = &command_list;
   n.after_foreign = &after_foreign;
   n.hold = &hold;
+  n.create_clock = nullptr;
+  const auto intervals = env("LARP_FRAME_INTERVALS");
+  if (intervals && *intervals == "1") n.create_clock = []() noexcept { return std::chrono::steady_clock::now(); };
   set_ngx_calls(n);
 
   fsr::FsrCalls f = fsr::fsr_calls();

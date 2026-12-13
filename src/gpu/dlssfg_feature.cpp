@@ -240,8 +240,10 @@ std::optional<NgxFeature> make_ngx(ID3D12GraphicsCommandList* list, PictureKey p
   map.set_u32("DLSSG.DynamicResolution", 0);
   unlock_providers();
   void* handle = nullptr;
-  result = n->create(list, kNgxFeatureFrameGeneration, params, &handle);
+  const auto attempt = dlss::detail::create_feature(n->create, list, kNgxFeatureFrameGeneration, params, &handle);
   unlock_providers();
+  attempt.report("frame_generation", say);
+  result = attempt.result;
   if (!dlss::succeeded(result) || handle == nullptr) {
     (void)n->destroy(params);
     // The model/version diagnostics can call out to the host.

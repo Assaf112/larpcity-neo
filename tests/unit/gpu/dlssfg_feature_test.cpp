@@ -2,6 +2,7 @@
 // Pictures let go in the Rust's order. The calls table saved and restored.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <expected>
 #include <map>
@@ -210,6 +211,46 @@ TEST(dlssfg_feature_ngx_made_evaluated_and_let_go) {
   g_said.clear();
   feature.reset();
   CK(g_said.size() == 2 && g_said[0] == "release 119" && g_said[1] == "destroy");
+}
+
+TEST(dlssfg_create_timing_excludes_provider_hooks_and_cannot_interfere_with_failure_cleanup) {
+  Calls calls;
+  struct Restore {
+    dl::NgxCalls saved = dl::ngx_calls();
+    ~Restore() { dl::set_ngx_calls(saved); }
+  } restore;
+  auto n = restore.saved;
+  n.create_clock = nullptr;
+  dl::set_ngx_calls(n);
+  fg::Made made;
+  made.generator = fg::Generator::Dlss;
+  made.picture = fg::PictureKey{1920, 1080, 10};
+  made.render = {1280, 720};
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(usize{0x10});
+  g_create_result = 0xBAD0'0004u;
+  CK(!fg::make_feature(list, made));
+  CK(g_said.size() > 4 && g_said[3] == "unlocked" && g_said[4] == "destroy");
+
+  g_said.clear();
+  n.create_clock = []() noexcept {
+    return std::chrono::steady_clock::time_point{} + std::chrono::microseconds{100 * static_cast<i64>(g_said.size())};
+  };
+  dl::set_ngx_calls(n);
+  auto c = fg::dlssfg_calls();
+  c.log = [](int, const std::string& text) {
+    g_said.push_back(text);
+    if (text.starts_with("NGX CreateFeature ")) throw std::bad_alloc{};
+  };
+  fg::set_dlssfg_calls(c);
+  CK(!fg::make_feature(list, made));
+  REQUIRE(g_said.size() > 5);
+  CK(g_said[1] == "unlocked" && g_said[2] == "create 11" && g_said[3] == "unlocked");
+  CK(g_said[4] == "NGX CreateFeature feature=frame_generation host_us=100 result=0xbad00004");
+  const auto count = [](std::string_view event) { return std::ranges::count(g_said, event); };
+  CK(g_said[5] == "destroy" && count("destroy") == 1);
+  g_create_result = 1;
+  CK(fg::make_feature(list, made).has_value());
+  CK(count("destroy") == 2 && count("release 119") == 1);
 }
 
 TEST(dlssfg_feature_destroys_parameters_if_release_warning_cannot_allocate) {

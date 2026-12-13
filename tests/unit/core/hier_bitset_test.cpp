@@ -1,3 +1,4 @@
+#include <limits>
 #include <random>
 #include <set>
 #include <vector>
@@ -6,6 +7,31 @@
 #include "larp/core/containers/hier_bitset.h"
 
 using namespace larp;
+
+TEST(hier_bitset_zero_size_is_empty) {
+  HierBitset empty;
+  CHECK(!empty.any());
+  CHECK(empty.count() == 0);
+  CHECK(empty.next(0) == 0);
+
+  HierBitset b(0);
+  CHECK(b.size() == 0);
+  CHECK(!b.any());
+  CHECK(b.count() == 0);
+  CHECK(b.next(0) == 0);
+}
+
+TEST(hier_bitset_set_range_rejects_out_of_bounds_ranges) {
+  HierBitset b(8);
+  b.set_range(6, 2);
+  CHECK(b.count() == 2);
+  CHECK(b.test(6) && b.test(7));
+
+  b.clear_all();
+  b.set_range(7, 2);
+  b.set_range(std::numeric_limits<usize>::max() - 1, 4);
+  CHECK(b.count() == 0);
+}
 
 TEST(hier_bitset_matches_std_set) {
   for (usize size : {1u, 63u, 64u, 65u, 4096u, 262144u, 300001u}) {

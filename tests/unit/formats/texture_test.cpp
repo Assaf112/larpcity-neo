@@ -2,9 +2,12 @@
 // the first 300 cases of the refdiff generator (texture_cases.h), each line
 // the exact text the Rust harness printed (see design/PROGRESS.md row 9).
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -200,6 +203,68 @@ TEST(texture_planes_and_formats) {
   CHECK(chain->planes[0].layout.mips[0].width == 480 && chain->planes[0].layout.mips[0].height == 270);
 }
 
+// Layout and pitch cases adapted from leixner's Neo PR #201 (c088cd8).
+TEST(texture_thick_3d_mip_chain_shrinks_and_round_trips) {
+  tex::TextureDesc desc;
+  desc.dimension = tex::Dimension::Tex3d;
+  desc.width = desc.height = 128;
+  desc.depth_or_array = 64;
+  desc.mips = 0;  // The full chain.
+  desc.format = 28;  // RGBA8
+  desc.samples = 1;
+  desc.swizzle = tex::Swizzle::k64kbS;
+  const auto made = tex::Texture::make(desc);
+  REQUIRE(made.has_value() && made->planes.size() == 1);
+  const tex::Layout& l = made->planes[0].layout;
+  REQUIRE(l.thick && l.mips.size() == 8);
+  CHECK((l.block == std::array<u32, 3>{32, 32, 16}));
+  CHECK(l.first_tail_mip == 3 && l.alignment == 64 * 1024);
+  CHECK(l.mips[2].offset == 64 * 1024);
+  CHECK(l.mips[1].offset == 128 * 1024);
+  CHECK(l.mips[0].offset == 640 * 1024);
+  REQUIRE(l.size == 4736 * 1024);
+
+  // Fill every level before reading any back so an overlapping mip cannot
+  // pass by reading its own most recent write.
+  std::vector<u8> tiled(static_cast<usize>(l.size));
+  std::array<std::vector<u8>, 8> levels;
+  u64 end = l.size;
+  u64 seed = 17;
+  for (u32 mip = 0; mip < levels.size(); ++mip) {
+    const tex::Mip& m = l.mips[mip];
+    REQUIRE(m.tail.has_value() == (mip >= 3));
+    if (m.tail) {
+      const auto at = l.offset(mip, 0, 0, 0);
+      CHECK(at.has_value() && *at == m.tail->offset);
+    } else {
+      const u64 bytes = u64{m.pitch} * m.rows * m.depth_pitch * 4;
+      CHECK(m.offset >= l.alignment && m.offset + bytes == end);
+      end = m.offset;
+    }
+    const usize row = usize{m.width} * 4, slice = row * m.height;
+    levels[mip].resize(slice * m.depth);
+    for (u8& b : levels[mip]) b = static_cast<u8>(mix64(seed += 0x9e3779b97f4a7c15ULL));
+    REQUIRE(l.tile(tiled, mip, 0, levels[mip], row, slice).has_value());
+  }
+  CHECK(end == l.alignment);
+  for (u32 mip = 0; mip < levels.size(); ++mip) {
+    const tex::Mip& m = l.mips[mip];
+    const usize row = usize{m.width} * 4, slice = row * m.height;
+    std::vector<u8> back(levels[mip].size());
+    REQUIRE(l.detile(tiled, mip, 0, back, row, slice).has_value());
+    CHECK(back == levels[mip]);
+  }
+
+  // Width and height fit from the start. Depth first fits at mip 2.
+  desc.width = desc.height = 16;
+  const auto tall = tex::Texture::make(desc);
+  REQUIRE(tall.has_value() && tall->planes.size() == 1);
+  const tex::Layout& depth = tall->planes[0].layout;
+  REQUIRE(depth.thick && depth.mips.size() == 7);
+  CHECK(depth.first_tail_mip == 2);
+  CHECK(!depth.mips[0].tail && !depth.mips[1].tail && depth.mips[2].tail);
+}
+
 // Compare both copy directions to scalar offsets. A round trip alone
 // would miss a permutation used by both copies. Check padding and guards
 // on both buffers, including the bytes immediately outside the spans.
@@ -207,7 +272,8 @@ TEST(texture_swizzle_matches_scalar_offsets) {
   using tex::Dimension;
   using tex::Swizzle;
   u64 seed = 0xC0457E7AULL;
-  const auto verify = [&](const tex::Desc& d, usize extra) {
+  enum class Pitch { Padded, Tight, Upload };
+  const auto verify = [&](const tex::Desc& d, usize extra, Pitch pitch = Pitch::Padded) {
     const auto made = tex::Layout::make(d);
     REQUIRE(made.has_value());
     const tex::Layout& l = *made;
@@ -215,40 +281,50 @@ TEST(texture_swizzle_matches_scalar_offsets) {
     REQUIRE(l.mips.size() == d.mips);
     const bool volume = d.dimension == Dimension::Tex3d;
     const usize eb = d.element_bytes;
-    std::vector<u8> source(static_cast<usize>(l.size) + 2);
+    for (const u32 side : l.block) CHECK(std::has_single_bit(side));
+    const usize full = static_cast<usize>(l.size);
+    const usize start = pitch == Pitch::Upload ? 0 : 1;
+    std::vector<u8> source(full + 2);
     for (u8& b : source) b = static_cast<u8>(mix64(seed += 0x9e3779b97f4a7c15ULL));
     for (u32 mip = 0; mip < d.mips; ++mip) {
       const tex::Mip& m = l.mips[mip];
       const usize resident = static_cast<usize>(l.bytes_from(mip));
       REQUIRE(resident <= l.size);
-      const auto tiled = std::span<const u8>(source).subspan(1, resident);
-      const usize row_pitch = usize{m.width} * eb + extra;
-      const usize depth_pitch = row_pitch * m.height + 7;
+      const auto tiled = std::span<const u8>(source).subspan(start, full);
+      const usize row_bytes = usize{m.width} * eb + extra;
+      const usize row_pitch = pitch == Pitch::Upload ? (row_bytes + 255) / 256 * 256 : row_bytes;
+      const usize depth_pitch = row_pitch * m.height + (pitch == Pitch::Padded ? 7 : 0);
       for (u32 slice = 0; slice < (volume ? 1u : d.depth); ++slice) {
         std::vector<u8> linear(depth_pitch * m.depth + 2, 0xA5);
-        std::vector<u8> retiled(resident + 2, 0x5A);
+        std::vector<u8> retiled(full + 2, 0x5A);
         auto expected_linear = linear;
         auto expected_tiled = retiled;
         for (u32 z = 0; z < m.depth; ++z) {
           for (u32 y = 0; y < m.height; ++y) {
-            const usize row = 1 + usize{z} * depth_pitch + usize{y} * row_pitch;
+            const usize row = start + usize{z} * depth_pitch + usize{y} * row_pitch;
             for (u32 x = 0; x < m.width; ++x) {
               const auto off = l.offset(mip, x, y, volume ? z : slice);
               REQUIRE(off.has_value() && *off <= resident && eb <= resident - *off);
               const usize at = static_cast<usize>(*off);
               std::memcpy(expected_linear.data() + row + usize{x} * eb, tiled.data() + at, eb);
-              std::memcpy(expected_tiled.data() + 1 + at, tiled.data() + at, eb);
+              std::memcpy(expected_tiled.data() + start + at, tiled.data() + at, eb);
             }
           }
         }
-        const auto rows = std::span<u8>(linear).subspan(1, linear.size() - 2);
-        const auto out = std::span<u8>(retiled).subspan(1, resident);
-        const auto read = l.detile(tiled, mip, slice, rows, row_pitch, depth_pitch);
-        REQUIRE(read.has_value());
-        CHECK(linear == expected_linear);
-        const auto write = l.tile(out, mip, slice, rows, row_pitch, depth_pitch);
-        REQUIRE(write.has_value());
-        CHECK(retiled == expected_tiled);
+        const auto rows = std::span<u8>(linear).subspan(start, linear.size() - 2);
+        const auto copy = [&](usize bytes) {
+          const auto out = std::span<u8>(retiled).subspan(start, bytes);
+          REQUIRE(l.detile(tiled.first(bytes), mip, slice, rows, row_pitch, depth_pitch).has_value());
+          CHECK(linear == expected_linear);
+          REQUIRE(l.tile(out, mip, slice, rows, row_pitch, depth_pitch).has_value());
+          CHECK(retiled == expected_tiled);
+        };
+        copy(resident);
+        if (resident < full) {
+          std::fill(linear.begin(), linear.end(), u8{0xA5});
+          std::fill(retiled.begin(), retiled.end(), u8{0x5A});
+          copy(full);
+        }
       }
     }
   };
@@ -266,6 +342,39 @@ TEST(texture_swizzle_matches_scalar_offsets) {
   bc.block = 4;
   verify(bc, 512);
   verify(desc_of(Dimension::Tex1d, 137, 1, 3, 3, 4, Swizzle::k4kbS), 3);
+
+  // Tight rows on odd addresses, including an unaligned end of row.
+  verify(desc_of(Dimension::Tex2d, 133, 71, 1, 1, 4, Swizzle::k64kbS), 3, Pitch::Tight);
+  verify(desc_of(Dimension::Tex2d, 37, 19, 1, 2, 4, Swizzle::kLinear), 0, Pitch::Tight);
+  verify(desc_of(Dimension::Tex2d, 128, 64, 1, 2, 4, Swizzle::k64kbS), 0, Pitch::Tight);
+  verify(desc_of(Dimension::Tex2d, 64, 32, 1, 2, 16, Swizzle::k64kbD), 0, Pitch::Tight);
+  verify(desc_of(Dimension::Tex3d, 32, 16, 12, 2, 4, Swizzle::k64kbS), 0, Pitch::Tight);
+
+  // Upload rows align to 256 bytes. Include small tails, multiple array
+  // slices, compressed blocks and rows with two additional alignment units.
+  struct Shape {
+    u32 w, h, depth, mips;
+  };
+  constexpr Shape shapes[] = {{1, 1, 1, 1}, {3, 5, 1, 1}, {13, 7, 1, 4},
+                              {65, 67, 1, 7}, {128, 128, 2, 8}, {260, 132, 1, 5}};
+  for (u32 eb : {1u, 2u, 4u, 8u, 16u}) {
+    const u32 block = eb >= 8 ? 4 : 1;
+    for (const auto sw : {Swizzle::kLinear, Swizzle::k256bS, Swizzle::k256bD, Swizzle::k4kbS,
+                          Swizzle::k4kbD, Swizzle::k64kbS, Swizzle::k64kbD}) {
+      for (const Shape& shape : shapes) {
+        auto d = desc_of(Dimension::Tex2d, shape.w * block, shape.h * block, shape.depth, shape.mips, eb, sw);
+        d.block = block;
+        verify(d, 0, Pitch::Upload);
+      }
+    }
+    for (const auto sw : {Swizzle::k64kbS, Swizzle::k64kbD, Swizzle::k4kbS, Swizzle::k4kbD})
+      verify(desc_of(Dimension::Tex2d, 197, 131, 1, 4, eb, sw), 512, Pitch::Upload);
+    for (const auto sw : {Swizzle::kLinear, Swizzle::k4kbS, Swizzle::k64kbS})
+      verify(desc_of(Dimension::Tex3d, 35, 19, 19, 4, eb, sw), 0, Pitch::Upload);
+  }
+  for (u32 eb : {1u, 4u, 16u})
+    for (const auto sw : {Swizzle::kLinear, Swizzle::k256bS, Swizzle::k4kbS, Swizzle::k64kbS})
+      verify(desc_of(Dimension::Tex1d, 137, 1, 3, 3, eb, sw), 0, Pitch::Upload);
 }
 
 TEST(texture_swizzle_rejects_inconsistent_block_geometry_before_copy) {

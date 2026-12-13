@@ -1148,6 +1148,13 @@ void set_hold_empty_ms(u32 ms) noexcept;
 // Tests: forgets the pipelines shared by key.
 void forget_shared();
 
+// A known address alone cannot keep the title alive during an unlimited
+// pipeline wait. Publish it only after the feeder thread starts.
+template <class Start>
+[[nodiscard]] usize active_heartbeat(usize at, Start&& start) {
+  return at != 0 && start() ? at : 0;
+}
+
 // A native wait request includes the first miss. The Rust comparison
 // exercises its own historical one-miss policy with the same decision.
 enum class MissPolicy : u8 { Wait, Once, Worker };
@@ -1187,7 +1194,7 @@ const HostPipeline* ready_with(const std::shared_ptr<Pending>& p, C&& c) {
     c.start(p);
     // Deferring unused graphics at startup must not lose the first draw.
     // This takes precedence over budgeted misses and quad fallback.
-    if (!p->computes() && c.profile_wait()) {
+    if (!p->computes() && c.profile_wait() && c.waits_for_all()) {
       c.wait_for(p, frame);
       const auto* completed = p->made.get();
       return completed ? completed->get() : nullptr;

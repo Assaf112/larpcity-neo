@@ -100,6 +100,45 @@ TEST(gpu_pipeline_async_switch_words) {
   for (const char* v : {"", "0", "off", "no", "2", "yes!", "y"}) CHECK(!async_pipelines_asked(v));
 }
 
+TEST(gpu_pipeline_full_wait_needs_a_heartbeat_and_a_running_feeder) {
+  const Fresh fresh;
+  load_world();
+  struct Probe : Calls {
+    larp::usize heartbeat = 0;
+    mutable int limited = 0;
+    bool waits_for_all() const { return heartbeat != 0; }
+    void wait(const std::shared_ptr<make::Pending>&, u64) const { ++limited; }
+  } calls;
+  int full = 0;
+  calls.waited = &full;
+  const auto p = graphics("3333333333333333");
+  int starts = 0;
+  const auto start = [&] { return ++starts > 1; };
+  // No known address. Do not start a thread just to discover that.
+  calls.heartbeat = make::detail::active_heartbeat(0, start);
+  CHECK(starts == 0 && calls.heartbeat == 0);
+  CHECK(make::detail::ready_with(p, calls) == nullptr);
+  CHECK(calls.limited == 1 && full == 0);
+
+  // Known address but failed start. Even profile warmup must use the
+  // ordinary fallback without the feeder.
+  calls.heartbeat = make::detail::active_heartbeat(8, start);
+  CHECK(starts == 1 && calls.heartbeat == 0);
+  calls.profile = true;
+  CHECK(make::detail::ready_with(p, calls) == nullptr);
+  CHECK(calls.limited == 2 && full == 0);
+
+  // A successful start preserves full waits and eligible worker skips.
+  calls.heartbeat = make::detail::active_heartbeat(8, start);
+  CHECK(starts == 2 && calls.heartbeat == 8);
+  CHECK(make::detail::ready_with(p, calls) == nullptr);
+  CHECK(calls.limited == 2 && full == 1);
+  calls.profile = false;
+  calls.opt_in = true;
+  CHECK(make::detail::ready_with(p, calls) == nullptr);
+  CHECK(calls.limited == 2 && full == 1 && p->dropped_once.load());
+}
+
 TEST(gpu_profile_warmup_waits_on_first_graphics_miss_in_play) {
   const Fresh fresh;
   load_world();

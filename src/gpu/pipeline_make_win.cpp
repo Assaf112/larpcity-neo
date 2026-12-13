@@ -189,7 +189,7 @@ constexpr u64 kDrawnCommitCheckStride = 64;
 constexpr auto kCommitSampleInterval = seconds(30);
 // Pipelines queued and not made yet.
 std::atomic<u64> g_waiting{0};
-// The title's watchdog heartbeat (0: not known for this build).
+// Zero if the build is unknown or the watchdog feeder could not start.
 std::atomic<usize> g_heartbeat{0};
 // Title threads waiting in wait_for now.
 std::atomic<u64> g_in_wait{0};
@@ -631,9 +631,8 @@ void tell_episode() {
 // here: at its start the title maps its memory pool for some hundred frames'
 // worth of time without ending a frame, in no call of ours, and that stretch
 // grows with what the workers compile beside it.
-void feeder() {
-  static std::once_flag started;
-  std::call_once(started, [] {
+bool feeder() {
+  static const bool running = [] {
     const bool spawned = pipeline::detail::spawn("larp-watchdog-feed", [] {
       bool fed = false;
       for (;;) {
@@ -659,27 +658,18 @@ void feeder() {
       }
     });
     if (!spawned) LARP_LOG(Warn, "gpu", "title's watchdog: no thread to feed it");
-  });
+    return spawned;
+  }();
+  return running;
 }
 
-// Whether a draw or dispatch whose pipeline is being made waits for it,
-// however long that takes: nothing is dropped for a pipeline that is being
-// made. On where the title's watchdog can be fed (feed_watchdog_at: this
-// build of the title); otherwise the frame's budget (wait) and the waits
-// past it (wait_lasting).
+// Full waits require a working heartbeat. Otherwise use the frame's
+// budget (wait) and the additional waits for lasting work (wait_lasting).
 //
 // Cold runs dropped the first frames of work the title sets up once and then
 // carries from frame to frame (hair strands, the sky's and the lights'
 // caches), and stayed wrong minutes after every pipeline was made.
-bool waits_for_all() {
-  static const bool on = [] {
-    const bool fed = g_heartbeat.load(kRelaxed) != 0;
-    LARP_LOG(Info, "gpu", "pipelines: draws and dispatches wait for every pipeline being made, however long",
-             log_arg("on", fed));
-    return fed;
-  }();
-  return on;
-}
+bool waits_for_all() { return g_heartbeat.load(kRelaxed) != 0; }
 
 struct Noted {
   Doing what;
@@ -704,7 +694,6 @@ struct Noted {
 void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
   LARP_ZONE("pipeline: wait until made");
   State& s = state();
-  feeder();
   if (g_in_wait.fetch_add(1, kRelaxed) == 0) {
     std::lock_guard lock(s.episode_mu);
     if (s.episode) {
@@ -1820,7 +1809,7 @@ void Pending::make() {
     if (!drawn_keys().empty()) return drawn_keys().size();
     return seed_overlap().ready() ? draw_seed().bases.size() : 0;
   };
-  if (profile_requested() && !selected && warming && g_hold.load(kRelaxed) &&
+  if (profile_requested() && !selected && warming && g_hold.load(kRelaxed) && waits_for_all() &&
       keep_drawn_pipelines_enabled() && !async_pipelines_opt_in() && !g_drawn_commit_low.load(kRelaxed) &&
       detail::can_defer_warmup(compute, base != nullptr, keep_resident, eligible_history(),
                                drawn_keys().contains(key_)) && release_if_unasked(keep_resident, true)) {
@@ -1924,8 +1913,9 @@ u64 waiting() noexcept { return g_waiting.load(kRelaxed); }
 u64 making_now() noexcept { return g_busy.load(kRelaxed) + g_here_now.load(kRelaxed); }
 
 void feed_watchdog_at(usize at) {
-  g_heartbeat.store(at, kRelaxed);
-  feeder();
+  const usize active = detail::active_heartbeat(at, feeder);
+  g_heartbeat.store(active, kRelaxed);
+  LARP_LOG(Info, "gpu", "pipelines: full waits supported by the watchdog feeder", log_arg("on", active != 0));
 }
 
 // From its first creation of a pipeline until the workers' queue has been
@@ -1945,7 +1935,14 @@ bool holding_input() noexcept { return g_hold.load(kRelaxed); }
 void wait_until_all_made() {
   const auto began = Clock::now();
   const u64 queued = g_waiting.load(kRelaxed);
-  feeder();
+  if (!waits_for_all()) {
+    // The title built its phases. Leave the remaining work with the
+    // workers, as when no extra render-phase wait was installed.
+    g_phases_done.store(true, kRelaxed);
+    LARP_LOG(Warn, "gpu", "pipelines: no watchdog feed, skipping the extra render-phase wait",
+             log_arg("queued", queued));
+    return;
+  }
   g_at_phases.store(true, kRelaxed);
   while (g_waiting.load(kRelaxed) > 0) Sleep(50);
   g_at_phases.store(false, kRelaxed);

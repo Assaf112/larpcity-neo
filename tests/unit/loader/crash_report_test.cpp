@@ -196,6 +196,34 @@ std::optional<std::wstring> test_translate(std::wstring_view path) {
   return std::wstring(dir, n) + L"\\temp" + std::wstring(path.substr(2));
 }
 
+// A fault one call down from a function of the title's image (this program stands in for it), the return
+// address into the caller registered as a known trap: the case of a title's call followed by a trap of the
+// table. Before the fault, the child writes what the system's own walk gives (RtlCaptureStackBackTrace) to
+// `dir`\trace.txt: the start of each function and the return address into the caller, as hex offsets.
+volatile int g_after_the_call = 0;
+__declspec(noinline) void traced_fault(const Path& dir) {
+  void* frames[4] = {};
+  const USHORT n = RtlCaptureStackBackTrace(0, 4, frames, nullptr);
+  const uptr base = reinterpret_cast<uptr>(GetModuleHandleW(nullptr));
+  const uptr back = reinterpret_cast<uptr>(_ReturnAddress());
+  const std::optional<u32> fault_start = start_of(reinterpret_cast<uptr>(frames[0]));
+  const std::optional<u32> caller_start = start_of(back - 1);
+  if (n < 2 || !fault_start || !caller_start) ExitProcess(96);
+  crash::set_title_image(base);
+  crash::set_known_sites({
+      {*fault_start, crash::SiteKind::Function, "tests.traced_fault"},
+      {*caller_start, crash::SiteKind::Function, "tests.traced_caller"},
+      {static_cast<u32>(back - base), crash::SiteKind::Trap, "known cause: tests.trap after the call"},
+  });
+  std::ofstream(dir / "trace.txt") << std::hex << *fault_start << ' ' << *caller_start << ' ' << back - base << ' '
+                                   << reinterpret_cast<uptr>(frames[1]) - base << '\n';
+  *reinterpret_cast<volatile int*>(uptr{0x10}) = 1;
+}
+__declspec(noinline) void traced_caller(const Path& dir) {
+  traced_fault(dir);
+  g_after_the_call = 1;  // not a tail call: the caller's frame stays on the stack
+}
+
 }  // namespace
 
 TEST(crash_report_exception_classification) {
@@ -547,6 +575,8 @@ TEST(crash_child_process) {
     breakpoint_taken_by_a_handler();
   } else if (kind == L"av-cut") {
     if (const Through through = code_without_unwind_data()) through(&write_to_nothing);
+  } else if (kind == L"av-traced") {
+    traced_caller(dir);
   } else if (kind == L"gpu") {
     crash::log_crash("larp: host GPU failure: host GPU device removed while present waited for the card");
     TerminateProcess(GetCurrentProcess(), 0x887A0005);
@@ -626,6 +656,40 @@ TEST(crash_report_file_of_an_access_violation) {
   CHECK(log.starts_with("unix time "));
   CHECK(has(log, "\nlarp: unhandled exception 0xc0000005 at " + exe + "+0x"));
   CHECK(has(log, "\n  title said: [assert] the list's head is null\n"));
+}
+
+// A real fault one call down, compared with the stack the system's walk gave just before it: frame #0 is in
+// the faulting function, frame #1 is the caller's return address the system gave, named by its call (the
+// caller's function), never by the known trap registered at that return address.
+TEST(crash_report_file_of_a_fault_matches_the_systems_stack_trace) {
+  const std::string exe = exe_name();
+  const Path dir = fresh_dir("crash-av-traced");
+  const std::optional<u32> code = run_child(L"av-traced", dir, false);
+  REQUIRE(code.has_value());
+  CHECK(*code == 0xC0000005u);
+  std::ifstream trace(dir / "trace.txt");
+  u64 fault_start = 0, caller_start = 0, back = 0, system_back = 0;
+  trace >> std::hex >> fault_start >> caller_start >> back >> system_back;
+  REQUIRE(trace.good() || trace.eof());
+  REQUIRE(fault_start != 0 && caller_start != 0 && back > caller_start);
+  // The system's walk and the return address agree.
+  CHECK(system_back == back);
+  const std::optional<Path> file = crash_file_in(dir / "logs");
+  REQUIRE(file.has_value());
+  const std::string text = read_all(*file);
+  const auto frame_line = [&](std::string_view number) {
+    const usize at = text.find(std::string("\n  ") + std::string(number) + "  ");
+    if (at == std::string::npos) return std::string();
+    return text.substr(at + 1, text.find('\n', at + 1) - at - 1);
+  };
+  const std::string top = frame_line("#0");
+  const std::string caller = frame_line("#1");
+  CHECK(has(top, "  [title]  tests.traced_fault+0x"));
+  // #1 is printed at the return address itself, and named by the call before it.
+  CHECK(has(caller, "  #1  " + rva_text(exe, back) + "  "));
+  CHECK(has(caller, "  [title]  tests.traced_caller+0x"));
+  CHECK(!has(caller, "known cause"));
+  CHECK(!has(text, "known cause: tests.trap after the call"));
 }
 
 TEST(crash_report_file_of_a_breakpoint_with_a_minidump) {

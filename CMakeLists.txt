@@ -521,17 +521,22 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/files_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/placement_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/waits_win.cpp>
+  src/hle/modules/gameinput.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/gameinput_win.cpp>
+  src/hle/modules/gameinput/sdl.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/gameinput/sdl_win.cpp>
   src/hle/modules/gameinput/script.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/dstorage_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/dstorage/store_win.cpp>
   src/hle/modules/gameinput/stats.cpp
+  src/hle/modules/gameinput/mouse.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/gameinput/mouse_win.cpp>
   src/hle/modules/gameinput/controls.cpp
   src/hle/modules/gameinput/actions.cpp
   src/hle/modules/gameinput/bound_keys.cpp
+  src/hle/mapmouse.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/mapmouse_win.cpp>
+  src/hle/mousehook.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/mousehook_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/vehicle_win.cpp>
   src/hle/inputnames.cpp

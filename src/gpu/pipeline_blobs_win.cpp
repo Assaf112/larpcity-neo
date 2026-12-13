@@ -151,6 +151,7 @@ struct State {
   CountsState counts;
   std::mutex calls_mu;
   std::vector<Running> calls;
+  u64 calls_started = 0;
   // Blobs the host refused at creation, by result code.
   std::mutex refused_mu;
   std::map<i32, u64> refused;
@@ -189,17 +190,25 @@ void trail(const std::string& what) {
 struct Call {
   u32 thread;
   u64 since;
-  Call(std::string_view what, std::string_view entry) : thread(thread::current_id()), since(now_us()) {
+  u64 serial;
+  u64* overlaps;
+  Call(std::string_view what, std::string_view entry, u64* others = nullptr)
+      : thread(thread::current_id()), since(now_us()), overlaps(others) {
     std::string text(entry);
     text += ' ';
     text += t_label;
     State& s = state();
     std::lock_guard lock(s.calls_mu);
+    serial = ++s.calls_started;
+    if (overlaps) *overlaps = s.calls.size();
     s.calls.push_back(Running{thread, what, std::move(text), since});
   }
   ~Call() {
     State& s = state();
     std::lock_guard lock(s.calls_mu);
+    // Include calls that started and ended entirely inside this one.
+    // Overlap of registered scopes cannot establish driver serialization.
+    if (overlaps) *overlaps += s.calls_started - serial;
     std::erase_if(s.calls, [&](const Running& c) { return c.thread == thread && c.since == since; });
   }
 };
@@ -286,7 +295,7 @@ Path path_of(const Path& folder, std::string_view entry) {
 // What `read` found for a pipeline: the host's blob; no entry; or an entry
 // that is short, of another tag or whose hash does not match.
 struct Found {
-  enum Kind : u8 { Has, Absent, Damaged } kind = Absent;
+  enum Kind : u8 { Memory, File, Absent, Damaged } kind = Absent;
   Blob blob;
 };
 
@@ -577,7 +586,7 @@ Found read(const detail::Store& store, std::string_view entry) {
   {
     std::lock_guard lock(store.pending->mu);
     if (const auto it = store.pending->map.find(std::string(entry)); it != store.pending->map.end())
-      return {Found::Has, it->second};
+      return {Found::Memory, it->second};
   }
   if (!store.entries) return {Found::Absent, nullptr};
   LARP_ZONE("pipeline blob: read");
@@ -596,7 +605,7 @@ Found read(const detail::Store& store, std::string_view entry) {
       whole = length == rest.size() && std::memcmp(bytes->data() + 16, blake3_256(rest).data(), 16) == 0;
     }
     if (whole) {
-      found.kind = Found::Has;
+      found.kind = Found::File;
       found.blob = std::make_shared<const std::vector<u8>>(bytes->begin() + kHeader, bytes->end());
     } else {
       found.kind = Found::Damaged;
@@ -810,20 +819,35 @@ Hresult detail::pipeline_in(const Store* run, std::string_view entry, std::strin
   bool replace = false;
   const Found on_file = run != nullptr ? read(*run, entry) : Found{};
   switch (on_file.kind) {
-    case Found::Has: {
+    case Found::Memory:
+    case Found::File: {
       const auto created = Clock::now();
+      WaitCreations* const title = t_in_play;
+      Clock::duration callback{};
+      u64 overlaps = 0;
       Hresult hr;
       {
-        const Call call("load", entry);
+        const Call call("load", entry, title ? &overlaps : nullptr);
         LARP_ZONE("pipeline: load");
         const crash::PipelineScope scope(kind_name == "compute" ? "compute cached" :
                                          kind_name == "mesh" ? "mesh cached" : "graphics cached", t_label);
+        const auto started = title ? Clock::now() : Clock::time_point{};
         hr = create(on_file.blob.get(), out);
+        if (title) callback = Clock::now() - started;
       }
       if (hr >= 0 && *out != nullptr) {
         const auto driver = Clock::now() - created;
         c.with_blob[kind].add(driver);
         note_in_play(true, driver);
+        if (title) {
+          const auto micros = [](Clock::duration d) {
+            return static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
+          };
+          if (on_file.kind == Found::File) ++title->file_loads;
+          title->lookup_us += micros(created - began);
+          title->callback_us += micros(callback);
+          title->other_scopes += overlaps;
+        }
         c.blob_bytes[kind].fetch_add(on_file.blob->size(), std::memory_order_relaxed);
         g_loaded.fetch_add(1, std::memory_order_relaxed);
         if (pipeline_hooks().host_trail != nullptr) {

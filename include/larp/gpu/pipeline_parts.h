@@ -372,6 +372,9 @@ struct InPlay {
 struct WaitCreations {
   u64 loaded = 0, compiled = 0;
   u64 loaded_us = 0, compiled_us = 0;
+  // Accepted blobs only. A file read may hit the OS cache. The remaining
+  // loads came from this process's pending or retained bytes.
+  u64 file_loads = 0, lookup_us = 0, callback_us = 0, other_scopes = 0;
 };
 // Count all in-play creations and optionally retain the innermost scope's
 // contribution separately. Never infer the latter from global deltas.

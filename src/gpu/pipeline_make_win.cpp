@@ -777,6 +777,12 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
         LARP_LOG(Info, "gpu", "pipeline wait title creations", log_arg("nth", nth),
                  log_arg("wait_from_blob", title.loaded), log_arg("wait_compiled", title.compiled),
                  log_arg("wait_blob_driver_us", title.loaded_us), log_arg("wait_compile_driver_us", title.compiled_us));
+        if (title.loaded != 0)
+          LARP_LOG(Info, "gpu", "pipeline wait accepted blobs", log_arg("nth", nth),
+                   log_arg("wait_blob_file", title.file_loads),
+                   log_arg("wait_blob_memory", title.loaded - title.file_loads),
+                   log_arg("wait_blob_lookup_us", title.lookup_us), log_arg("wait_blob_create_us", title.callback_us),
+                   log_arg("wait_blob_other_scopes", title.other_scopes));
       }
     }
   }

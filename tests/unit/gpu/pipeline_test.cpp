@@ -1389,6 +1389,48 @@ TEST(gpu_pipeline_history_saves_share_one_interval_during_a_stalled_frame) {
   CHECK(saves.load() == 4);
 }
 
+TEST(gpu_pipeline_wait_reports_file_backed_load_and_overlapping_creation) {
+  const auto store = disk_store(scratch("blobs-wait-file"), identity_a());
+  const auto entries = bl::detail::store_entries(*store);
+  REQUIRE(entries.has_value());
+  write_entry(*entries, kBlobA);
+  bl::WaitCreations title;
+  bool created = false;
+  int token = 0;
+  void* out = nullptr;
+  const auto hr = bl::in_play(
+      [&] {
+        return bl::detail::pipeline_in(
+            store.get(), kPso, "graphics",
+            [&](const std::vector<u8>* cached, void** pso) -> ob::Hresult {
+              if (!cached) return ob::kInvalidArg;
+              // This worker finishes before the cached call returns. Neither
+              // an entry nor an exit snapshot alone can see it.
+              std::jthread worker([&] {
+                int other = 0;
+                void* made = nullptr;
+                const auto result = bl::detail::pipeline_in(
+                    nullptr, kPso, "compute",
+                    [&](const std::vector<u8>*, void** target) {
+                      *target = &other;
+                      return ob::kOk;
+                    },
+                    {}, &made);
+                created = result == ob::kOk && made == &other;
+              });
+              worker.join();
+              *pso = &token;
+              return ob::kOk;
+            },
+            {}, &out);
+      },
+      &title);
+  CHECK(hr == ob::kOk && out == &token && created);
+  CHECK(title.loaded == 1 && title.file_loads == 1 && title.compiled == 0);
+  CHECK(title.other_scopes >= 1 && title.callback_us <= title.loaded_us);
+  drop_scratch();
+}
+
 TEST(gpu_pipeline_wait_creations_are_local_to_the_active_make) {
   Driver driver;
   const auto store = memory_store(scratch("blobs-title-wait"), kCap);
@@ -1420,12 +1462,14 @@ TEST(gpu_pipeline_wait_creations_are_local_to_the_active_make) {
   CHECK(driver.called({"compiled", "accepted " + std::string(kBlobA)}));
   CHECK(cold.compiled == 1 && cold.loaded == 0 && cold.loaded_us == 0);
   CHECK(warm.loaded == 1 && warm.compiled == 0 && warm.compiled_us == 0);
+  CHECK(warm.file_loads == 0 && warm.callback_us <= warm.loaded_us);
 
   // A refused cached create is not a hit. Only its successful fallback
   // contributes time. A fast fake driver can take zero microseconds.
   bl::in_play([&] { driver.request(*store, kBlobB, false); }, &fallback);
   CHECK(driver.called({"rejected " + std::string(kBlobA), "compiled"}));
   CHECK(fallback.compiled == 1 && fallback.loaded == 0 && fallback.loaded_us == 0);
+  CHECK(fallback.file_loads == 0 && fallback.callback_us == 0 && fallback.lookup_us == 0 && fallback.other_scopes == 0);
   const auto after = bl::in_play_counts();
   CHECK(after.first.n == before.first.n + 1 && after.second.n == before.second.n + 2);
   driver.request(*store, kBlobB, false);

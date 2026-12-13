@@ -59,14 +59,14 @@ Automatic language selection uses Simplified Chinese for Windows display languag
 | `options.ini` key | AMD default | NVIDIA default | Choices and effect |
 | --- | --- | --- | --- |
 | `graphics_mode` | `default` | `default` | `default`, `low`, `lowest`. Presets fill unspecified settings for this run. |
-| `frame_rate` | `60` | `60` | `30`, `40`, `60`. Sets a target rate in frames per second. Hardware and workload determine the actual rate. |
+| `frame_rate` | `60` | `60` | `30`, `40`, `60`. Select the startup frame cap. The actual rate depends on hardware and workload. |
 | `stream_budget` | `default` | `default` | `default` or a positive whole number of MB. The launcher offers 1500, 2000, 2500, 3000 and 3500. A lower budget reduces streamed detail. Too little can cause repeated loading. |
 | `preload_threads` | `auto` | `high` | `auto` or `high`. More parallel compilation can shorten startup and increase peak memory use. |
 | `pipeline_misses` | `wait` | `wait` | Edit this line in the file. `wait` can pause a frame to complete a required pipeline. `worker` moves eligible graphics misses to background workers and can briefly omit draws. Required compute work still waits. |
 
-**Preset behavior.** With `graphics_mode = default`, the startup frame cap overrides F10. With `low` or `lowest`, the shipped cap of `60` counts as unspecified. Choose 60 in F10 if you need that target with a preset. An explicit startup cap of 30 or 40 still takes priority. NVIDIA's shipped `high` worker setting also yields to a selected preset.
+**Preset behavior.** With `graphics_mode = default`, the startup frame cap overrides F10. With `low` or `lowest`, the shipped cap of `60` counts as unspecified. To keep the higher cap with a preset, choose it in F10. Either lower value set explicitly at startup takes priority. NVIDIA's shipped `high` worker setting also yields to a selected preset.
 
-- **Low** selects 1920×1080, a target of 30 frames per second and more conservative graphics memory settings. It is a starting point for 6–8 GB cards.
+- **Low** selects 1920×1080, the lowest `frame_rate` choice and more conservative graphics memory settings. It is a starting point for 6–8 GB cards.
 - **Lowest** selects 1280×720, reduces texture detail by one level, disables dynamic ray-traced shadows and selects low acceleration-structure quality. It is a starting point for 4 GB cards.
 - Explicit picture choices can override preset values. The presets leave saved picture settings intact. The default streaming ceilings are 6236 MB for Series X and 3977 MB for Series S. A budget at or above the profile ceiling has no effect.
 

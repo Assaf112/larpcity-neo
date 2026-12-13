@@ -126,8 +126,11 @@ struct Deferred {
   std::unordered_set<usize> textures;
   std::vector<DeferredWrite> writes;
   std::vector<Back> backs;
-  // For copyback: the textures the list moved into a write state, by resource, with their host copies.
+  // The first host texture written for each title resource key.
   std::unordered_map<usize, std::shared_ptr<resource::HostTexture>> wrote;
+  // Only when a key is reused within this list. Named holds the textures
+  // until reset, so remembering other sources needs no extra strong owners.
+  std::vector<std::pair<usize, std::weak_ptr<resource::HostTexture>>> other_texture_writes;
   // For copyback: the copies into textures' readback buffers recorded behind the list's submission, counted once
   // it has run; the ranges of readback objects the list declared written, by copy; the copies of readback objects
   // recorded behind its submission, landed once it has run (gpu-host-9b2).

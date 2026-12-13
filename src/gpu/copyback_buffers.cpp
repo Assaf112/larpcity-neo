@@ -320,7 +320,7 @@ std::vector<Work> written_from(
 std::vector<Work> written(std::span<const list::HostList* const> runs) {
   std::vector<std::vector<std::pair<usize, std::shared_ptr<resource::HostTexture>>>> wrote;
   wrote.reserve(runs.size());
-  for (const list::HostList* run : runs) wrote.push_back(run->wrote());
+  for (const list::HostList* run : runs) wrote.push_back(run->wrote_for_copyback());
   return written_from(wrote);
 }
 

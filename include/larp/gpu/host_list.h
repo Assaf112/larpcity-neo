@@ -256,9 +256,10 @@ struct HostList {
   // A read back once the list has run: `buffer` (a reference handed over) to `dst`; the bytes of a row, the rows,
   // the title's pitch.
   void defer_read_back(ID3D12Resource* buffer, u8* dst, std::array<usize, 3> rows) const;
-  // For copyback: the textures moved into a write state since the reset (in no order), and one noted with its copy
-  // (kept if it has none).
+  // The first host texture written per title resource key since reset.
   [[nodiscard]] std::vector<std::pair<usize, std::shared_ptr<resource::HostTexture>>> wrote() const;
+  // Copyback needs every distinct live source to match the registered footprint.
+  [[nodiscard]] std::vector<std::pair<usize, std::shared_ptr<resource::HostTexture>>> wrote_for_copyback() const;
   void note_wrote(usize resource, const std::shared_ptr<resource::HostTexture>& copy) const;
   // Stores `what` (`bytes` of it) at `dst` once the list has run.
   void defer_write(u8* dst, queue::Written what, usize bytes) const;
@@ -471,9 +472,7 @@ struct HostListCalls {
   void (*record_textures)(ID3D12GraphicsCommandList* list, std::span<const barriers::Texture> textures) = nullptr;
   // twin_copy's warning, said once (tracing::warn!(?sub, text)). Unset: the log.
   void (*warn)(std::string_view text, const std::array<u32, 6>& sub) = nullptr;
-  // Not ported yet, so unset until their steps land:
-  // the list's Deferred (gpu-host-9b): `wrote`'s entry for `resource` made with `copy` if it has none (unset:
-  // nothing kept), and whether it holds nothing that works (unset: nothing);
+  // Remember the first copy per resource key for wrote() and distinct live alternatives for copyback.
   void (*deferred_wrote)(const list::HostList& list, usize resource,
                          const std::shared_ptr<resource::HostTexture>& copy) = nullptr;
   bool (*deferred_empty)(const list::HostList& list) = nullptr;

@@ -104,6 +104,7 @@ void Deferred::clear() {
   reuse(writes);
   reuse_released(backs, [&](const host::Back& b) { sc.release(b.buffer); });
   reuse_hashed(wrote);
+  reuse(other_texture_writes);
   reuse(texture_backs);
   reuse(readbacks);
   reuse(readback_backs);
@@ -179,9 +180,26 @@ std::vector<std::pair<usize, std::shared_ptr<resource::HostTexture>>> HostList::
   return {deferred.wrote.begin(), deferred.wrote.end()};
 }
 
+std::vector<std::pair<usize, std::shared_ptr<resource::HostTexture>>> HostList::wrote_for_copyback() const {
+  std::lock_guard lock(deferred_mu);
+  std::vector<std::pair<usize, std::shared_ptr<resource::HostTexture>>> result;
+  result.reserve(deferred.wrote.size() + deferred.other_texture_writes.size());
+  for (const auto& [key, source] : deferred.wrote) result.emplace_back(key, source);
+  for (const auto& [key, source] : deferred.other_texture_writes) {
+    if (auto live = source.lock()) result.emplace_back(key, std::move(live));
+  }
+  return result;
+}
+
 void HostList::note_wrote(usize resource, const std::shared_ptr<resource::HostTexture>& copy) const {
   std::lock_guard lock(deferred_mu);
-  deferred.wrote.try_emplace(resource, copy);
+  const auto [entry, inserted] = deferred.wrote.try_emplace(resource, copy);
+  if (inserted || !copy || entry->second == copy) return;
+  // An older write may come again, so keeping only the last is insufficient.
+  for (const auto& [key, source] : deferred.other_texture_writes) {
+    if (key == resource && source.lock() == copy) return;
+  }
+  deferred.other_texture_writes.emplace_back(resource, copy);
 }
 
 void HostList::defer_write(u8* dst, queue::Written what, usize bytes) const {

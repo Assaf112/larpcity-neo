@@ -142,9 +142,9 @@ using Work = std::pair<std::shared_ptr<Kept>, std::shared_ptr<resource::HostText
 [[nodiscard]] std::expected<usize, std::string_view> texture_buffer(usize resource, Case c);
 // The title released `resource`: its buffer goes (retired).
 void forget(usize resource);
-// The buffers to copy behind a submission of `runs` (HostList::wrote of each, in order).
+// The buffers to copy behind a submission of `runs`, matching each list's live source textures.
 [[nodiscard]] std::vector<Work> written(std::span<const list::HostList* const> runs);
-// The same, of the runs' wrote() lists.
+// The same, given the resource and host texture pairs from each run.
 [[nodiscard]] std::vector<Work> written_from(
     std::span<const std::vector<std::pair<usize, std::shared_ptr<resource::HostTexture>>>> wrote);
 // Records the copies of `work` into `list` (the textures in the copy source state).

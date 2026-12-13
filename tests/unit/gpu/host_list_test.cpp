@@ -4,6 +4,7 @@
 // stand-in resource. The Rust has no tests here. Every test puts back what it changed.
 #include "larp/gpu/copyback.h"
 #include "larp/gpu/host_list.h"
+#include "larp/gpu/object.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -172,7 +173,7 @@ TEST(gpu_water_readback_matches_the_host_texture_that_supplied_the_footprint) {
   cb::set_copyback_calls(calls);
 
   // Distinct host textures can have identical descriptions and the same reused title key.
-  u32 token = 0;
+  gpu::object::Object token(nullptr);
   const usize id = reinterpret_cast<usize>(&token);
   const auto old = texture(std::nullopt);
   const auto current = texture(std::nullopt);
@@ -192,6 +193,19 @@ TEST(gpu_water_readback_matches_the_host_texture_that_supplied_the_footprint) {
   cb::record(nullptr, work);
   CHECK(recorded == current->texture);
   CHECK(cb::written(stale).empty());
+
+  // No first copy is pending. The current write in a single list must
+  // survive an old write on either side, even when the layouts match.
+  ls::HostList reused;
+  (void)reused.uses(&token, old, 0x8);
+  (void)reused.uses(&token, current, 0x8);
+  (void)reused.uses(&token, current, 0x8);
+  (void)reused.uses(&token, old, 0x8);
+  const ls::HostList* same[] = {&reused};
+  CHECK(cb::written(same) == work);
+  reused.release();
+  CHECK(cb::written(same).empty());
+
   const ls::HostList* mixed[] = {&previous, &fresh, &fresh};
   work = cb::written(mixed);
   REQUIRE(work.size() == 1 && work.front().second == current);
@@ -203,6 +217,42 @@ TEST(gpu_water_readback_matches_the_host_texture_that_supplied_the_footprint) {
   cb::forget(id);
   cb::not_recorded(work);
   CHECK(cb::written(mixed).empty());
+}
+
+TEST(gpu_host_list_keeps_one_strong_write_per_key_and_distinct_live_alternatives) {
+  ls::HostList list;
+  const auto first = texture(std::nullopt);
+  const auto next = texture(std::nullopt);
+  const auto third = texture(std::nullopt);
+  list.note_wrote(1, first);
+  list.note_wrote(1, next);
+  list.note_wrote(1, next);
+  list.note_wrote(1, third);
+  list.note_wrote(1, first);
+  list.note_wrote(2, first);
+  list.note_wrote(2, next);
+  list.note_wrote(1, texture(std::nullopt));  // expires before the snapshot
+  CHECK(list.deferred_empty());  // Write tracking alone does not enqueue deferred work.
+  CHECK(first.use_count() == 3 && next.use_count() == 1 && third.use_count() == 1);
+  {
+    const auto primary = list.wrote();
+    REQUIRE(primary.size() == 2);
+    CHECK(primary[0].second == first && primary[1].second == first);
+    const auto all = list.wrote_for_copyback();
+    REQUIRE(all.size() == 5);
+    const auto count = [&](usize id, const std::shared_ptr<rs::HostTexture>& copy) {
+      usize n = 0;
+      for (const auto& [key, source] : all) {
+        if (key == id && source == copy) ++n;
+      }
+      return n;
+    };
+    CHECK(count(1, first) == 1 && count(1, next) == 1 && count(1, third) == 1);
+    CHECK(count(2, first) == 1 && count(2, next) == 1);
+  }
+  list.release();
+  CHECK(list.wrote().empty() && list.wrote_for_copyback().empty());
+  CHECK(first.use_count() == 1 && next.use_count() == 1 && third.use_count() == 1);
 }
 
 TEST(gpu_host_list_uses_counts) {

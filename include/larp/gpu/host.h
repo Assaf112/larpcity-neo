@@ -274,9 +274,9 @@ struct HostCell {
 [[nodiscard]] Host* host();
 
 // Fills what of the hook tables host() and Host answer (host_answers.cpp): host_report's host_present,
-// removed_reason, has_messages; hostmem's host_device, host_video_memory_groups; cardmem's host_initialized,
-// host_video_memory; texheap's host_device; draw's host_present, host_depth_bounds. Every other entry of those
-// tables is kept. Nothing of the running program calls it yet (host-21's install will).
+// removed_reason, has_messages and dred_on. The other entries are hostmem's host_device and host_video_memory_groups,
+// cardmem's host_initialized and host_video_memory, texheap's host_device, and draw's host_present and
+// host_depth_bounds. Every other entry of those tables is kept.
 void fill_host_hooks();
 
 // Fills shadow's LookupHooks shared_buffer, uav_buffer, uav_buffer_in_heap, owned_title_buffer, card_mapped_buffer,

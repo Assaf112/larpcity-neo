@@ -14,6 +14,7 @@
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_adapter.h"
 #include "larp/gpu/host_device.h"
+#include "larp/gpu/host_list.h"
 #include "larp/gpu/host_pure.h"
 #include "larp/gpu/host_report.h"
 #include "larp/gpu/hostmem.h"
@@ -153,6 +154,24 @@ TEST(gpu_host_fill_hooks_keeps_the_tables_other_entries) {
   CK(gpu::texheap::texheap_hooks().made_at != nullptr && gpu::texheap::texheap_hooks().host_device != nullptr);
   CK(gpu::draw::draw_hooks().host_list_id != nullptr && gpu::draw::draw_hooks().host_present != nullptr &&
      gpu::draw::draw_hooks().host_depth_bounds != nullptr);
+}
+
+TEST(gpu_host_dred_switch_reaches_early_reports_and_list_markers) {
+  const RestoreCalls restore;
+  const Saved saved;
+  const auto markers_on = ho::real_host_list_calls().dred_on;
+  REQUIRE(markers_on != nullptr);
+  for (const bool enabled : {false, true}) {
+    auto create = restore.create;
+    create.dred_on = enabled ? +[] { return true; } : +[] { return false; };
+    ho::set_create_calls(create);
+    ho::report_hooks().dred_on = nullptr;
+    ho::fill_host_hooks();
+    const auto reports_on = ho::report_hooks().dred_on;
+    REQUIRE(reports_on != nullptr);
+    CK(reports_on() == enabled);
+    CK(markers_on() == enabled);
+  }
 }
 
 TEST(gpu_host_hooks_answer_from_the_cell) {

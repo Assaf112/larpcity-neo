@@ -192,6 +192,7 @@ void install_runtime() {
 #if defined(LARP_CPP_GPU)
       .hud_ask_placement = radar ? &gpu::hud_layout::ask_placement : nullptr,
       .hud_ask_scale = radar ? &gpu::hud_layout::ask_scale : nullptr,
+      .cpp_gpu = layer::cpp(),
 #endif
   });
 #endif

@@ -94,6 +94,14 @@ When when_of(const Opt& o, bool live) {
   return w;
 }
 
+// Look at the highlighted value while an option is being edited. Language
+// selection is unavailable even at "auto" in this English-only menu.
+bool unavailable(const Opt& o, Pick pick) noexcept {
+  if (o.env) return missing_part(o, o.env->second);
+  if (o.def->target.tag == Tag::Language || o.def->target.tag == Tag::NvapiCvv) return true;
+  return pick && missing_part(o, o.def->choices[*pick].value);
+}
+
 // A language's own name by its tag (the locales' `name`).
 std::optional<std::string_view> language_name(std::string_view tag) noexcept {
   static constexpr std::pair<std::string_view, std::string_view> kNames[] = {
@@ -194,6 +202,10 @@ std::string_view setting_label(const Setting& def) {
 }
 
 std::string_view setting_about(const Setting& def) {
+  if (def.target.tag == Tag::Language) return "The menu is available in English only.";
+  if (def.target.tag == Tag::NvapiCvv)
+    return g_layer.cpp_gpu ? "The renderer reads LARP_CVV at startup. It ignores this file option."
+                           : "This build cannot apply the NVAPI CVV option.";
   return texts::lookup(std::format("setting.{}.about", def.key)).value_or(def.about);
 }
 
@@ -394,12 +406,15 @@ void show(const State& s) {
       spans.push_back(span(WHEN_AT, texts::text("menu.when.env"), Tone::Fixed));
     } else {
       const bool editing = selected && s.menu.edit.has_value();
-      spans.push_back(span(VALUE_AT,
-                           editing ? std::format("< {} >", display_text(opt, pick_of(*s.menu.edit)))
-                                   : display_text(opt, opt.wanted),
-                           Tone::Value));
-      const auto [w, t] = when_text(when_of(opt, s.live));
-      spans.push_back(span(WHEN_AT, w, t));
+      const Pick pick = editing ? pick_of(*s.menu.edit) : opt.wanted;
+      const std::string value = display_text(opt, pick);
+      spans.push_back(span(VALUE_AT, editing ? std::format("< {} >", value) : value, Tone::Value));
+      if (unavailable(opt, pick)) {
+        spans.push_back(span(WHEN_AT, "unavailable", Tone::Fixed));
+      } else {
+        const auto [w, t] = when_text(when_of(opt, s.live));
+        spans.push_back(span(WHEN_AT, w, t));
+      }
     }
     // A value longer than its column: the when-column gives way to it.
     if (std::any_of(spans.begin(), spans.end(), [](const Span& sp) {
@@ -427,9 +442,14 @@ void show(const State& s) {
   Tone effect_tone = Tone::Dim;
   std::string state_line;
   if (selected != nullptr) {
+    const bool missing = unavailable(*selected, s.menu.edit ? pick_of(*s.menu.edit) : selected->wanted);
     if (selected->env && selected->def->env) {
       const std::string_view args[] = {*selected->def->env, selected->env->first};
       effect = texts::format("menu.effect.env", args);
+      effect_tone = Tone::Fixed;
+      if (missing) state_line = "This choice is unavailable in this build.";
+    } else if (missing) {
+      effect = "Saving this choice has no effect in this build.";
       effect_tone = Tone::Fixed;
     } else {
       const When when = when_of(*selected, s.live);
@@ -508,6 +528,7 @@ void change(State& s, usize o, Pick to) {
     g_queued.store(true, std::memory_order_release);
     when = w.tag == When::Tag::Now ? "at once" : "at once, by the title's frame reset";
   }
+  if (unavailable(opt, to)) when = "unavailable in this build";
   say("settings       menu: {} {} -> {}, {}; {}", def.key, was, opt.text(to), when, saved);
 }
 

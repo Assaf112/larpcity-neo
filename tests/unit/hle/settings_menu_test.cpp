@@ -374,11 +374,11 @@ TEST(settings_menu_f10_opens_the_classic_panel_on_the_picture_page) {
   CHECK(text_at(p.rows[kFirstOption], 2) == "Language");
   CHECK(text_at(p.rows[kFirstOption], 34) == "default (auto)");
   CHECK(p.rows[17].band == Band::Rule);
-  CHECK(text_at(p.rows[kAbout], 1) ==
-        "Display language for the menu, performance overlay and advisor. Takes");
-  CHECK(text_at(p.rows[kAbout + 1], 1) == "effect immediately.");
-  CHECK((p.rows[kEffect].spans == std::vector<Span>{{1, "Takes effect at once.", Tone::Now}}));
-  CHECK((p.rows[kEffect + 1].spans == std::vector<Span>{{1, "", Tone::Now}}));
+  CHECK(text_at(p.rows[kFirstOption], 60) == "unavailable");
+  CHECK(text_at(p.rows[kAbout], 1) == "The menu is available in English only.");
+  CHECK(text_at(p.rows[kAbout + 1], 1).empty());
+  CHECK((p.rows[kEffect].spans == std::vector<Span>{{1, "Saving this choice has no effect in this build.", Tone::Fixed}}));
+  CHECK((p.rows[kEffect + 1].spans == std::vector<Span>{{1, "", Tone::Fixed}}));
   CHECK(p.rows[23].band == Band::Rule);
   CHECK((p.rows[kHints].spans == std::vector<Span>{{1,
                                                     "Up/Down move   Left/Right page   A/Enter change   B/Esc close   "
@@ -399,6 +399,27 @@ TEST(settings_menu_f10_opens_the_classic_panel_on_the_picture_page) {
   CHECK(span_at(p.rows[kFirstOption + picture_index("upscaler")], 60) == nullptr);
   CHECK(text_at(p.rows[kFirstOption + picture_index("upscaler_mode")], 34) == "default (performance)");
   CHECK(text_at(p.rows[kFirstOption + picture_index("upscaler_mode")], 60) == "next start");
+}
+
+TEST(settings_menu_reports_unavailable_choices_without_discarding_them) {
+  Loaded m("language = de\nframe_generator = fsr\n");
+  (void)m.press(menu::TOGGLE);
+  REQUIRE(g_panel.has_value());
+  CHECK(text_at(g_panel->rows[kFirstOption], 34) == "Deutsch");
+  CHECK(text_at(g_panel->rows[kFirstOption], 60) == "unavailable");
+  m.presses(menu::DOWN, picture_index("frame_generator"));
+  REQUIRE(selected_row(*g_panel) != nullptr);
+  CHECK(text_at(*selected_row(*g_panel), 60) == "now");
+  (void)m.press(menu::CONFIRM);
+  (void)m.press(menu::RIGHT);  // MVFG is absent on this test layer.
+  CHECK(text_at(*selected_row(*g_panel), 60) == "unavailable");
+  CHECK(text_at(g_panel->rows[kEffect], 1) == "Saving this choice has no effect in this build.");
+  (void)m.press(menu::LEFT);
+  CHECK(text_at(*selected_row(*g_panel), 60) == "now");
+  (void)m.press(menu::RIGHT);
+  (void)m.press(menu::CONFIRM);
+  CHECK(text_at(*selected_row(*g_panel), 60) == "unavailable");
+  CHECK(read(m.path) == "language = de\nframe_generator = mvfg\n");
 }
 
 TEST(settings_menu_cursor_moves_wraps_scrolls_and_repeats) {

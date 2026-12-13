@@ -67,6 +67,44 @@ double exposure_seen = 99.0;
 
 }  // namespace
 
+TEST(settings_distinguish_renderer_support_from_runtime_limits) {
+  clear_settings_env();
+  settings::detail::reset_for_test();
+  const Dir dir("larp_settings_renderer_");
+  const auto path = dir.path / "settings.ini";
+  const auto said = dir.path / "said.txt";
+  write(path, "[picture]\nupscaler = dittosr\nframe_generation = 6x\nframe_generator = mvfg\n");
+
+  static u32 upscaler, count, generator;
+  upscaler = count = generator = 0;
+  settings::Layer layer{
+      .dlssfg_ask = [](u32 frames) { count = frames; return frames; },
+      .dlss_ask_upscaler = [](bool has, u32 which) { upscaler = has ? which : 0; },
+      .dlssfg_ask_generator = [](bool has, u32 which) { generator = has ? which : 0; },
+  };
+  settings::set_layer(layer);
+  const std::string absent = said_at_load(path, said);
+  CHECK(absent.find("without effect): upscaler=dittosr, frame_generation=6x, frame_generator=mvfg") != std::string::npos);
+
+  layer.cpp_gpu = true;
+  settings::set_layer(layer);
+  CHECK(said_at_load(path, said).find("without effect") == std::string::npos);
+  CHECK(upscaler == 3 && count == 5 && generator == 3);
+  _putenv_s("LARP_FRAME_GENERATION", "5");
+  _putenv_s("LARP_FRAME_GENERATOR", "ditto");
+  CHECK(said_at_load(path, said).find("without effect") == std::string::npos);
+  CHECK(count == 4 && generator == 4);
+
+  // Only the environment request is read directly by the C++ renderer.
+  write(path, "nvapi_cvv = on\n");
+  CHECK(said_at_load(path, said).find("without effect): nvapi_cvv=on") != std::string::npos);
+  _putenv_s("LARP_CVV", "on");
+  CHECK(said_at_load(path, said).find("without effect") == std::string::npos);
+  clear_settings_env();
+  settings::set_layer({});
+  settings::detail::reset_for_test();
+}
+
 TEST(settings_radar_controls_reach_the_selected_layer) {
   clear_settings_env();
   settings::detail::reset_for_test();

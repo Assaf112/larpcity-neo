@@ -386,21 +386,20 @@ void ours(const Target& target, std::optional<double> value) {
 // Whether `value` of an option asks for a part of the released build's layer
 // that this build does not have: the option is read and kept, and has no
 // effect.
-bool missing_part(const Target& target, double value) noexcept {
-  switch (target.tag) {
+bool missing_part(const Opt& option, double value) noexcept {
+  switch (option.def->target.tag) {
     // The released layer's; the pinned one has no such part.
     case Tag::Exposure: return value != 0.0 && g_layer.exposure_ask == nullptr;
     case Tag::HudPlacement: return value != 0.0 && g_layer.hud_ask_placement == nullptr;
     case Tag::HudScale: return value != 1.0 && g_layer.hud_ask_scale == nullptr;
-    case Tag::NvapiCvv: return value != 0.0;
+    // The C++ renderer reads the environment variable independently of the file.
+    case Tag::NvapiCvv: return value != 0.0 && !(g_layer.cpp_gpu && option.env);
     case Tag::FirstPerson: return value != 0.0 && menu::host().first_person_set == nullptr;
     case Tag::Language: return true;
-    // DittoSR.
-    case Tag::Upscaler: return value == 3.0;
-    // MVFG and DittoSR's.
-    case Tag::FrameGenerator: return value >= 3.0;
-    // 5x and 6x.
-    case Tag::FrameGeneration: return value >= 4.0;
+    // DittoSR, MVFG and 5x/6x. The active renderer reports device and runtime limits separately.
+    case Tag::Upscaler: return value == 3.0 && !(g_layer.cpp_gpu && g_layer.dlss_ask_upscaler);
+    case Tag::FrameGenerator: return value >= 3.0 && !(g_layer.cpp_gpu && g_layer.dlssfg_ask_generator);
+    case Tag::FrameGeneration: return value >= 4.0 && !(g_layer.cpp_gpu && g_layer.dlssfg_ask);
     default: return false;
   }
 }
@@ -628,7 +627,7 @@ void load(const Path& path) {
       set.push_back(std::format("{}={}{}", o.def->key, o.text(o.wanted),
                                 o.by_start_default ? " (the graphics mode's, not in the file)" : ""));
     if (o.env) fixed.push_back(std::format("{}={} ({})", o.def->key, o.env->first, o.def->env.value_or("")));
-    if (const auto v = o.written(); v && missing_part(o.def->target, *v))
+    if (const auto v = o.written(); v && missing_part(o, *v))
       missing.push_back(std::format("{}={}", o.def->key, o.number(*v)));
   }
   say("settings       {}: {}{}", shown,

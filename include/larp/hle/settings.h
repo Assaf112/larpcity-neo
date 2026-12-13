@@ -16,11 +16,9 @@
 // read from the file (`resolution`, its environment variable still wins), an
 // option's old key is read as its current one, and the file is decoded as
 // `controls.ini` is (UTF-16 by its byte order mark, a leading mark skipped).
-// Options of that build whose part of the layer this build does not have
-// (language, HUD placement and scale, NVAPI CVV, first person, exposure
-// where the layer is not the released one,
-// DittoSR, MVFG, 5x and 6x) are read and kept and have no effect; `load`
-// names the ones that are set.
+// Options the selected layer cannot apply are read and kept. The log and
+// menu identify them. Renderer support for a request is separate from
+// which features the adapter and installed runtimes can actually provide.
 //
 // The menu over the game (larp-hle settings/menu.rs) is larp/hle/settings_menu.h:
 // a change made there is written to the file and queued for `asking`. The
@@ -65,6 +63,9 @@ struct Layer {
   // Experimental radar placement and scale. The GPU applies them only on native ultrawide output.
   void (*hud_ask_placement)(double placement) = nullptr;
   void (*hud_ask_scale)(double scale) = nullptr;
+  // The active C++ renderer accepts the extended generator and upscaler
+  // choices. It also reads LARP_CVV directly at device startup.
+  bool cpp_gpu = false;
 };
 // Before `load`.
 void set_layer(const Layer& layer) noexcept;

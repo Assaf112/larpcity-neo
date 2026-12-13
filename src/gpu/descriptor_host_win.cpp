@@ -1219,14 +1219,16 @@ bool in_texture(ID3D12Resource* texture, const std::array<u32, 10>& words, usize
   }
   if (!ok) {
     static std::atomic<u32> logged{0};
-    if (logged.fetch_add(1, std::memory_order_relaxed) < 64)
-      LARP_LOG_RATE(Warn, 64, 0xFFFF, "gpu",
-                    "texture view: of a mip or slice its host texture does not have, left null",
-                    log_arg("unordered", unordered), log_arg("dimension", dimension), log_arg("w4", words[4]),
-                    log_arg("w5", words[5]), log_arg("w6", words[6]), log_arg("w7", words[7]),
-                    log_arg("width", d.Width), log_arg("height", d.Height),
+    const u32 sample = logged.fetch_add(1, std::memory_order_relaxed);
+    if (sample < 64) {
+      LARP_LOG_RATE(Warn, 64, 0xFFFF, "gpu", "texture view: of a mip or slice its host texture does not have, left null",
+                    log_arg("sample", sample), log_arg("unordered", unordered), log_arg("w4", words[4]),
+                    log_arg("w5", words[5]), log_arg("w6", words[6]), log_arg("w7", words[7]));
+      LARP_LOG_RATE(Warn, 64, 0xFFFF, "gpu", "texture view: rejected view and host layout", log_arg("sample", sample),
+                    log_arg("dimension", dimension), log_arg("size", std::format("{}x{}", d.Width, d.Height)),
                     log_arg("depth_or_array", d.DepthOrArraySize), log_arg("mips", d.MipLevels),
                     log_arg("format", static_cast<u32>(d.Format)));
+    }
   }
   return ok;
 }
@@ -1306,8 +1308,9 @@ std::optional<MadeView> make(const View& v, usize at) {
         const std::array<u32, 10> w = u->desc.value_or(std::array<u32, 10>{});
         LARP_LOG_RATE(Debug, 255, 0xFFFF, "gpu", "unordered texture view: of a depth texture",
                       log_arg("resource", u->resource), log_arg("described", u->desc.has_value()),
-                      log_arg("format", w[0]), log_arg("dimension", w[1]), log_arg("w2", w[2]), log_arg("w3", w[3]),
-                      log_arg("w4", w[4]));
+                      log_arg("format", w[0]), log_arg("dimension", w[1]));
+        LARP_LOG_RATE(Debug, 255, 0xFFFF, "gpu", "unordered texture view: depth view words",
+                      log_arg("resource", u->resource), log_arg("w2", w[2]), log_arg("w3", w[3]), log_arg("w4", w[4]));
       }
     }
     std::optional<D3D12_UNORDERED_ACCESS_VIEW_DESC> desc;

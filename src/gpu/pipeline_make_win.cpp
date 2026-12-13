@@ -512,8 +512,9 @@ void say_drained() {
            log_arg("released_unasked", g_released.load(kRelaxed)));
   LARP_LOG(Debug, "gpu", "host pipelines: all made (created in play)",
            log_arg("created_in_play", from_blob.n + compiled.n), log_arg("created_in_play_from_blob", from_blob.n),
-           log_arg("from_blob_driver_ms", from_blob.total_ms), log_arg("from_blob_longest_ms", from_blob.longest_ms),
-           log_arg("created_in_play_compiled", compiled.n), log_arg("compiled_driver_ms", compiled.total_ms),
+           log_arg("created_in_play_compiled", compiled.n));
+  LARP_LOG(Debug, "gpu", "host pipelines: all made (driver time)", log_arg("from_blob_driver_ms", from_blob.total_ms),
+           log_arg("from_blob_longest_ms", from_blob.longest_ms), log_arg("compiled_driver_ms", compiled.total_ms),
            log_arg("compiled_longest_ms", compiled.longest_ms), log_arg("blocked_ms_total", blocked_ms()));
   LARP_LOG(Debug, "gpu", "host pipelines: all made (the waits)",
            log_arg("not_made_blob_on_disk", blobs::passed_over_count()),
@@ -594,8 +595,10 @@ void end_episode() {
     const auto [from_blob, compiled] = blobs::in_play_counts();
     LARP_LOG(Debug, "gpu", "pipelines: title threads waited for pipelines being made (created in play)",
              log_arg("created_in_play", from_blob.n + compiled.n), log_arg("created_in_play_from_blob", from_blob.n),
-             log_arg("from_blob_driver_ms", from_blob.total_ms), log_arg("from_blob_longest_ms", from_blob.longest_ms),
-             log_arg("created_in_play_compiled", compiled.n), log_arg("compiled_driver_ms", compiled.total_ms),
+             log_arg("created_in_play_compiled", compiled.n));
+    LARP_LOG(Debug, "gpu", "pipelines: title threads waited (driver time)",
+             log_arg("from_blob_driver_ms", from_blob.total_ms),
+             log_arg("from_blob_longest_ms", from_blob.longest_ms), log_arg("compiled_driver_ms", compiled.total_ms),
              log_arg("compiled_longest_ms", compiled.longest_ms), log_arg("blocked_ms_total", blocked_ms()));
   } else {
     g_short[0].fetch_add(1, kRelaxed);
@@ -765,7 +768,7 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
                log_arg("nth", nth));
       LARP_LOG(Info, "gpu", "pipeline: a draw or dispatch waited for its pipeline in play",
                log_arg("ms", millis(waited)), log_arg("made_by_this_thread", here), log_arg("compute", p->computes()),
-               log_arg("lasting", p->lasting()), log_arg("shaders", named(p->shaders)), log_arg("nth", nth));
+               log_arg("lasting", p->lasting()), log_arg("nth", nth), log_arg("shaders", named(p->shaders)));
       LARP_LOG(Info, "gpu", "pipeline: a draw or dispatch waited for its pipeline in play (created in play)",
                log_arg("nth", nth), log_arg("quad", p->base != nullptr),
                log_arg("base_pso", p->base != nullptr ? std::string_view(p->base->key()) : std::string_view("None")),
@@ -1112,7 +1115,9 @@ void progress() {
       // Separate short line so the crash ring retains both shader counters.
       LARP_LOG(Info, "gpu", "pipeline warmup", log_arg("complete", complete),
                log_arg("elapsed_ms", std::chrono::duration_cast<milliseconds>(now - *warm_start).count()),
-               log_arg("pending", queued), log_arg("shader_hits", hits), log_arg("shader_misses", misses),
+               log_arg("pending", queued), log_arg("shader_hits", hits), log_arg("shader_misses", misses));
+      LARP_LOG(Info, "gpu", "pipeline warmup counts", log_arg("complete", complete),
+               log_arg("elapsed_ms", std::chrono::duration_cast<milliseconds>(now - *warm_start).count()),
                log_arg("cached_psos", blobs::loaded()), log_arg("new_psos", blobs::made()),
                log_arg("deferred", g_profile_deferred.load(kRelaxed)));
     };

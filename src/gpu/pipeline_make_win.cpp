@@ -383,7 +383,7 @@ void note_hold_ended() {
 // Whether one more creation in the world's load may be marked to keep: not
 // past kWorldLoadMax, and not once Windows commit headroom is low.
 bool world_load_admits(const Pending& p) {
-  if (p.world.load(kRelaxed)) return true;
+  if (p.warm_hint.load(kRelaxed) == WarmHint::World) return true;
   const u64 marked = g_world_load_marked.load(kRelaxed);
   if (marked % kDrawnCommitCheckStride == 0) refresh_drawn_commit_guard();
   if (!detail::world_load_may_mark(marked, g_drawn_commit_low.load(kRelaxed))) return false;
@@ -1051,9 +1051,8 @@ void start(const std::shared_ptr<Pending>& p, u8 priority) {
 void enqueue(const std::shared_ptr<Pending>& p) {
   // Leave both released and deferred pipelines to the first draw, unless
   // requested for residency or a family prediction reopened the deferral.
-  if (detail::queue_skips_warmed(p->warmed.load(kRelaxed),
-                                 p->world.load(kRelaxed) || (p->predicted.load(kRelaxed) && !family_profile()),
-                                 p->deferred.load(kRelaxed))) return;
+  const bool resident = detail::kept_under_commit_guard(p->wants_residency(), g_drawn_commit_low.load(kRelaxed));
+  if (detail::queue_skips_warmed(p->warmed.load(kRelaxed), resident, p->deferred.load(kRelaxed))) return;
   if (!pipeline::detail::skipped(p->shaders) && !p->shaders.empty()) start(p, kQueued);
 }
 
@@ -1246,7 +1245,7 @@ void listed() {
         const bool quad = p->graphics != nullptr && (with_variant.contains(p->key()) || seeded_quad(p));
         if (ranked && predict && p->graphics != nullptr && !g_drawn_commit_low.load(kRelaxed)) {
           const auto extra = plan.take(p->key(), {drawn_keys().contains(p->key()), quad}, p->graphics->takes_quad_mask());
-          if (extra.drawn) p->predicted.store(true, kRelaxed);
+          if (extra.drawn) p->select_warmup(WarmHint::Neighbor);
           queue_one(p, quad || extra.quad);
         } else if (predict && !ranked && p->graphics != nullptr) {
           if (match_states) listed_states.note(graphics.size(), listed_state, p->graphics.get());
@@ -1295,7 +1294,7 @@ void listed() {
             // pipeline in the shared table or in the creation history.
             auto candidate = std::make_shared<Pending>(graphics[choice.shaders]->shaders,
                                                         graphics[choice.graphics]->graphics);
-            candidate->predicted.store(true, kRelaxed);
+            candidate->select_warmup(WarmHint::Family);
             enqueue(candidate);
             ++extras;
           }
@@ -1305,7 +1304,7 @@ void listed() {
         for (usize i = 0; i < graphics.size(); ++i) {
           const auto& p = graphics[i];
           if (matched && !history[i].drawn && !g_drawn_commit_low.load(kRelaxed) && families.select(family(i), false)) {
-            if (p->select_family()) ++reopened;
+            if (p->select_warmup(WarmHint::Family)) ++reopened;
             ++selected;
           }
           queue_one(p, history[i].quad);
@@ -1326,7 +1325,7 @@ void listed() {
           if (!g_drawn_commit_low.load(kRelaxed))
             extra = budget.select(history, i, p->graphics->takes_quad_mask(),
                                   !by_state || states.at(state_of(i)).frequent());
-          if (extra.drawn) p->predicted.store(true, kRelaxed);
+          if (extra.drawn) p->select_warmup(WarmHint::Neighbor);
           queue_one(p, history[i].quad || extra.quad);
         }
         LARP_LOG(Info, "gpu", "pipelines: additional neighbors selected",
@@ -1672,20 +1671,23 @@ bool Pending::claim_inline() {
   return true;
 }
 
-bool Pending::select_family() {
+bool Pending::select_warmup(WarmHint hint) {
   // The title may have queued this entry while the history was being read.
   // If a worker already deferred it, the following enqueue must try again.
+  if (hint == WarmHint::None) return false;
   std::lock_guard lock(state().queue_mu);
-  predicted.store(true, kRelaxed);
+  if (warm_hint.load(kRelaxed) < hint) warm_hint.store(hint, kRelaxed);
   return deferred.exchange(false, kRelaxed);
 }
 
 bool Pending::release_if_unasked(bool keep_resident, bool defer) {
   if (keep_resident) return false;
   std::lock_guard lock(state().queue_mu);
-  // If selection won the lock, a worker with an older snapshot must
-  // continue into the normal warmup path instead of discarding the work.
-  if (asked.load(kRelaxed) != kNotAsked || (defer && predicted.load(kRelaxed))) return false;
+  // The worker may have chosen a blob-only path before a resident
+  // request arrived. Recheck even on a manifest hit or a finished PSO.
+  if (asked.load(kRelaxed) != kNotAsked || (defer && warm_hint.load(kRelaxed) != WarmHint::None) ||
+      detail::kept_under_commit_guard(wants_residency(), g_drawn_commit_low.load(kRelaxed)))
+    return false;
   warmed.store(!defer, kRelaxed);
   deferred.store(defer, kRelaxed);
   queue_state.store(kNotQueued, kRelaxed);
@@ -1729,12 +1731,11 @@ void Pending::make() {
   // made and kept too, under the same commit guard.
   // Neo common/0001: one made ahead by ahead's own threads is kept as one of the world's load is.
   const bool made_ahead = ahead::keeps(compute, g_drawn_commit_low.load(kRelaxed));
-  const bool selected = predicted.load(kRelaxed);
-  const bool resident_prediction = selected && !family_profile();
-  const bool in_world =
-      made_ahead ||
-      (!compute && detail::kept_under_commit_guard(world.load(kRelaxed) || resident_prediction,
-                                                    g_drawn_commit_low.load(kRelaxed)));
+  const bool selected = warm_hint.load(kRelaxed) != WarmHint::None;
+  const auto keep_world = [&] {
+    return !compute && detail::kept_under_commit_guard(wants_residency(), g_drawn_commit_low.load(kRelaxed));
+  };
+  const bool in_world = made_ahead || keep_world();
   const bool keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn || in_world;
   const bool warming = needs_blob_only(keep_resident);
   // Avoid producing disk blobs for unseen permutations on a translator change.
@@ -1794,9 +1795,10 @@ void Pending::make() {
   Host host_pipeline = std::move(*warmed_or_made);
   if (host_pipeline == nullptr || !release_if_unasked(keep_resident)) {
     const bool is_made = host_pipeline != nullptr;
-    if (in_world && !made_ahead && is_made) g_world_load_kept.fetch_add(1, kRelaxed);
+    const bool kept_for_world = in_world || keep_world();
+    if (kept_for_world && !made_ahead && is_made) g_world_load_kept.fetch_add(1, kRelaxed);
     const u64 prev = (compute ? g_kept_compute : g_kept_for_draws).fetch_add(is_made ? 1 : 0, kRelaxed);
-    if ((keep_drawn || keep_quad || in_world) && is_made && (prev + 1) % kDrawnCommitCheckStride == 0)
+    if ((keep_drawn || keep_quad || kept_for_world) && is_made && (prev + 1) % kDrawnCommitCheckStride == 0)
       refresh_drawn_commit_guard();
     (void)made.set(std::move(host_pipeline));
   } else {
@@ -1827,7 +1829,7 @@ std::shared_ptr<Pending> created(std::shared_ptr<Pending> p) {
       detail::in_world_load(g_phases_hooked.load(kRelaxed), g_hold.load(kRelaxed), g_phases_done.load(kRelaxed),
                             g_hold_ended_ms.load(kRelaxed), now_ms()) &&
       world_load_admits(*one))
-    one->world.store(true, kRelaxed);
+    one->select_warmup(WarmHint::World);
   enqueue(one);
   // LARP_QUAD_PREWARM: a creation before the render phases (the menu's set,
   // the world's load) has its quad mask variant queued with it, so that the

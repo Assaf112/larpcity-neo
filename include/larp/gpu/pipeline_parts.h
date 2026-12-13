@@ -714,6 +714,9 @@ inline constexpr u8 kMaking = 3;
 
 inline constexpr u64 kNotAsked = ~u64{0};
 
+// A later hint can strengthen, but never undo, a residency request.
+enum class WarmHint : u8 { None, Family, Neighbor, World };
+
 // What a host pipeline is made from, and the host pipeline once made.
 class Pending {
  public:
@@ -753,9 +756,12 @@ class Pending {
   // (under the queue's lock); whether it did: not one kept resident, nor one
   // asked for.
   bool release_if_unasked(bool keep_resident, bool defer = false);
-  // Mark a family prediction under the same lock as a worker's deferral.
-  // True when this reopens a previously deferred entry for blob warmup.
-  [[nodiscard]] bool select_family();
+  // Mark a prediction or world-load request under the worker's release
+  // lock. Returns true when this reopens a deferred pipeline.
+  bool select_warmup(WarmHint hint);
+  [[nodiscard]] bool wants_residency() const noexcept {
+    return warm_hint.load(std::memory_order_relaxed) >= WarmHint::Neighbor;
+  }
   [[nodiscard]] bool needs_blob_only(bool keep_resident) const noexcept {
     return !keep_resident && asked.load(std::memory_order_relaxed) == kNotAsked;
   }
@@ -777,12 +783,9 @@ class Pending {
   // A deferral also suppresses ordinary requeueing, but no blob was checked.
   // In particular, it is ineligible for the pipelines-ahead worker.
   std::atomic<bool> deferred{false};
-  // Created by the title during its world's load (after the menu's hold,
-  // before the render phases): made and kept, since the world draws it
-  // within seconds.
-  std::atomic<bool> world{false};
-  // Selected from adjacent entries in the disk list, never recorded as a draw.
-  std::atomic<bool> predicted{false};
+  // Families warm only the driver blob. A selected neighbor or a title
+  // creation during world load requests a live object if commit allows.
+  std::atomic<WarmHint> warm_hint{WarmHint::None};
   // A budgeted wait already dropped a draw or dispatch with this pipeline:
   // never budget-dropped again (`ready` waits in full).
   std::atomic<bool> dropped_once{false};

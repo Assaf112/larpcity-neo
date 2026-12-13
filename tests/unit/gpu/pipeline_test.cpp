@@ -1785,6 +1785,35 @@ TEST(gpu_pipeline_without_workers_hands_off_warmup_to_the_first_draw) {
   CHECK(queued->queue_state.load() == kRequested);
 }
 
+TEST(gpu_pipeline_late_residency_survives_both_warmup_orders) {
+  using namespace pl::make;
+  namespace d = pl::make::detail;
+  for (WarmHint hint : {WarmHint::Neighbor, WarmHint::World}) {
+    const auto p = pending("pixel", "selection during a manifest hit");
+    REQUIRE(p->claim_inline());
+    REQUIRE(!p->wants_residency());
+    REQUIRE(p->needs_blob_only(false));
+    CHECK(!p->select_warmup(hint));
+    CHECK(!p->release_if_unasked(false, true));
+    CHECK(!p->release_if_unasked(false));
+    CHECK(p->queue_state.load() == kMaking);
+    CHECK(!p->select_warmup(WarmHint::Family));
+    CHECK(p->warm_hint.load() == hint);
+    CHECK(d::kept_under_commit_guard(p->wants_residency(), false));
+    CHECK(!d::kept_under_commit_guard(p->wants_residency(), true));
+
+    for (bool deferred : {false, true}) {
+      const auto q = pending("pixel", "release followed by a resident request");
+      REQUIRE(q->claim_inline());
+      REQUIRE(q->release_if_unasked(false, deferred));
+      CHECK(q->select_warmup(hint) == deferred);
+      CHECK(!d::queue_skips_warmed(q->warmed.load(), q->wants_residency(), q->deferred.load()));
+      REQUIRE(q->claim_inline());
+      CHECK(!q->release_if_unasked(false));
+    }
+  }
+}
+
 TEST(gpu_pipeline_family_selection_revisits_only_deferred_blobs) {
   using namespace pl::make;
   namespace d = pl::make::detail;
@@ -1800,16 +1829,17 @@ TEST(gpu_pipeline_family_selection_revisits_only_deferred_blobs) {
   CHECK(p->queue_state.load() == kNotQueued && !p->warmed.load());
   CHECK(d::queue_skips_warmed(p->warmed.load(), false, p->deferred.load()));
   CHECK(!d::queue_skips_warmed(p->warmed.load(), true, p->deferred.load()));
-  CHECK(p->select_family());
-  CHECK(p->predicted.load() && !d::queue_skips_warmed(p->warmed.load(), false, p->deferred.load()));
+  CHECK(p->select_warmup(WarmHint::Family));
+  CHECK(p->warm_hint.load() == WarmHint::Family);
+  CHECK(!d::queue_skips_warmed(p->warmed.load(), p->wants_residency(), p->deferred.load()));
   REQUIRE(queue.push(p, kQueued) == std::optional(true) && queue.pop(0) == p);
   CHECK(p->needs_blob_only(false) && p->release_if_unasked(false));
-  CHECK(!p->select_family());
+  CHECK(!p->select_warmup(WarmHint::Family));
   CHECK(p->warmed.load() && !p->deferred.load() && eligible_for_ahead());
 
   const auto q = pending("pixel", "selection before deferral");
   REQUIRE(queue.push(q, kQueued) == std::optional(true) && queue.pop(0) == q);
-  CHECK(!q->select_family());
+  CHECK(!q->select_warmup(WarmHint::Family));
   CHECK(!q->release_if_unasked(false, true));
   CHECK(q->queue_state.load() == kMaking && q->needs_blob_only(false));
   CHECK(q->release_if_unasked(false) && q->warmed.load());
@@ -2078,12 +2108,12 @@ TEST(gpu_pipeline_make_queue_lanes_and_makers) {
           d::passed_over_counted(false, false) == std::pair(false, false));
     // One kept (the world's load) is never passed over by the manifest.
     const auto w = pending("pixel", "world load");
-    w->world.store(true);
-    const bool kept = d::kept_under_commit_guard(w->world.load(), false);
+    w->select_warmup(pl::make::WarmHint::World);
+    const bool kept = d::kept_under_commit_guard(w->wants_residency(), false);
     CHECK(!w->needs_blob_only(kept));
     for (const auto mode : {pl::manifest::Mode::Off, pl::manifest::Mode::On, pl::manifest::Mode::Verify})
       CHECK(pl::manifest::warm_decision(mode, w->needs_blob_only(kept), true, true) == pl::manifest::Warm::Normal);
-    const bool pressed = d::kept_under_commit_guard(w->world.load(), true);
+    const bool pressed = d::kept_under_commit_guard(w->wants_residency(), true);
     CHECK(w->needs_blob_only(pressed) &&
           pl::manifest::warm_decision(pl::manifest::Mode::On, true, true, true) == pl::manifest::Warm::Skip);
   }

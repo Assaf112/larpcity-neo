@@ -257,10 +257,29 @@ std::optional<std::string> vkd3d_host() {
   return *s.vkd3d_host;
 }
 
-// The entry's file for the pipeline named `name` (32 hex digits).
+// `path` in the form Windows opens past MAX_PATH, as Rust's std::fs makes it
+// (std's sys/path/windows.rs, get_long_path): from 248 characters on (a
+// folder's limit, MAX_PATH - 12), the absolute path behind \\?\ (\\?\UNC\ for
+// a share). Shorter paths, and ones already behind \\?\, are kept.
+Path long_path(const Path& path) {
+  constexpr usize kLegacy = MAX_PATH - 12;
+  const std::wstring& given = path.native();
+  if (given.size() < kLegacy || given.starts_with(L"\\\\?\\")) return path;
+  std::error_code ec;
+  const Path full = std::filesystem::absolute(path, ec);
+  if (ec) return path;
+  std::wstring text = full.lexically_normal().make_preferred().native();
+  if (text.starts_with(L"\\\\?\\")) return Path(std::move(text));
+  if (text.starts_with(L"\\\\")) return Path(L"\\\\?\\UNC\\" + text.substr(2));
+  return Path(L"\\\\?\\" + text);
+}
+
+// The entry's file for the pipeline named `name` (32 hex digits), behind
+// \\?\ when it is long (long_path): the writer's folders, its temporary file
+// and the rename, and the reads, all go through it.
 Path path_of(const Path& folder, std::string_view entry) {
   const usize split = std::min<usize>(entry.size(), 2);
-  return folder / entry.substr(0, split) / entry.substr(split);
+  return long_path(folder / entry.substr(0, split) / entry.substr(split));
 }
 
 // What `read` found for a pipeline: the host's blob; no entry; or an entry

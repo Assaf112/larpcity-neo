@@ -649,7 +649,7 @@ void Lower::fill_phis() {
   }
   // A join first read while the joins were filled (a mask's ballot, an SCC test): an
   // edge taken for dead may be live.
-  if (marked && *marked != read_phis_.size()) {
+  if (!zeroed.empty() && marked && *marked != read_phis_.size()) {
     const std::set<std::pair<ir::Value, usize>> live = live_edges();
     for (const auto& z : zeroed) {
       if (live.contains({std::get<0>(z), std::get<1>(z)})) throw Stop::retry(std::get<0>(z), std::get<2>(z));
@@ -720,11 +720,11 @@ void Lower::fill_round(std::vector<std::tuple<ir::Value, usize, Why>>& zeroed, s
       s_.m.set_phi(m, std::move(incoming));
     }
   }
-  // The edges over which a join is read (`live_edges`); what the others bring
-  // is never read.
-  const std::set<std::pair<ir::Value, usize>> live = live_edges();
+  // Keep the first round's read count even if this round has no data
+  // joins. Only the data joins below consume the live edges.
   if (!marked) marked = read_phis_.size();
-  {
+  if (!data_phis_.empty()) {
+    const std::set<std::pair<ir::Value, usize>> live = live_edges();
     auto data_phis = std::move(data_phis_);
     data_phis_.clear();
     // Resolve independent failures together. Dependent joins can still

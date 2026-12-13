@@ -40,6 +40,25 @@ BufferRecord entry(u32 sync_before, u32 sync_after, u32 access_before, u32 acces
 }
 }  // namespace
 
+TEST(gpu_barriers_exposure_tracks_vendor_platform_and_overrides) {
+  using Mode = br::detail::ExposureMode;
+  for (const bool intel : {false, true}) {
+    for (const bool wine : {false, true}) {
+      const auto mode = !intel ? Mode::None : (wine ? Mode::Histogram : Mode::Full);
+      CHECK(br::detail::exposure_mode(intel, wine, "") == mode);
+      CHECK(br::detail::exposure_mode(intel, wine, "invalid") == mode);
+      CHECK(br::detail::exposure_mode(intel, wine, "  0") == Mode::None);
+      CHECK(br::detail::exposure_mode(intel, wine, "1\t") == Mode::Full);
+    }
+  }
+  const br::Global full{{D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COMPUTE_SHADING},
+                        {D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_COMMON}};
+  const br::Global histogram{{D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_SYNC_COMPUTE_SHADING},
+                             {D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS}};
+  CHECK(br::detail::kMeterWait == full);
+  CHECK(br::detail::kHistogramWait == histogram);
+}
+
 TEST(gpu_barriers_sync_none_is_kept_only_with_no_access) {
   struct Case {
     u32 layout, access;
@@ -444,6 +463,19 @@ TEST(gpu_barriers_title_calls_recorded_by_the_host) {
   read = {};
 
   // The host takes every call: the list closes, runs, and the device is still there.
+  using Mode = br::detail::ExposureMode;
+  const auto exposure = [](Mode mode, std::string_view id, u32 expected) {
+    const auto before = g_noted;
+    br::detail::exposure_wait(kList, mode, id);
+    CHECK(g_noted == before + expected);
+  };
+  exposure(Mode::None, "214cae4f6e1ef745", 0);
+  exposure(Mode::Histogram, "214cae4f6e1ef745", 1);
+  exposure(Mode::Histogram, "e622b718b6d9b057", 0);
+  exposure(Mode::Full, "214CAE4F6E1EF745", 2);
+  exposure(Mode::Full, "e622b718b6d9b057", 1);
+  exposure(Mode::Full, "d511f57ab09c0a90", 0);
+  exposure(Mode::Full, "214cae4f6e1ef745a", 0);
   CHECK(SUCCEEDED(plain->Close()));
   ID3D12CommandList* const lists[1] = {plain};
   queue->ExecuteCommandLists(1, lists);

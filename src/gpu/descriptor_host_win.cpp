@@ -297,6 +297,20 @@ D3D12_SHADER_RESOURCE_VIEW_DESC null_view_desc() noexcept {
   return desc;
 }
 
+// Both the start and exclusive end of a watched range must be representable. An overflowing
+// FirstElement must not alias unrelated memory at the bottom of the address space.
+std::optional<std::pair<u64, u64>> view_bytes(u64 base, u64 first, u32 count, u64 element) noexcept {
+  // The common case has two 32-bit factors in each product and needs no division.
+  if (element && (first > ~u32{0} || element > ~u32{0})) {
+    const u64 room = (~u64{0} - base) / element;
+    if (first > room || count > room - first) return std::nullopt;
+  }
+  const u64 at = base + first * element;
+  const u64 bytes = u64{count} * element;
+  if (at < base || bytes > ~u64{0} - at) return std::nullopt;
+  return std::pair<u64, u64>{at, bytes};
+}
+
 // buffer_range of an unordered access view of memory at `base`.
 std::optional<std::pair<u64, u64>> unordered_range(u64 base, const std::array<u32, 10>& words) {
   const D3D12_UNORDERED_ACCESS_VIEW_DESC desc = uav_desc(words);
@@ -311,7 +325,7 @@ std::optional<std::pair<u64, u64>> unordered_range(u64 base, const std::array<u3
     if (!e) return std::nullopt;
     element = e->first;
   }
-  return std::pair<u64, u64>(base + buffer.FirstElement * element, u64{buffer.NumElements} * element);
+  return view_bytes(base, buffer.FirstElement, buffer.NumElements, element);
 }
 
 Shadow shadow_found(u64 address, u64 len) {
@@ -525,7 +539,9 @@ std::optional<MadeView> buffer_srv_on(const Shadow& shadow, u64 address, D3D12_S
       start = grid_at;
       on_grid = Kept::adopt(grid);
     }
-    buffer.FirstElement += start / element;
+    const u64 bias = start / element;
+    if (buffer.FirstElement > ~u64{0} - bias) return std::nullopt;
+    buffer.FirstElement += bias;
   }
   const u64 width = on_grid ? grid_bytes : shadow_host_shape(shadow).first;
   const u64 unit = window ? 4 : element;
@@ -611,7 +627,9 @@ std::optional<MadeView> buffer_uav(u64 address, u64 len, D3D12_UNORDERED_ACCESS_
                     log_arg("offset", offset), log_arg("element", element));
       return std::nullopt;
     }
-    buffer.FirstElement += offset / element;
+    const u64 bias = offset / element;
+    if (buffer.FirstElement > ~u64{0} - bias) return std::nullopt;
+    buffer.FirstElement += bias;
   }
   buffer.CounterOffsetInBytes = 0;
   const u64 unit = window ? 4 : element;
@@ -1064,7 +1082,7 @@ std::optional<std::pair<u64, u64>> buffer_range(const View& v) {
   }
   const D3D12_SHADER_RESOURCE_VIEW_DESC desc = srv_desc(words);
   const u64 element = element_size(desc);
-  return std::pair<u64, u64>(base + desc.Buffer.FirstElement * element, u64{desc.Buffer.NumElements} * element);
+  return view_bytes(base, desc.Buffer.FirstElement, desc.Buffer.NumElements, element);
 }
 
 std::optional<std::pair<u64, u64>> buffer_extent(const View& v) {
@@ -1178,13 +1196,11 @@ std::expected<std::pair<u64, u32>, NotFed> fed_bytes(const std::array<u32, 14>& 
   const bool raw = host.Format == DXGI_FORMAT_R32_TYPELESS && (b.Flags & D3D12_BUFFER_SRV_FLAG_RAW) != 0;
   const bool structured = host.Format == DXGI_FORMAT_UNKNOWN && b.StructureByteStride > 0;
   if (!raw && !structured) return std::unexpected(NotFed::Typed);
-  const u64 most = std::numeric_limits<u64>::max();
   const u64 base = address_of(desc);
   const u64 width = u64{resource[4]} | u64{resource[5]} << 32;
-  const u64 element = element_size(host);
-  const u64 skipped = element != 0 && b.FirstElement > most / element ? most : b.FirstElement * element;
-  const u64 read = base > most - skipped ? most : base + skipped;
-  const u64 bytes = u64{b.NumElements} * element;
+  const auto range = view_bytes(base, b.FirstElement, b.NumElements, element_size(host));
+  if (!range) return std::unexpected(NotFed::Outside);
+  const auto [read, bytes] = *range;
   const HostHooks& h = hooks();
   if (bytes == 0 || bytes > std::numeric_limits<u32>::max() || h.heapfeed_copy_holding == nullptr ||
       !h.heapfeed_copy_holding(base, std::max<u64>(width, 1)) || h.heapfeed_holds == nullptr ||

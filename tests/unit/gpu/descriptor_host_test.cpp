@@ -184,6 +184,22 @@ TEST(gpu_descriptor_host_the_memory_a_buffer_view_reads) {
   typed[0] = 2;
   typed[7] = 0;
   CK(dh::buffer_range(ds::Placed{false, buffer, typed}) == std::pair<u64, u64>(0x10020, 64));
+  // Multiplication wraps for a 16-byte stride and a first element of 2^60. Never watch the base instead.
+  auto wrapped = view;
+  wrapped[4] = 0;
+  wrapped[5] = 1u << 28;
+  const ds::Placed bad_srv{false, buffer, wrapped};
+  CK(!dh::buffer_range(bad_srv) && !dh::buffer_copy_watched(bad_srv));
+  CK(dh::fed_bytes(buffer, wrapped) == std::unexpected(dh::NotFed::Outside));
+  // The start of this UAV fits, but the exclusive end overflows. A neighboring span is still valid.
+  auto late = unordered;
+  late[10] = 0xffff'ffb0;
+  late[11] = ~u32{0};
+  CK(!dh::buffer_range(ds::Placed{true, buffer, late}));
+  late[10] = 0xffff'ff90;
+  CK(dh::buffer_range(ds::Placed{true, buffer, late}) == std::pair<u64, u64>(~u64{0} - 79, 64));
+  late[10] = 0xffff'fff0;
+  CK(!dh::buffer_range(ds::Placed{true, buffer, late}));
   // Not buffers, and views of nothing.
   auto texture = buffer;
   texture[0] = 3;

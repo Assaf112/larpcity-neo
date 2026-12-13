@@ -666,6 +666,35 @@ TEST(crash_report_file_of_an_access_violation) {
   CHECK(has(log, "\n  title said: [assert] the list's head is null\n"));
 }
 
+TEST(crash_report_an_mdmp_header_alone_does_not_make_a_dump) {
+  // Fourteen advertised streams, with only the header populated.
+  u32 words[64]{0x504d444d, 0xa0f4a793, 14, 32};
+  const auto read = [&](u64 offset, std::span<u32> out) noexcept {
+    if (offset > sizeof(words) || out.size_bytes() > sizeof(words) - offset) return false;
+    std::memcpy(out.data(), reinterpret_cast<const u8*>(words) + offset, out.size_bytes());
+    return true;
+  };
+  CHECK(!cd::has_dump_streams(1'140'754, read));
+  CHECK(!cd::has_dump_streams(31, read));
+  words[8] = 3;
+  words[9] = 16;
+  words[10] = 200;
+  CHECK(!cd::has_dump_streams(sizeof(words), read));
+  words[11] = 4;
+  words[12] = 16;
+  words[13] = 216;
+  CHECK(cd::has_dump_streams(sizeof(words), read));
+  CHECK(!cd::has_dump_streams(231, read));
+  words[13] = 0xffffffff;
+  CHECK(!cd::has_dump_streams(sizeof(words), read));
+  words[13] = 216;
+  words[3] = 0xfffffffc;
+  CHECK(!cd::has_dump_streams(sizeof(words), read));
+  words[3] = 32;
+  words[2] = 0xffffffff;
+  CHECK(!cd::has_dump_streams(sizeof(words), read));
+}
+
 TEST(crash_report_file_of_a_breakpoint_with_a_minidump) {
   const Path dir = fresh_dir("crash-breakpoint");
   const std::optional<u32> code = run_child(L"breakpoint", dir, true);
@@ -683,6 +712,9 @@ TEST(crash_report_file_of_a_breakpoint_with_a_minidump) {
   REQUIRE(std::filesystem::exists(dump));
   const std::string bytes = read_all(dump);
   CHECK(bytes.starts_with("MDMP"));
+  CHECK(!std::filesystem::exists(Path(dump).concat(".partial")));
+  REQUIRE(has(text, "---- the log's last lines"));
+  CHECK(text.find("---- the log's last lines") < text.find("writing optional minidump"));
   CHECK(bytes.size() > 4096);
   CHECK(bytes.size() < (64u << 20));
   CHECK(has(text, "\nminidump    logs\\" + cd::utf8(dump.filename().native()) + " ("));

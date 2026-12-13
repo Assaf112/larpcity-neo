@@ -718,25 +718,50 @@ void write_minidump(const Sink& sink, const detail::Job& job) noexcept {
   if (file.size() < 4 || file.size() + 1 > std::size(path)) return;
   std::memcpy(path, file.data(), file.size() * sizeof(wchar_t));
   std::memcpy(path + file.size() - 4, L".dmp", 5 * sizeof(wchar_t));
-  t.s("minidump    ");
-  put_short_path(t, std::wstring_view(path, file.size()));
-  sink.put(kFile, t.view());
-  t.clear();
-  const HANDLE dump = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+  // Only a completed dump gets the .dmp name. The reporter may time out
+  // during DbgHelp, including after it has already sized the output file.
+  constexpr wchar_t suffix[] = L".partial";
+  wchar_t partial[std::size(path) + std::size(suffix)];
+  std::memcpy(partial, path, file.size() * sizeof(wchar_t));
+  std::memcpy(partial + file.size(), suffix, sizeof(suffix));
+  const HANDLE dump = CreateFileW(partial, GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
   if (dump == INVALID_HANDLE_VALUE) {
-    sink.put(kFile, ": could not be made\n");
+    const DWORD error = GetLastError();
+    t.s("minidump    could not create temporary file (error ").x(error).s(")");
+    sink.line(kFile, t);
     return;
   }
+  sink.put(kFile, "writing optional minidump (.partial files are unfinished)\n");
+  if (sink.file != INVALID_HANDLE_VALUE) FlushFileBuffers(sink.file);
   const DumpException exception{job.thread, job.info, FALSE};
   const BOOL ok = g_write_dump(GetCurrentProcess(), GetCurrentProcessId(), dump, kDumpThreadInfo | kDumpIndirectMemory,
                                job.info != nullptr ? &exception : nullptr, nullptr, nullptr);
+  const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
   LARGE_INTEGER size{};
-  GetFileSizeEx(dump, &size);
-  CloseHandle(dump);
-  if (ok != 0) {
-    t.s(" (").d(static_cast<u64>(size.QuadPart) >> 10).s(" KB: threads, stacks and the memory they point at)");
+  const auto read = [&](u64 offset, std::span<u32> words) noexcept {
+    LARGE_INTEGER at{};
+    at.QuadPart = static_cast<LONGLONG>(offset);
+    DWORD received = 0;
+    const DWORD length = static_cast<DWORD>(words.size_bytes());
+    return SetFilePointerEx(dump, at, nullptr, FILE_BEGIN) &&
+           ReadFile(dump, words.data(), length, &received, nullptr) && received == length;
+  };
+  const bool complete = ok && GetFileSizeEx(dump, &size) && size.QuadPart > 0 &&
+                        detail::has_dump_streams(static_cast<u64>(size.QuadPart), read);
+  const BOOL closed = CloseHandle(dump);
+  t.s("minidump    ");
+  if (!ok) {
+    t.s("not written (error ").x(error).s(")");
+  } else if (!complete || !closed) {
+    t.s("incomplete (.partial file, use this text report)");
+  } else if (!MoveFileW(partial, path)) {
+    const DWORD rename_error = GetLastError();
+    t.s("could not finalize .partial file (error ").x(rename_error).s(")");
   } else {
-    t.s(": not written (error ").x(GetLastError()).s(")");
+    put_short_path(t, std::wstring_view(path, file.size()));
+    t.s(" (").d(static_cast<u64>(size.QuadPart) >> 10).s(" KB: threads, stacks and the memory they point at)");
   }
   sink.line(kFile, t);
 }
@@ -902,9 +927,11 @@ void run(const detail::Job& job) noexcept {
     if (first) {
       sink.put(kFile, "\n");
       write_run(sink);
-      write_minidump(sink, job);
       sink.put(kFile, "\n");
       write_log_lines(sink);
+      // Finish the usable text before an optional, potentially slow dump.
+      sink.put(kFile, "\n");
+      write_minidump(sink, job);
     }
     if (sink.file != INVALID_HANDLE_VALUE) {
       FlushFileBuffers(sink.file);

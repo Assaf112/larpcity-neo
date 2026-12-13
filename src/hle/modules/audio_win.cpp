@@ -555,7 +555,7 @@ struct Xma {
   void enable(u32 index) const;
   void disable(u32 index) const;
   void advance_read(u32 index, u32 blocks) const;
-  void pump(std::vector<u32>& busy) const;
+  void pump(std::vector<u32>& busy, const std::atomic<bool>* dirty) const;
 };
 
 // Written only when the context arrays are allocated or released.
@@ -668,7 +668,7 @@ void Xma::advance_read(u32 index, u32 blocks) const {
 // Fills enabled contexts one block per round, releasing the voice's lock
 // between blocks. `busy` is the caller's list, kept between passes for its
 // memory.
-void Xma::pump(std::vector<u32>& busy) const {
+void Xma::pump(std::vector<u32>& busy, const std::atomic<bool>* dirty) const {
   if (array == 0) return;
   const auto start = Clock::now();
   busy.clear();
@@ -676,33 +676,25 @@ void Xma::pump(std::vector<u32>& busy) const {
     if (slots[i].state.load(std::memory_order_acquire) != kSlotInactive) busy.push_back(i);
   }
   u32 active = 0;
-  bool first = true;
-  // Each round keeps the contexts it wrote a block for.
-  while (!busy.empty()) {
-    usize kept = 0;
-    for (usize i = 0; i < busy.size(); ++i) {
-      const u32 index = busy[i];
-      const auto context = this->context(index);
-      if (!context) continue;
-      Slot& slot = slots[index];
-      const u8 state = slot.state.load(std::memory_order_acquire);
-      if (state == kSlotInactive) continue;
-      if (state == kSlotDrained) {
-        // Nothing to do until the title gives it a valid input again.
-        const std::lock_guard ring(slot.ring_lock);
-        if (context->field(0, 20, 2) == 0) continue;
-      }
-      const std::lock_guard guard(slot.voice_lock);
-      if (!slot.voice) continue;
-      Voice& voice = *slot.voice;
-      active += first ? 1u : 0u;
-      const bool more = step(*context, voice, slot.ring_lock);
-      slot.state.store(voice.ended && voice.pcm.empty() ? kSlotDrained : kSlotActive, std::memory_order_release);
-      if (more) busy[kept++] = index;
+  detail::pump_xma_rounds(busy, dirty, [&](u32 index, bool first) {
+    const auto context = this->context(index);
+    if (!context) return false;
+    Slot& slot = slots[index];
+    const u8 state = slot.state.load(std::memory_order_acquire);
+    if (state == kSlotInactive) return false;
+    if (state == kSlotDrained) {
+      // Nothing to do until the title gives it a valid input again.
+      const std::lock_guard ring(slot.ring_lock);
+      if (context->field(0, 20, 2) == 0) return false;
     }
-    busy.resize(kept);
-    first = false;
-  }
+    const std::lock_guard guard(slot.voice_lock);
+    if (!slot.voice) return false;
+    Voice& voice = *slot.voice;
+    active += first ? 1u : 0u;
+    const bool more = step(*context, voice, slot.ring_lock);
+    slot.state.store(voice.ended && voice.pcm.empty() ? kSlotDrained : kSlotActive, std::memory_order_release);
+    return more;
+  });
   const u64 took_ms = elapsed_us(start) / 1000;
   if (took_ms >= 4) {
     LARP_LOG(Debug, "audio", "slow XMA decoding pass", log_arg("active", active), log_arg("ms", took_ms));
@@ -877,7 +869,7 @@ DWORD WINAPI decoder_main(void*) {
     {
       XmaState& state = xma_state();
       const std::shared_lock guard(state.lock);
-      state.xma.pump(busy);
+      state.xma.pump(busy, &g_dirty);
     }
     if (g_dirty.load(std::memory_order_acquire)) continue;
     g_parked.store(true, std::memory_order_seq_cst);
@@ -1249,7 +1241,7 @@ void pump_once() {
   std::vector<u32> busy;
   XmaState& state = xma_state();
   const std::shared_lock guard(state.lock);
-  state.xma.pump(busy);
+  state.xma.pump(busy, nullptr);
 }
 
 std::optional<usize> produced(u32 index) {

@@ -16,6 +16,7 @@
 //   Nothing needs an audio device.
 // Nothing is written to disk.
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -1024,6 +1025,47 @@ TEST(audio_coprocessor_messages) {
   CHECK(message.kind == audio::detail::kDisconnected);
   CHECK(m->disconnect(acp) == audio::kFail);
   m->release(acp);
+}
+
+TEST(audio_xma_new_work_is_seen_between_complete_rounds) {
+  std::vector<u32> busy{0, 2};
+  std::vector<u32> order;
+  std::atomic<bool> dirty{false};
+  // Voice 0 remains writable. Voice 1 is enabled after the initial scan.
+  // Voice 2 still gets its turn before the scan restarts.
+  u32 remaining[] = {4, 0, 1};
+  const auto step = [&](u32 index, bool first) {
+    if (remaining[index] == 0) return false;
+    --remaining[index];
+    order.push_back(index);
+    if (order.size() == 1) {
+      remaining[1] = 1;
+      dirty.store(true, std::memory_order_release);
+    }
+    if (index == 1 || index == 2) CHECK(first);
+    return true;
+  };
+  audio::detail::pump_xma_rounds(busy, &dirty, step);
+  CHECK((order == std::vector<u32>{0, 2}));
+  CHECK(dirty.load() && remaining[0] == 3);
+
+  // The worker acknowledges the command and scans all enabled slots again.
+  dirty.store(false);
+  busy = {0, 1, 2};
+  audio::detail::pump_xma_rounds(busy, &dirty, step);
+  CHECK((order == std::vector<u32>{0, 2, 0, 1, 0, 0}));
+  CHECK(busy.empty());
+}
+
+TEST(audio_xma_notices_pending_work_without_skipping_the_first_round) {
+  std::vector<u32> busy{0, 1};
+  const std::atomic<bool> dirty{true};
+  u32 visits = 0;
+  audio::detail::pump_xma_rounds(busy, &dirty, [&](u32, bool first) {
+    ++visits;
+    return first;
+  });
+  CHECK(visits == 2 && dirty.load());
 }
 
 TEST(audio_xma_packet_header) {

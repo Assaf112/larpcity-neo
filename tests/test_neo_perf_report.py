@@ -275,6 +275,47 @@ class NeoPerfReportTests(unittest.TestCase):
         self.assertNotIn("title_creations", worker)
         self.assertIn("successful driver calls by this waiter", render_text(report))
 
+    def test_accepted_cached_creation_follows_its_own_wait(self):
+        head = "INFO gpu: a draw or dispatch waited for its pipeline in play"
+        details = "INFO gpu: pipeline wait accepted blobs"
+        log = (
+            f"{details} nth=2 wait_blob_file=0 wait_blob_memory=1 wait_blob_lookup_us=11 "
+            "wait_blob_create_us=281900 wait_blob_other_scopes=0\n"
+            f"{head} ms=600 made_by_this_thread=true nth=1\n"
+            f"{head} ms=300 made_by_this_thread=true nth=2\n"
+            "INFO gpu: pipeline wait title creations nth=1 wait_from_blob=2 wait_blob_driver_us=548000\n"
+            f"{details} nth=1 wait_blob_file=1 wait_blob_memory=1 wait_blob_lookup_us=46000 "
+            "wait_blob_create_us=539000 wait_blob_other_scopes=8\n"
+        )
+        report = analyze(log)
+        first, second = report["pipeline_wait_records"]
+        self.assertEqual(first["accepted_blobs"]["wait_blob_other_scopes"], 8)
+        self.assertEqual(first["title_creations"]["wait_blob_driver_us"], 548000)
+        self.assertEqual(second["accepted_blobs"]["wait_blob_memory"], 1)
+        self.assertNotIn("title_creations", second)
+        self.assertIn("lookup 46000 us, creation callback 539000 us", render_text(report))
+
+    def test_accepted_blobs_require_complete_unambiguous_samples(self):
+        head = "INFO gpu: a draw or dispatch waited for its pipeline in play ms=600 nth=1"
+        detail = ("INFO gpu: pipeline wait accepted blobs nth=1 wait_blob_file=1 wait_blob_memory=0 "
+                  "wait_blob_lookup_us=84 wait_blob_create_us=45000 wait_blob_other_scopes=0\n")
+        calls = "INFO gpu: pipeline wait title creations nth=1 wait_from_blob=1 wait_blob_driver_us=45100\n"
+        waited = head + " made_by_this_thread=true\n"
+        for log in (
+            waited + detail.replace(" nth=1", ""),
+            waited + detail + detail,
+            waited + detail.partition(" wait_blob_create_us=")[0],
+            waited + detail.replace("file=1", "file=0"),
+            waited + calls.replace("blob=1", "blob=2") + detail,
+            waited + calls.replace("45100", "44999") + detail,
+            detail + "INFO larp build next\n" + waited,
+            head + " made_by_this_thread=false\n" + detail,
+        ):
+            with self.subTest(log=log):
+                record, = analyze(log)["pipeline_wait_records"]
+                self.assertNotIn("accepted_blobs", record)
+                self.assertNotIn("wait_blob_file", record)
+
     def test_pipeline_waits_reject_untagged_duplicate_and_cross_run_details(self):
         head = "INFO gpu: a draw or dispatch waited for its pipeline in play"
         identity = "INFO gpu: pipeline wait identity pso=" + "d0" * 16 + " frame=30"

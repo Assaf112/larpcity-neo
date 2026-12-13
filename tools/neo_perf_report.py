@@ -16,6 +16,9 @@ more, 1500 unless --draws says otherwise), from a Neo or a regular build's log:
                         fields observed per wait. Totals are cumulative across title threads.
                         title_creations counts only successful driver calls on the thread that
                         claimed this make. Driver timings exclude failed attempts and queue time.
+                        accepted_blobs separates lookups of file-backed or in-memory data
+                        from time in the successful creation callback. A file read may hit
+                        the OS cache. Overlapping scopes need not be serialized by the driver.
                         Older split records without a common nth cannot be joined reliably.
   in-run A/B records    per-switch comparisons for explicit transitions in timed text logs
                         (0207, #227 and #346). Each run and switch is scored separately.
@@ -60,9 +63,12 @@ REFLEX = re.compile(r"Reflex: \d+ sleeps before a game tick since the last line,
 PAGER = re.compile(r"streamed memory: (\d+) refusals of [\d.]+ MB in all .*? in the last 60 s")
 WAIT_HEAD = "waited for its pipeline in play"
 WAIT = re.compile(r"\b(pipeline wait identity|pipeline wait driver totals|pipeline wait title creations|"
+                  r"pipeline wait accepted blobs|"
                   r"waited for its pipeline in play(?: \(created in play\))?) (?=\w+=)")
 WAIT_FIELD = re.compile(r'(?:^|\s)(\w+)=("[^"]*"|\[[^\]]*\]|\S+)')
 WAIT_TITLE = ("wait_from_blob", "wait_compiled", "wait_blob_driver_us", "wait_compile_driver_us")
+WAIT_ACCEPTED = ("wait_blob_file", "wait_blob_memory", "wait_blob_lookup_us", "wait_blob_create_us",
+                 "wait_blob_other_scopes")
 WAIT_COUNTS = ("created_in_play", "created_in_play_from_blob", "created_in_play_compiled")
 WAIT_TIMES = ("from_blob_driver_ms", "from_blob_longest_ms", "compiled_driver_ms", "compiled_longest_ms",
               "blocked_ms_total")
@@ -275,7 +281,7 @@ def wait_fields(tail: str) -> dict:
     fields = {}
     for key, value in WAIT_FIELD.findall(tail):
         value = value.strip('"')
-        if key in ("ms", "nth", "frame", *WAIT_COUNTS, *WAIT_TITLE) and re.fullmatch(r"[0-9]{1,20}", value):
+        if key in ("ms", "nth", "frame", *WAIT_COUNTS, *WAIT_TITLE, *WAIT_ACCEPTED) and re.fullmatch(r"[0-9]{1,20}", value):
             fields[key] = int(value)
         elif key in WAIT_TIMES and re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]+)?", value):
             fields[key] = float(value)
@@ -313,8 +319,18 @@ def pipeline_waits(records: list[tuple[int, str, dict]]) -> list[dict]:
         if totals:
             event["totals"] = totals
         title = {k: event.pop(k) for k in WAIT_TITLE if k in event}
-        if event.get("made_by_this_thread") and title:
-            event["title_creations"] = title
+        blobs = {k: event.pop(k) for k in WAIT_ACCEPTED if k in event}
+        if event.get("made_by_this_thread"):
+            if title:
+                event["title_creations"] = title
+            # A dropped line cannot supply a zero. Accept a complete sample
+            # if it agrees with any per-thread count and duration we have.
+            if len(blobs) == len(WAIT_ACCEPTED):
+                loaded = blobs["wait_blob_file"] + blobs["wait_blob_memory"]
+                created = blobs["wait_blob_create_us"]
+                if (loaded and loaded == title.get("wait_from_blob", loaded)
+                        and created <= title.get("wait_blob_driver_us", created)):
+                    event["accepted_blobs"] = blobs
     return events
 
 
@@ -610,6 +626,12 @@ def render_text(report: dict) -> str:
         lines.append(f"  longest logged pipeline wait {longest['ms']} ms, {details}")
         if title := longest.get("title_creations"):
             lines.append("  successful driver calls by this waiter " + " ".join(f"{k}={v}" for k, v in title.items()))
+        if blobs := longest.get("accepted_blobs"):
+            lines.append(
+                f"  accepted cached pipelines, file {blobs['wait_blob_file']}, memory {blobs['wait_blob_memory']}, "
+                f"lookup {blobs['wait_blob_lookup_us']} us, creation callback {blobs['wait_blob_create_us']} us, "
+                f"other overlapping calls {blobs['wait_blob_other_scopes']}"
+            )
         if totals := longest.get("totals"):
             lines.append("  cumulative title-thread totals across waits, including earlier work "
                          + " ".join(f"{k}={v}" for k, v in totals.items()))

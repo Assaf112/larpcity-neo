@@ -1,7 +1,7 @@
 // host.rs's relay_land and card_back (gpu/host_relayland.h), on stand-in calls: a landing of a flight, a write and a
 // signal (the order of the calls, the line left behind, FINISHED), a landing on a removed device failing, card_back
 // fetching the flagged piece once (the second call finds it seen), the defaults of the other steps' entries, and
-// fill_relay_hooks setting only its two entries. Every table is put back; fake queues and objects are let go before
+// fill_relay_hooks setting only its three entries. Every table is put back. Fake queues and objects are let go before
 // the Host or the tables are.
 #include "larp/gpu/shadow_copy.h"
 #include "larp/gpu/shadow_lookup.h"
@@ -61,6 +61,25 @@ void clear_line() {
   line.landed.clear();
   line.in_hand.clear();
 }
+
+// Both mip hooks call host(). Model an already completed lookup with no device.
+// A real lookup can prime process-wide NVIDIA samplers even after the host is released.
+struct NoHost {
+  ho::HostCell& cell = ho::host_cell();
+  std::unique_ptr<ho::Host> saved;
+  bool done = false;
+  NoHost() {
+    const std::lock_guard lock(cell.lock);
+    done = cell.done.load();
+    saved.swap(cell.host);
+    cell.done.store(true);
+  }
+  ~NoHost() {
+    const std::lock_guard lock(cell.lock);
+    saved.swap(cell.host);
+    cell.done.store(done);
+  }
+};
 
 // The tables the tests change, saved and put back (the statics they filled let go first, through the no-op release).
 struct Saved {
@@ -324,9 +343,12 @@ TEST(gpu_host_relayland_defaults_and_hooks) {
   CHECK(gp::mips::mips_hooks().host_can_premake != nullptr);
   CHECK(ho::land_calls().warn == land.warn && ho::land_calls().fail == land.fail);
   CHECK(gp::mips::mips_hooks().cardmem_figures == mips.cardmem_figures);
-  if (ho::host() == nullptr) {
+  {
+    const NoHost unavailable;
+    const auto& hooks = gp::mips::mips_hooks();
+    CHECK(hooks.host_can_premake && !hooks.host_can_premake());
     std::vector<u8> out;
-    CHECK(!gp::mips::mips_hooks().host_read_now(nullptr, {}, 0, &out));
+    CHECK(hooks.host_read_now && !hooks.host_read_now(nullptr, {}, 0, &out));
   }
   ho::set_land_calls(land);
   gp::mips::set_mips_hooks(mips);

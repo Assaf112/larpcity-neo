@@ -16,6 +16,8 @@
 #include "larp/shader/emit/emit.h"
 #include "larp/shader/emit/lower.h"
 #include "larp/shader/emit/mask_sift.h"
+#include "larp/shader/emit/rayquery.h"
+#include "larp/shader/emit/shader.h"
 #include "larp/shader/emit/sites.h"
 #include "larp/shader/emit/validator.h"
 #include "larp/shader/gfx10.h"
@@ -615,4 +617,106 @@ TEST(largest_fog_grid_keeps_both_lists_addressable) {
   CHECK(kStride == 4'194'304);
   CHECK(kStride + (kStride - 1) == 8'388'607);
   CHECK(kStride + (kStride - 1) <= std::numeric_limits<i32>::max());
+}
+
+// The ray query's validity check and trace (Rust main's emit/rayquery.rs tests
+// ray_valid_emits_select_clamp_and_validates and trace_ray_inline_receives_clamped_tmin_only_when_clamped, 9d77f0d4
+// + 3c5225dc). The two GPU tests of the Rust (check_ray_valid_on_gpu) are not ported: larp_unit has no D3D12 device.
+namespace {
+namespace bc = larp::shader::emit::bitcode;
+
+// Whether the module declared FMax (dx.op.binary.f32): the range check compares bits, never through FMax.
+bool declares_fmax(em::shader::Shader& s) {
+  const bc::V f = s.m.f32_const(0);
+  const std::array<bc::V, 2> args{f, f};
+  return s.m.existing_dx_op("binary.f32", s.t.f32, s.t.i32, args).has_value();
+}
+
+#ifdef _WIN32
+void validate_ray_shader(std::vector<u8> dxil, const char* what) {
+  if (auto validator = em::Validator::load(em::Validator::default_path())) {
+    auto result = validator->validate(dxil);
+    if (!result) std::printf("%s validation failed %s\n", what, result.error().c_str());
+    CHECK(result.has_value());
+  }
+}
+#endif
+}  // namespace
+
+TEST(emit_ray_valid_emits_select_clamp_and_validates) {
+  em::shader::Shader s(false);
+  s.threads = std::array<u32, 3>{1, 1, 1};
+  s.user_data = 8;
+  const usize b = s.entry;
+  const bc::V zero = s.m.i32_const(0);
+  const bc::V one = s.m.i32_const(1);
+  const bc::V h_ud = s.user_data_handle();
+  const bc::V h_uav = s.root_uav_handle(0);
+  const bc::V row0 = s.op(b, "cbufferLoadLegacy.i32", bc::Attr::ReadOnly, s.t.cbuf_ret, 59, {h_ud, zero});
+  const bc::V row1 = s.op(b, "cbufferLoadLegacy.i32", bc::Attr::ReadOnly, s.t.cbuf_ret, 59, {h_ud, one});
+  std::array<bc::V, 8> f{};
+  for (u32 c = 0; c < 4; ++c) {
+    f[c] = s.m.cast(b, bc::Cast::Bitcast, s.m.extract(b, row0, c), s.t.f32);
+    f[4 + c] = s.m.cast(b, bc::Cast::Bitcast, s.m.extract(b, row1, c), s.t.f32);
+  }
+  const auto [valid, clamped] = em::emit_ray_valid(s, b, f[0], true, f[1], {f[2], f[3], f[4]}, {f[5], f[6], f[7]});
+  CHECK(clamped != f[0]);
+  const bc::V valid_i32 = s.m.select(b, valid, one, zero);
+  const bc::V clamped_i32 = s.m.cast(b, bc::Cast::Bitcast, clamped, s.t.i32);
+  const bc::V undef = s.m.undef(s.t.i32);
+  const bc::V four = s.m.i32_const(4);
+  const bc::V mask = s.m.i8_const(0xF);
+  s.op(b, "rawBufferStore.i32", bc::Attr::NoUnwind, s.t.void_, 140,
+       {h_uav, zero, undef, valid_i32, clamped_i32, zero, zero, mask, four});
+  s.m.terminate(b, bc::Term::ret());
+  CHECK(!declares_fmax(s));
+  std::vector<u8> dxil = s.finish();
+  CHECK(!dxil.empty());
+#ifdef _WIN32
+  validate_ray_shader(std::move(dxil), "ray_valid shader");
+#endif
+}
+
+TEST(emit_trace_ray_inline_receives_clamped_tmin_only_when_clamped) {
+  for (const bool clamp_tmin : {true, false}) {
+    em::shader::Shader s(false);
+    s.threads = std::array<u32, 3>{1, 1, 1};
+    s.user_data = 8;
+    const usize b = s.entry;
+    const bc::V zero = s.m.i32_const(0);
+    const bc::V one = s.m.i32_const(1);
+    const bc::V h_ud = s.user_data_handle();
+    const bc::V row0 = s.op(b, "cbufferLoadLegacy.i32", bc::Attr::ReadOnly, s.t.cbuf_ret, 59, {h_ud, zero});
+    const bc::V tmin_raw = s.m.cast(b, bc::Cast::Bitcast, s.m.extract(b, row0, 0), s.t.f32);
+    const bc::V tmin = clamp_tmin ? tmin_raw : s.m.f32_const(0);
+    const bc::V tmax = s.m.cast(b, bc::Cast::Bitcast, s.m.extract(b, row0, 1), s.t.f32);
+    const bc::V fz = s.m.f32_const(0);
+    const std::array<bc::V, 3> origin{fz, fz, fz};
+    const std::array<bc::V, 3> direction{fz, fz, s.m.f32_const(0x3f80'0000u)};
+    const auto [valid, clamped] = em::emit_ray_valid(s, b, tmin, clamp_tmin, tmax, origin, direction);
+    const usize trace = s.m.new_block();
+    const usize exit = s.m.new_block();
+    s.m.terminate(b, bc::Term::cond_br(valid, trace, exit));
+    const bc::V handle = s.rtas_handle(0);
+    const bc::V flags = s.m.i32_const(0x200);  // RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
+    const bc::V rq = s.op(trace, "allocateRayQuery", bc::Attr::NoUnwind, s.t.i32, 178, {flags});
+    const std::vector<bc::V> args =
+        em::emit_trace_ray_inline(s, trace, rq, handle, flags, one, origin, clamped, direction, tmax);
+    s.m.terminate(trace, bc::Term::br(exit));
+    s.m.terminate(exit, bc::Term::ret());
+    // After the opcode: rq, handle, flags, mask, origin (4..6), t min (7), direction (8..10), t max (11).
+    REQUIRE(args.size() == 12);
+    CHECK(args[7] == clamped);
+    if (clamp_tmin) {
+      CHECK(clamped != tmin);  // the register's t min is clamped
+    } else {
+      CHECK(clamped == tmin);  // a constant +0 is traced as it is
+    }
+    CHECK(!declares_fmax(s));
+    std::vector<u8> dxil = s.finish();
+    CHECK(!dxil.empty());
+#ifdef _WIN32
+    validate_ray_shader(std::move(dxil), "TraceRayInline shader");
+#endif
+  }
 }

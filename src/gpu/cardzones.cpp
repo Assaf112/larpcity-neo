@@ -525,6 +525,11 @@ std::string program(std::string_view stage, std::string_view hash) {
 
 namespace detail {
 
+void reset_spans(usize queue) noexcept {
+  const std::scoped_lock lock(g_spans_lock[queue]);
+  g_spans[queue] = {};
+}
+
 void forget_env() noexcept {
   g_times.store(-1, kRelaxed);
   const std::scoped_lock lock(g_names_lock);

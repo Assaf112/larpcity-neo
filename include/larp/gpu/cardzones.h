@@ -306,6 +306,8 @@ void landed_on(usize queue, OnList& zones, Sending sent);
 void row_zones(void* row, std::span<const Mark> marks, std::span<const u64> t);
 // times() and the names file are read again at their next ask (the refdiff's cases set them).
 void forget_env() noexcept;
+// Test fixtures use independent clocks. Draining between() preserves the last tick.
+void reset_spans(usize queue) noexcept;
 // str::lines of `text`: split at '\n', a '\r' before it dropped, no last empty line.
 [[nodiscard]] std::vector<std::string_view> lines(std::string_view text);
 // Whether `bytes` are UTF-8 as Rust's String::from_utf8 takes them.

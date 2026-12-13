@@ -316,11 +316,12 @@ TEST(gpu_host_relayland_defaults_and_hooks) {
   real.phase(true);
   real.phase(false);
   real.log_messages(host);
-  // fill_relay_hooks: only LandCalls::relay_land and MipsHooks::host_read_now change.
+  // fill_relay_hooks installs relay landing, readback and the device check for mip creation.
   const ho::LandCalls land = ho::land_calls();
   const gp::mips::MipsHooks mips = gp::mips::mips_hooks();
   ho::fill_relay_hooks();
   CHECK(ho::land_calls().relay_land != nullptr && gp::mips::mips_hooks().host_read_now != nullptr);
+  CHECK(gp::mips::mips_hooks().host_can_premake != nullptr);
   CHECK(ho::land_calls().warn == land.warn && ho::land_calls().fail == land.fail);
   CHECK(gp::mips::mips_hooks().cardmem_figures == mips.cardmem_figures);
   if (ho::host() == nullptr) {

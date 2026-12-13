@@ -90,6 +90,10 @@ void fill_relay_hooks() noexcept {
   };
   set_land_calls(land);
   mips::MipsHooks m = mips::mips_hooks();
+  m.host_can_premake = [] {
+    const Host* const h = host();
+    return h != nullptr && h->device != nullptr;
+  };
   m.host_read_now = [](ID3D12Resource* texture, std::span<const std::pair<u32, texevents::PlacedFootprint>> parts,
                        u64 total, std::vector<u8>* out) -> bool {
     Host* h = host();

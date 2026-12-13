@@ -42,12 +42,13 @@ TEST(gpu_cardzones_between_lists_by_how_the_next_came) {
     const std::vector<u64> t{a, b};
     cz::landed_sums(1, marks, t, 2, false, s);
   };
-  (void)cz::between(1, 0);
+  cz::detail::reset_spans(1);
   land(100, 110, cz::Sending{7, 0, 0});
   land(115, 120, cz::Sending{7, 0, 0});
   land(150, 160, cz::Sending{8, 140, cz::kWaitCopy});
   land(170, 180, cz::Sending{9, 0, 0});
   const cz::Gaps g = cz::between(1, 100);
+  cz::detail::reset_spans(1);
   CK(g.all.stretches == 3 && g.all.ticks == 5 + 30 + 10);
   CK(g.inside.ticks == 5 && g.unsent.ticks == 20 && g.sent.ticks == 10 && g.unknown.ticks == 10);
   CK(g.sent_behind[cz::kWaitCopy].ticks == 10 && g.sent_late[cz::kWaitCopy].ticks == 10);

@@ -34,6 +34,17 @@ constexpr i64 kUmd = (i64{32} << 48) | (i64{15} << 32) | (i64{16664} << 16) | 1;
 
 ID3D12Device* fake_device() { return reinterpret_cast<ID3D12Device*>(uptr{0x100}); }
 
+struct RestoreCalls {
+  ho::CreateCalls create = ho::create_calls();
+  ho::DeviceCalls device = ho::device_calls();
+  ho::AdapterCalls adapter = ho::adapter_calls();
+  ~RestoreCalls() {
+    ho::set_create_calls(create);
+    ho::set_adapter_calls(adapter);
+    ho::set_device_calls(device);
+  }
+};
+
 void stand_in() {
   g_features = g_casts = g_descs = g_umds = 0;
   g_released.clear();
@@ -93,6 +104,7 @@ struct Saved {
 }  // namespace
 
 TEST(gpu_host_answers_are_asked_once_and_let_go_last) {
+  const RestoreCalls restore;
   stand_in();
   {
     ho::Host h;
@@ -144,6 +156,7 @@ TEST(gpu_host_fill_hooks_keeps_the_tables_other_entries) {
 }
 
 TEST(gpu_host_hooks_answer_from_the_cell) {
+  const RestoreCalls restore;
   stand_in();
   const Saved saved;
   ho::fill_host_hooks();

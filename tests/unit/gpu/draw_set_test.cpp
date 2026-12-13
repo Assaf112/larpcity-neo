@@ -26,6 +26,11 @@ namespace {
 
 std::string g_said;
 
+struct RestoreDraw {
+  dr::DrawHooks saved = dr::draw_hooks();
+  ~RestoreDraw() { dr::set_draw_hooks(saved); }
+};
+
 void hooks() {
   dr::DrawHooks h;
   h.tablefill_noted = [](u64 handle) -> std::optional<u64> {
@@ -71,6 +76,7 @@ TEST(gpu_draw_quad_classes) {
 }
 
 TEST(gpu_draw_masked_out_and_quad_variant) {
+  const RestoreDraw restore;
   hooks();
   const auto p = pipe(1, 1, false);
   const auto writer = pipe(1, 1, true);
@@ -91,6 +97,7 @@ TEST(gpu_draw_masked_out_and_quad_variant) {
 }
 
 TEST(gpu_draw_set_tables_and_constants) {
+  const RestoreDraw restore;
   hooks();
   dr::State s;
   s.set_table(false, 2, 0x31);
@@ -109,6 +116,7 @@ TEST(gpu_draw_set_tables_and_constants) {
 }
 
 TEST(gpu_draw_replay_sets_again) {
+  const RestoreDraw restore;
   hooks();
   g_said.clear();
   dr::State s;
@@ -124,6 +132,8 @@ TEST(gpu_draw_replay_sets_again) {
 }
 
 TEST(gpu_draw_helpers) {
+  const RestoreDraw restore;
+  hooks();
   const auto p = pipe(1, 1, false);
   const std::array<u32, 3> g = dr::groups_of(*p, {17, 8, 3});
   CK(g[0] == 3 && g[1] == 1 && g[2] == 3);

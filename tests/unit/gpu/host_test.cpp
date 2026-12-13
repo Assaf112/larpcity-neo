@@ -27,6 +27,17 @@ bool g_device_ok = true;
 void* obj() { return reinterpret_cast<void*>(++g_next); }
 std::string n(const void* o) { return std::to_string(reinterpret_cast<uptr>(o)); }
 
+// A fake device must never survive until another test installs real device calls.
+struct RestoreHost {
+  ho::CreateCalls create = ho::create_calls();
+  ho::DeviceCalls device = ho::device_calls();
+  ~RestoreHost() {
+    { auto old = ho::detail::reset_host_cell(); }
+    ho::set_create_calls(create);
+    ho::set_device_calls(device);
+  }
+};
+
 void stand_in() {
   g_said.clear();
   g_next = 0;
@@ -124,6 +135,7 @@ std::vector<std::string> drops() {
 TEST(gpu_host_create_makes_and_lets_go_in_field_order) {
   g_fail_fence = -1;
   g_device_ok = true;
+  const RestoreHost saved;
   stand_in();
   auto made = ho::create();
   CK(made.has_value());
@@ -139,6 +151,7 @@ TEST(gpu_host_create_makes_and_lets_go_in_field_order) {
 TEST(gpu_host_create_failure_lets_go_of_what_was_made_in_reverse) {
   g_fail_fence = 2;  // the copy queue's fence... the third fence: copy_fence
   g_device_ok = true;
+  const RestoreHost saved;
   stand_in();
   auto made = ho::create();
   CK(!made.has_value());
@@ -151,6 +164,7 @@ TEST(gpu_host_create_failure_lets_go_of_what_was_made_in_reverse) {
 TEST(gpu_host_host_is_made_once_and_checked) {
   g_fail_fence = -1;
   g_device_ok = true;
+  const RestoreHost saved;
   stand_in();
   { auto old = ho::detail::reset_host_cell(); }
   g_said.clear();
@@ -169,6 +183,7 @@ TEST(gpu_host_host_is_made_once_and_checked) {
 TEST(gpu_host_host_without_device_says_once_and_stays_none) {
   g_fail_fence = -1;
   g_device_ok = false;
+  const RestoreHost saved;
   stand_in();
   { auto old = ho::detail::reset_host_cell(); }
   g_said.clear();
@@ -185,6 +200,7 @@ TEST(gpu_host_host_without_device_says_once_and_stays_none) {
 TEST(gpu_graphics_submissions_exclude_present_but_not_other_queues) {
   g_fail_fence = -1;
   g_device_ok = true;
+  const RestoreHost saved;
   stand_in();
   { auto old = ho::detail::reset_host_cell(); }
   CHECK(!ho::lock_if_graphics(nullptr).owns_lock());

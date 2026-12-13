@@ -524,3 +524,38 @@ TEST(emit_legacy_zero_pairs) {
   for (u32 k : {0u, 1u, 0x80000000u, 0x7f800000u, 0x7fc00000u})
     CHECK(build(k, 0, true, false) == build(k, 0, false, false));
 }
+
+// kOptKeepIntCalls (by_hash::KEEP_INT_CALLS): kReuse leaves a `dx.op.binary.i32` call that repeats one
+// above it as made, and still merges every other call without an effect.
+TEST(emit_keep_int_calls) {
+  // `name` called in block 0 and again, with the same operands, in block 1 below it (or, with `merged`,
+  // block 1 given block 0's result: what kReuse makes of it).
+  const auto build = [](std::string_view name, bool keep, bool merged) {
+    bc::Module m;
+    const auto word = m.int_ty(32), empty = m.void_ty();
+    m.function("main", m.func_ty(empty, {}), std::nullopt, true);
+    const auto input = m.function("input", m.func_ty(word, {}), bc::Attr::NoUnwind, false);
+    const auto output = m.function("output", m.func_ty(empty, {word}), bc::Attr::NoUnwind, false);
+    const auto clamp = m.function(name, m.func_ty(word, {word, word, word}), bc::Attr::ReadNone, false);
+    const usize b0 = m.new_block(), b1 = m.new_block();
+    const auto x = m.call(b0, input, {});
+    const auto umin = m.i32_const(40), limit = m.i32_const(0x1FFFFF);
+    const auto first = m.call(b0, clamp, {umin, x, limit});
+    m.call(b0, output, {first});
+    m.terminate(b0, bc::Term::br(b1));
+    m.call(b1, output, {merged ? first : m.call(b1, clamp, {umin, x, limit})});
+    m.terminate(b1, bc::Term::ret());
+    m.optimise(bc::opt::kModule | (keep ? larp::shader::emit::kOptKeepIntCalls : 0u));
+    return m.write();
+  };
+  for (const std::string_view name : {"dx.op.binary.i32", "dx.op.binary.f32"}) {
+    const auto plain = build(name, false, false);
+    REQUIRE(plain.has_value());
+    CHECK(plain == build(name, false, true));
+  }
+  CHECK(build("dx.op.binary.i32", true, false) != build("dx.op.binary.i32", false, false));
+  CHECK(build("dx.op.binary.f32", true, false) == build("dx.op.binary.f32", false, false));
+  // Never a pass LARP_SHADER_OPT can name.
+  CHECK((larp::shader::emit::parse_shader_opt("0xffffffff") & larp::shader::emit::kOptKeepIntCalls) == 0);
+  CHECK((larp::shader::emit::parse_shader_opt("defer") & larp::shader::emit::kOptKeepIntCalls) == 0);
+}

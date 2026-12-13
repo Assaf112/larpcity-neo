@@ -255,6 +255,10 @@ struct NamedList {
 [[nodiscard]] bool stripped_gone(const Container& c);
 [[nodiscard]] bool stripped_gone_of(u64 hash) noexcept;
 
+// Programs whose `dx.op.binary.i32` calls the module clean-up does not merge
+// (kOptKeepIntCalls; the AMD compiler crash in by_hash_tables.inc, KEEP_INT_CALLS).
+[[nodiscard]] bool keep_int_calls_of(u64 hash) noexcept;
+
 // The hash `c` is known by, as a number (its 16 hex digits).
 [[nodiscard]] u64 hash(const Container& c);
 

@@ -132,6 +132,7 @@ Lowering current_lowering() noexcept { return t_lowering; }
 
 bool stripped_gone_of(u64 h) noexcept { return contains(kStrippedGone, h); }
 bool stripped_gone(const Container& c) { return stripped_gone_of(hash(c)); }
+bool keep_int_calls_of(u64 h) noexcept { return contains(kKeepIntCalls, h); }
 
 u64 hash(const Container& c) { return first8(c.raw); }
 
@@ -252,6 +253,11 @@ std::array<u8, 32> rules_digest(const NativeProgram* program, std::optional<u64>
   }
   if (stripped_gone_of(h)) {
     tag(6);
+    any = true;
+  }
+  // Neo's own (no Rust tag): KEEP_INT_CALLS.
+  if (keep_int_calls_of(h)) {
+    tag(26);
     any = true;
   }
   // (tag 7, and tag 11 for the scoped rayquery.rs and sites/plan.rs)

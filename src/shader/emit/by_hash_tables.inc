@@ -1758,6 +1758,17 @@ inline constexpr u64 kExchangedAdds[] = {
     0x7f61'193d'2c0e'5f22,
 };
 
+// The entries of `by_hash::KEEP_INT_CALLS` (Neo, no Rust counterpart): programs whose integer
+// intrinsic calls (`dx.op.binary.i32`: the umin/umax clamps of heap indices and byte offsets) the
+// module clean-up's kReuse leaves unmerged. With them merged, AMD's DX12 shader compiler (amdxc64,
+// RX 9070 XT, driver 32.0.32029.2010) dereferences a null pointer at amdxc64.dll+0x861b9f while
+// making the compute pipeline: the merges let kLoads and kFixed merge the reads and address
+// arithmetic behind them, and the module shrinks by a fifth. Unmerged, the driver makes it. Tag 26
+// of rules_for.
+inline constexpr u64 kKeepIntCalls[] = {
+    0xc1eee35dbc50a9ef,  // compute, 64 threads; 1,672 umin clamps, 1,428 raw buffer loads, 4 texture gathers
+};
+
 // by_hash/stripped_gone.rs
 // The entries of `by_hash::STRIPPED_GONE`: data only, read by the code there (which says what
 // an entry means); not part of the translator's identity (`crate::sources`): each

@@ -1095,6 +1095,11 @@ struct Optimiser {
         bool unchanging = false;
         if (cls == Effect::Pure) {
           unchanging = (passes & kReuse) != 0;
+          // by_hash::KEEP_INT_CALLS: the integer intrinsics stay as made (an AMD compiler crash).
+          if (unchanging && (passes & kOptKeepIntCalls) != 0) {
+            const Op& op = m.insts_[i].op;
+            unchanging = !(op.kind == Op::Call && at(m.funcs_, op.code).name == "dx.op.binary.i32");
+          }
         } else if (cls == Effect::Reads) {
           unchanging = fixed.has_value() && fixed_read(i, fixed->first, fixed->second);
         }

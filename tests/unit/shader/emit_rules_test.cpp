@@ -194,6 +194,19 @@ TEST(emit_rules_for) {
     CHECK(fresh(bh::detail::rules_for_keyed(nullptr, std::nullopt, *si::program_hash(k))));
 }
 
+// KEEP_INT_CALLS: the AMD compiler crash's program is named, others are not, and the entry is in the
+// program's cache key (tag 26).
+TEST(emit_keep_int_calls_by_hash) {
+  constexpr u64 kAmdCrash = 0xc1eee35dbc50a9ef;
+  CHECK(bh::keep_int_calls_of(kAmdCrash) && !bh::keep_int_calls_of(1) && !bh::keep_int_calls_of(0));
+  const shader::NativeProgram plain = cs_program(false, {64, 1, 1});
+  std::vector<u64> tags;
+  const auto with = digest(kAmdCrash, &plain, false, &tags);
+  CHECK(has(tags, 26) && with != bh::kNoRules);
+  tags.clear();
+  CHECK(digest(1, &plain, false, &tags) == bh::kNoRules && !has(tags, 26));
+}
+
 TEST(emit_switch_values) {
   CHECK(em::parse_shader_opt(std::nullopt) == em::kOptAll);
   CHECK(em::parse_shader_opt("0") == 0 && em::parse_shader_opt(" 0x5 ") == 5 && em::parse_shader_opt("0x7f") == 0x7f);

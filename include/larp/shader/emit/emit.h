@@ -157,6 +157,9 @@ inline constexpr u32 kOptDynamicSmem = 32768;
 inline constexpr u32 kOptDefer = 65536;
 inline constexpr u32 kOptPages = 131072;
 inline constexpr u32 kOptWaves = 262144;
+// Not a pass: kOptReuse leaves `dx.op.binary.i32` calls unmerged. Set by the translation for the programs
+// by_hash::keep_int_calls_of names, never by LARP_SHADER_OPT.
+inline constexpr u32 kOptKeepIntCalls = 524288;
 
 // Two overlapping 32 KiB halves allow a fixed read up to 32 KiB from any
 // aligned base in the first half. Only publish complete 64 KiB views.

@@ -8,6 +8,7 @@
 #include <bit>
 #include <string>
 
+#include "larp/shader/emit/by_hash.h"
 #include "larp/shader/emit/emit.h"
 #include "larp/shader/emit/mesh_link.h"
 #include "larp/shader/emit/sites.h"
@@ -511,7 +512,10 @@ std::vector<u8> Shader::finish() {
   // The clean-up, before anything is declared about the code: a feature whose
   // last use it removed must not be declared (the validator compares the
   // flags with what the code uses).
-  const u32 passes = shader_opt() & (kOptModule | kOptFuse | kOptGuards | kOptZeroPair | kOptLoopTables | kOptDynamicSmem | kOptDefer);
+  u32 passes =
+      shader_opt() & (kOptModule | kOptFuse | kOptGuards | kOptZeroPair | kOptLoopTables | kOptDynamicSmem | kOptDefer);
+  // The AMD compiler crash of by_hash::KEEP_INT_CALLS.
+  if ((passes & kOptReuse) != 0 && by_hash::keep_int_calls_of(by_hash::current_hash())) passes |= kOptKeepIntCalls;
   if (passes != 0) {
     m.optimise(passes);
     const auto used = m.usage();

@@ -549,8 +549,8 @@ inline constexpr std::array<Words, 25> kTitle = {{
 void prime(ID3D12Device* device);
 // What the name of a blob takes besides its root signature: the places of its
 // samplers. Empty without samplers and where the order does not matter. For a
-// sampler not in kTitle the place is this run's own, and so is the name: a
-// later run never reads the blob. Call before the root signature is made.
+// sampler outside the fully primed table, the place and name belong to this
+// run alone. Call before the root signature is made.
 [[nodiscard]] std::vector<u8> places(ID3D12Device* device, std::span<const shader::emit::StaticSampler> samplers);
 // Whether a name `places` made on this thread since the last call holds this
 // run's own number: its blob is never read in a later run, which must not
@@ -571,20 +571,21 @@ namespace detail {
 inline constexpr u32 kGeneration = 1;
 // This run's number (16 bytes, little-endian: the low and the high half).
 using RunNumber = std::array<u64, 2>;
-// A sampler's place, with this run's number for one not in kTitle.
+// A sampler's place, with this run's number for an unverified place.
 struct Place {
   u32 place = 0;
   std::optional<RunNumber> run;
 };
 // The bytes `places` gives: "sampler places", kGeneration, then each place, followed by this run's number for
-// one not in kTitle. Nothing for no places.
+// an unverified place. Nothing for no places.
 [[nodiscard]] std::vector<u8> encode(std::span<const Place> places);
 // `places` without the device: looks each sampler up in `made` (the samplers made, by place), appends one not
 // there and calls `unlisted` with it to make it, and gives the bytes of encode. `run` is asked only for a sampler
-// whose place is not its index in kTitle.
+// whose place is not verified by the pinned table. Production passes an empty table after a failed prime.
 [[nodiscard]] std::vector<u8> places_in(std::vector<Words>& made, std::span<const Words> samplers,
                                         const std::function<RunNumber()>& run,
-                                        const std::function<void(const Words&)>& unlisted);
+                                        const std::function<void(const Words&)>& unlisted,
+                                        std::span<const Words> pinned = kTitle);
 // `prime` whatever the adapter (the tests' devices).
 void prime_ordered(ID3D12Device* device);
 }  // namespace detail

@@ -758,14 +758,30 @@ pub extern "C" fn larp_rs_pieces_classes(placed: usize, vertex: usize) {
 }
 
 unsafe fn give_u64(value: Option<u64>, out: *mut u64) -> bool {
+    if out.is_null() {
+        return false;
+    }
     match value {
         Some(v) => {
-            if !out.is_null() {
-                unsafe { *out = v };
-            }
+            unsafe { *out = v };
             true
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod give_u64_tests {
+    #[test]
+    fn success_requires_a_writable_output() {
+        assert!(!unsafe { super::give_u64(Some(42), std::ptr::null_mut()) });
+        assert!(!unsafe { super::give_u64(None, std::ptr::null_mut()) });
+
+        let mut value = 0;
+        assert!(unsafe { super::give_u64(Some(42), &mut value) });
+        assert_eq!(value, 42);
+        assert!(!unsafe { super::give_u64(None, &mut value) });
+        assert_eq!(value, 42);
     }
 }
 

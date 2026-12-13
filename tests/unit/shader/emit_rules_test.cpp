@@ -464,47 +464,51 @@ TEST(emit_mask_sift_preserves_every_lane) {
 namespace {
 // Exercise the fog tile-list bounds guard from by_hash::codes() on synthetic dispatches
 // (port of Rust crates/larp-shader/tests/fog_tile_bounds.rs, ebdec909 + 1205bba8).
-std::array<std::pair<usize, usize>, 2> fog_bounds_compares() {
+using FogCompares = std::array<std::pair<usize, usize>, 2>;
+
+// The guard's two compares as (dimension, coordinate) indices, decoded from the table's words; none (with a
+// failure recorded) when they are not the bounds check. The C++ decoder gives names and offsets only, so the
+// VOPC operands are read from the word: src0 bits 0..8 (an SGPR below 106), vsrc1 bits 9..16.
+std::optional<FogCompares> fog_bounds_compares() {
   std::span<const u32> guard;
   for (const bh::Code& c : bh::codes()) {
-    if (c.fnv == 0x344d'95a2'00f6'26b7 && c.from == 0x750) {
+    if (c.len == 2240 && c.fnv == 0x344d'95a2'00f6'26b7 && c.from == 0x750) {
       guard = c.words;
       break;
     }
   }
-  REQUIRE(!guard.empty());
+  CHECK(guard.size() == 3);
+  if (guard.size() != 3) return std::nullopt;
   constexpr usize kEnd = 0x7b4 - 0x750;
   std::vector<u32> code(kEnd / 4 + 1, 0xbf81'0000u);
   std::copy(guard.begin(), guard.end(), code.begin());
   std::vector<u8> bytes(code.size() * 4);
   std::memcpy(bytes.data(), code.data(), bytes.size());
   const auto ins = shader::gfx10::decode(bytes);
-  REQUIRE(ins.has_value());
-  REQUIRE(ins->size() == 5);
+  CHECK(ins.has_value() && ins->size() == 5);
+  if (!ins || ins->size() != 5) return std::nullopt;
   CHECK((*ins)[2].name() == "s_cbranch_execz");
   CHECK((*ins)[3].offset == guard.size() * 4);
   CHECK((*ins)[4].offset == kEnd);
-
-  std::array<std::pair<usize, usize>, 2> out{};
+  FogCompares out{};
   for (usize i = 0; i < 2; ++i) {
-    CHECK((*ins)[i].name() == "v_cmpx_gt_u32");
-    const auto fields = (*ins)[i].fields(false);
-    const auto* valu = std::get_if<shader::gfx10::ValuFields>(&fields);
-    REQUIRE(valu != nullptr);
-    REQUIRE(valu->src.size() == 2);
-    const auto* scalar = std::get_if<shader::gfx10::ScalarOperand>(&valu->src[0]);
-    const auto* vector = std::get_if<shader::gfx10::VectorOperand>(&valu->src[1]);
-    REQUIRE(scalar != nullptr && vector != nullptr);
-    const usize dimension = scalar->code == 12 ? 0 : (scalar->code == 13 ? 1 : 99);
-    const usize coordinate = vector->reg == 0 ? 0 : (vector->reg == 5 ? 1 : 99);
-    REQUIRE(dimension < 2 && coordinate < 2);
+    const auto& in = (*ins)[i];
+    CHECK(in.name() == "v_cmpx_gt_u32");
+    CHECK(in.words.size() == 1);
+    if (in.name() != "v_cmpx_gt_u32" || in.words.size() != 1) return std::nullopt;
+    const u32 src0 = in.words[0] & 0x1ffu;
+    const u32 vsrc1 = (in.words[0] >> 9) & 0xffu;
+    const usize dimension = src0 == 12 ? 0 : (src0 == 13 ? 1 : 99);   // s12 width, s13 height
+    const usize coordinate = vsrc1 == 0 ? 0 : (vsrc1 == 5 ? 1 : 99);  // v0 x, v5 y
+    CHECK(dimension < 2 && coordinate < 2);
+    if (dimension >= 2 || coordinate >= 2) return std::nullopt;
     out[i] = {dimension, coordinate};
   }
   return out;
 }
 
 std::optional<std::array<bool, 4>> fog_append_lanes(
-    const std::array<std::pair<usize, usize>, 2>& compares,
+    const FogCompares& compares,
     const std::array<u32, 2>& size,
     const std::array<std::array<u32, 2>, 4>& tiles) {
   std::array<bool, 4> exec{true, true, true, true};
@@ -520,7 +524,9 @@ std::optional<std::array<bool, 4>> fog_append_lanes(
 
 TEST(partial_fog_groups_only_reserve_visible_tiles) {
   constexpr std::array<u32, 5> kSizes{1, 2, 159, 160, 161};
-  const auto compares = fog_bounds_compares();
+  const auto found = fog_bounds_compares();
+  REQUIRE(found.has_value());
+  const FogCompares compares = *found;
   for (const u32 width : kSizes) {
     for (const u32 height : kSizes) {
       const std::array<u32, 2> size{width, height};
@@ -561,7 +567,9 @@ TEST(partial_fog_groups_only_reserve_visible_tiles) {
 }
 
 TEST(fog_guard_checks_unsigned_coordinates_before_append) {
-  const auto compares = fog_bounds_compares();
+  const auto found = fog_bounds_compares();
+  REQUIRE(found.has_value());
+  const FogCompares compares = *found;
   constexpr u32 kMax = std::numeric_limits<u32>::max();
   constexpr u32 kSign = 1u << 31;
   constexpr u32 kI32Max = static_cast<u32>(std::numeric_limits<i32>::max());
@@ -571,8 +579,8 @@ TEST(fog_guard_checks_unsigned_coordinates_before_append) {
       for (usize i = 0; i < 4; ++i) tiles[i][axis] = values[i];
       return tiles;
     };
-    CHECK(fog_append_lanes(compares, {160, 160}, tiles_at({159, 160, kMax, kSign})) ==
-          std::optional<std::array<bool, 4>>({true, false, false, false}));
+    CHECK((fog_append_lanes(compares, {160, 160}, tiles_at({159, 160, kMax, kSign})) ==
+          std::optional<std::array<bool, 4>>({true, false, false, false})));
 
     struct Case {
       u32 bound;
@@ -599,8 +607,10 @@ TEST(largest_fog_grid_keeps_both_lists_addressable) {
   constexpr u32 kMax = std::numeric_limits<u32>::max();
   const std::array<std::array<u32, 2>, 4> tiles{
       std::array<u32, 2>{kLast, kLast}, {kAxis, kLast}, {kLast, kAxis}, {kMax, kLast}};
-  CHECK(fog_append_lanes(fog_bounds_compares(), {kAxis, kAxis}, tiles) ==
-        std::optional<std::array<bool, 4>>({true, false, false, false}));
+  const auto found = fog_bounds_compares();
+  REQUIRE(found.has_value());
+  CHECK((fog_append_lanes(*found, {kAxis, kAxis}, tiles) ==
+        std::optional<std::array<bool, 4>>({true, false, false, false})));
   constexpr i64 kStride = static_cast<i64>(kAxis) * kAxis;
   CHECK(kStride == 4'194'304);
   CHECK(kStride + (kStride - 1) == 8'388'607);

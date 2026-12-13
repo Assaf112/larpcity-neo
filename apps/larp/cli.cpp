@@ -104,6 +104,24 @@ std::expected<InspectArgs, std::string> inspect(std::span<const std::string> arg
 
 }  // namespace
 
+Level parse_log_level(std::string_view rest) noexcept {
+  while (!rest.empty()) {
+    const usize comma = rest.find(',');
+    std::string_view part = rest.substr(0, comma);
+    rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+    // cmd keeps the space before `&&` (`set LARP_LOG=debug && larp`): a
+    // level with spaces around it is still that level (upstream #5312).
+    while (!part.empty() && (part.front() == ' ' || part.front() == '\t')) part.remove_prefix(1);
+    while (!part.empty() && (part.back() == ' ' || part.back() == '\t')) part.remove_suffix(1);
+    if (part == "error") return Level::Error;
+    if (part == "warn") return Level::Warn;
+    if (part == "info") return Level::Info;
+    if (part == "debug") return Level::Debug;
+    if (part == "trace") return Level::Trace;
+  }
+  return Level::Info;
+}
+
 std::optional<u64> parse_budget_mb(std::string_view value) noexcept {
   // As Rust's `u64::from_str`: digits, with one `+` allowed before them.
   if (value.starts_with('+')) value.remove_prefix(1);

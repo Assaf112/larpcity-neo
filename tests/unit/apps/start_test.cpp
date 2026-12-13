@@ -7,6 +7,7 @@
 #include <fstream>
 
 #include "check.h"
+#include "../../../apps/larp/cli.h"
 #include "../../../apps/larp/start.h"
 #include "larp/hle/settings.h"
 #include "larp/hle/modules/gameinput/controls.h"
@@ -286,4 +287,13 @@ TEST(start_residency_priority_follows_the_card_only_when_asked_and_unset) {
     CHECK(!card->name.empty());
     CHECK(card->vendor != 0);
   }
+}
+
+TEST(start_log_level_tolerates_cmd_whitespace) {
+  CHECK(app::parse_log_level("debug ") == Level::Debug);
+  CHECK(app::parse_log_level("\t gpu=error ,\t warn\t, trace") == Level::Warn);
+  CHECK(app::parse_log_level(" ,invalid, error ,debug") == Level::Error);
+  CHECK(app::parse_log_level("gpu=debug, trace,debug") == Level::Trace);
+  CHECK(app::parse_log_level(" \t, gpu=trace ,  ") == Level::Info);
+  CHECK(app::parse_log_level("") == Level::Info);
 }

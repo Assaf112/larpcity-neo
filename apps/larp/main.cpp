@@ -57,26 +57,7 @@ void init_logging() {
   options.cap = Level::Info;
   char value[256] = {};
   const DWORD n = GetEnvironmentVariableA("LARP_LOG", value, sizeof value);
-  if (n > 0 && n < sizeof value) {
-    std::string_view rest(value, n);
-    while (!rest.empty()) {
-      const usize comma = rest.find(',');
-      std::string_view part = rest.substr(0, comma);
-      rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
-      // cmd keeps the space before `&&` (`set LARP_LOG=debug && larp`): a
-      // level with spaces around it is still that level (upstream #5312).
-      while (!part.empty() && (part.front() == ' ' || part.front() == '\t')) part.remove_prefix(1);
-      while (!part.empty() && (part.back() == ' ' || part.back() == '\t')) part.remove_suffix(1);
-      if (part.find('=') != std::string_view::npos) continue;
-      if (part == "error") options.cap = Level::Error;
-      else if (part == "warn") options.cap = Level::Warn;
-      else if (part == "info") options.cap = Level::Info;
-      else if (part == "debug") options.cap = Level::Debug;
-      else if (part == "trace") options.cap = Level::Trace;
-      else continue;
-      break;
-    }
-  }
+  if (n > 0 && n < sizeof value) options.cap = app::parse_log_level({value, n});
   log_init(options);
 }
 

@@ -28,6 +28,9 @@ pub struct MipRange {
 /// `mips::hand_out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_mips_hand_out(range: *const MipRange) -> u64 {
+    if range.is_null() {
+        return 0;
+    }
     // SAFETY: the caller's range, readable for the call.
     let r = unsafe { &*range };
     mips::hand_out(&mips::Range {
@@ -58,6 +61,9 @@ pub struct MipLoaded {
 /// `mips::hand_out_loaded`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_mips_hand_out_loaded(loaded: *const MipLoaded) -> u64 {
+    if loaded.is_null() {
+        return 0;
+    }
     // SAFETY: the caller's structure, readable for the call.
     let l = unsafe { &*loaded };
     mips::hand_out_loaded(&mips::Loaded {
@@ -124,6 +130,9 @@ pub extern "C" fn larp_rs_mips_field_names(handle: u64, names: bool) {
 /// description (16 dwords), and the title's descriptor slot.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_mips_view(resource: *const u32, desc: *const u32, slot: u64) {
+    if resource.is_null() || desc.is_null() {
+        return;
+    }
     // SAFETY: by the caller, as `mips::view`.
     unsafe { mips::view(resource.cast(), desc.cast(), slot) };
 }
@@ -149,6 +158,9 @@ enum Kept {
 }
 
 unsafe fn give_image(image: Option<mips::CpuImage>, out: *mut MipBytes) -> bool {
+    if out.is_null() {
+        return false;
+    }
     let Some(image) = image else { return false };
     let given = MipBytes {
         token: std::ptr::null_mut(),
@@ -181,6 +193,9 @@ pub unsafe extern "C" fn larp_rs_mips_level_image(handle: u64, level: u32, out: 
 /// `mips::memory_start`: false for none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_mips_memory_start(handle: u64, len: usize, out: *mut MipBytes) -> bool {
+    if out.is_null() {
+        return false;
+    }
     let Some(bytes) = mips::memory_start(handle, len) else { return false };
     let (at, len) = (bytes.as_ptr(), bytes.len());
     let token = Box::into_raw(Box::new(Kept::Bytes(bytes)));
@@ -194,6 +209,9 @@ pub unsafe extern "C" fn larp_rs_mips_memory_start(handle: u64, len: usize, out:
 /// always with the pinned source, which keeps none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_mips_placed_row_prefix(handle: u64, len: usize, out: *mut MipBytes) -> bool {
+    if out.is_null() {
+        return false;
+    }
     #[cfg(feature = "release-src")]
     {
         let Some(bytes) = mips::placed_row_prefix(handle, len) else { return false };
@@ -215,5 +233,28 @@ pub unsafe extern "C" fn larp_rs_mips_bytes_free(token: *mut std::ffi::c_void) {
     if !token.is_null() {
         // SAFETY: a token one of the functions above made, given back once.
         drop(unsafe { Box::from_raw(token.cast::<Kept>()) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_mip_structures_are_refused() {
+        assert_eq!(unsafe { larp_rs_mips_hand_out(std::ptr::null()) }, 0);
+        assert_eq!(unsafe { larp_rs_mips_hand_out_loaded(std::ptr::null()) }, 0);
+        let desc = [0u32; 16];
+        unsafe { larp_rs_mips_view(std::ptr::null(), std::ptr::null(), 0) };
+        unsafe { larp_rs_mips_view(desc.as_ptr(), std::ptr::null(), 0) };
+        unsafe { larp_rs_mips_view(std::ptr::null(), desc.as_ptr(), 0) };
+    }
+
+    #[test]
+    fn null_mip_outputs_are_refused() {
+        assert!(!unsafe { larp_rs_mips_cpu_image(0, std::ptr::null_mut()) });
+        assert!(!unsafe { larp_rs_mips_level_image(0, 0, std::ptr::null_mut()) });
+        assert!(!unsafe { larp_rs_mips_memory_start(0, 0, std::ptr::null_mut()) });
+        assert!(!unsafe { larp_rs_mips_placed_row_prefix(0, 0, std::ptr::null_mut()) });
     }
 }

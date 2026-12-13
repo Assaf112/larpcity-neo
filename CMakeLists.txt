@@ -946,10 +946,16 @@ if(LARP_TESTS)
     -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffGolden.cmake)
   # The same 500 cases lowered as on an NVIDIA host (Neo patch upstream/0105: graphics stages add the host's zero
   # dword to their user-data rows), against the patched Rust.
-  add_test(NAME refdiff_translate_nvidia COMMAND ${CMAKE_COMMAND} -E env LARP_REFDIFF_HOST_NVIDIA=1 ${CMAKE_COMMAND}
+  # Preserve the original container layout for the Rust comparison.
+  add_test(NAME refdiff_translate_nvidia COMMAND ${CMAKE_COMMAND} -E env LARP_REFDIFF_HOST_NVIDIA=1 LARP_DXIL_LAYOUT=original ${CMAKE_COMMAND}
     -DREFDIFF=$<TARGET_FILE:refdiff> -DMODE=translate "-DARGS=\"${PROJECT_SOURCE_DIR}/tests/unit/translate_cases_500.txt\""
     -DOUT=${PROJECT_BINARY_DIR}/translate_nvidia_out.txt -DGOLDEN=${PROJECT_SOURCE_DIR}/tests/unit/translate_nvidia_golden.txt
     -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffGolden.cmake)
+  # Run the same cases with the native layout policy, including the mixed 64-lane profile.
+  add_test(NAME refdiff_translate_nvidia_wave64 COMMAND ${CMAKE_COMMAND} -E env LARP_REFDIFF_HOST_NVIDIA=1 --unset=LARP_DXIL_LAYOUT ${CMAKE_COMMAND}
+    -DREFDIFF=$<TARGET_FILE:refdiff> -DMODE=translate "-DARGS=\"${PROJECT_SOURCE_DIR}/tests/unit/translate_cases_500.txt\""
+    -DOUT=${PROJECT_BINARY_DIR}/translate_nvidia_wave64_out.txt -DGOLDEN=${PROJECT_SOURCE_DIR}/tests/unit/translate_nvidia_golden.txt
+    -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffWave64.cmake)
   # Neo patch upstream/0101's shapes (the Rust's `refdiff translate-gen-rcp 400 1`, gpu-switch's harness): a v_rcp_f32
   # with 0-2 float operations, selects, an if or a loop, then a rounding or not, so lower's rcp_quantized and
   # rcp_rounded are reached; translated and lowered against the patched Rust.

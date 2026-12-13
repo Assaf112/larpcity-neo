@@ -390,12 +390,18 @@ void say_figures() {
   const Spent::Taken worker = g_figures.worker.take();
   const Spent::Taken waited = g_figures.waited.take();
   const u64 held = g_figures.held.exchange(0, std::memory_order_relaxed);
-  log_text(Level::Info, "dsp",
-           std::format("audio DSP: {:.0f} s: {} blocks; on the caller's thread {:.2f} ms a second (longest call {:.0f} "
-                       "us); on the worker {:.2f} ms a second over {} blocks (longest {:.0f} us), queued {:.0f} us "
-                       "before starting on average (longest {:.0f} us); a submit waited for the worker {} times",
-                       seconds, caller.count, caller.ms() / seconds, caller.longest_us(), worker.ms() / seconds,
-                       worker.count, worker.longest_us(), waited.mean_us(), waited.longest_us(), held));
+  // Keep the periodic report off the file and stderr locks. One extra
+  // byte lets the queue detect overflow instead of accepting a partial line.
+  static LogSite site{"dsp", "", Level::Info, 0, 0};
+  char text[kMaxQueuedText + 1];
+  const auto line = std::format_to_n(
+      text, sizeof text,
+      "audio DSP: {:.0f} s: {} blocks; on the caller's thread {:.2f} ms a second (longest call {:.0f} "
+      "us); on the worker {:.2f} ms a second over {} blocks (longest {:.0f} us), queued {:.0f} us "
+      "before starting on average (longest {:.0f} us); a submit waited for the worker {} times",
+      seconds, caller.count, caller.ms() / seconds, caller.longest_us(), worker.ms() / seconds,
+      worker.count, worker.longest_us(), waited.mean_us(), waited.longest_us(), held);
+  log_queued_text(site, std::string_view(text, line.out));
 }
 
 }  // namespace

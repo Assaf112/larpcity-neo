@@ -96,6 +96,15 @@ inline void log_emit_list(LogSite& site, std::initializer_list<LogArg> args) noe
   log_emit(site, std::span<const LogArg>(args.begin(), args.size()));
 }
 
+// A preformatted line for a latency-sensitive caller. The site must have
+// static storage. Copies the message before returning, using the space for
+// text arguments. An oversized line is replaced with a visible diagnostic.
+// An empty line uses site.message. Honors the level cap without a token
+// bucket, skips an inactive logger and counts a full queue as a drop.
+// As for log_emit, finish producers before calling log_shutdown.
+inline constexpr usize kMaxQueuedText = kMaxArgs * kMaxText;
+void log_queued_text(LogSite& site, std::string_view text) noexcept;
+
 // A line whose module and text are made at run time (the Rust GPU layer's
 // `tracing` lines, larp/ffi/rust_gpu.h): same line form and level cap as a
 // site's record, no token bucket. Written by the caller, not through the

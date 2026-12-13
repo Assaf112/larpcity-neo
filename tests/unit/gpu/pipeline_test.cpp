@@ -1759,6 +1759,32 @@ TEST(gpu_pipeline_make_policies) {
   CHECK(d::parse_leave_out(std::nullopt).first.empty() && d::parse_leave_out(" , ").second.empty());
 }
 
+TEST(gpu_pipeline_without_workers_hands_off_warmup_to_the_first_draw) {
+  using namespace pl::make;
+  for (bool defer : {false, true}) {
+    const auto p = pending("pixel", "warmer handed back first");
+    REQUIRE(p->claim_inline());
+    REQUIRE(p->release_if_unasked(false, defer));
+    p->asked.store(7);
+    REQUIRE(p->claim_inline());
+    CHECK(p->queue_state.load() == kMaking);
+    CHECK(!p->claim_inline());
+    CHECK(!p->release_if_unasked(false, defer));
+
+    const auto q = pending("pixel", "first draw arrived during warmup");
+    REQUIRE(q->claim_inline());
+    q->asked.store(7);
+    CHECK(!q->claim_inline());
+    CHECK(!q->release_if_unasked(false, defer));
+    CHECK(q->queue_state.load() == kMaking);
+  }
+
+  const auto queued = pending("pixel", "an existing queue owns this request");
+  queued->queue_state.store(kRequested);
+  CHECK(!queued->claim_inline());
+  CHECK(queued->queue_state.load() == kRequested);
+}
+
 TEST(gpu_pipeline_family_selection_revisits_only_deferred_blobs) {
   using namespace pl::make;
   namespace d = pl::make::detail;

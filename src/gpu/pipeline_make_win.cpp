@@ -1031,7 +1031,7 @@ void start(const std::shared_ptr<Pending>& p, u8 priority) {
   // release the pipeline it is making (Pending::make).
   if (priority != kRequested && p->queue_state.load(kRelaxed) >= priority) return;
   if (!workers()) {
-    if (p->queue_state.exchange(kMaking, kRelaxed) == kNotQueued) p->make();
+    if (p->claim_inline()) p->make();
     return;
   }
   State& s = state();
@@ -1661,6 +1661,15 @@ bool Pending::lasting() const noexcept {
   return computes() || std::ranges::any_of(shaders, [](const auto& s) {
            return std::ranges::find(kBakePixelShaders, std::string_view(s->hash)) != kBakePixelShaders.end();
          });
+}
+
+bool Pending::claim_inline() {
+  // A first draw can arrive after the warmer checked asked, but before
+  // it resets kMaking. Waiting for that handoff prevents a lost request.
+  std::lock_guard lock(state().queue_mu);
+  if (queue_state.load(kRelaxed) != kNotQueued) return false;
+  queue_state.store(kMaking, kRelaxed);
+  return true;
 }
 
 bool Pending::select_family() {

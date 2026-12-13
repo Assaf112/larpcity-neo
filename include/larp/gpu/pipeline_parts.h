@@ -746,6 +746,9 @@ class Pending {
   // answer); a graphics pipeline nothing has asked for is released, its blob
   // on disk, and stands as not queued again.
   void make();
+  // When no workers could start, claim an idle entry under the same lock
+  // used to hand it back after warmup. The caller makes it outside the lock.
+  [[nodiscard]] bool claim_inline();
   // Leaves a disk-warmed pipeline available to be queued by its first draw
   // (under the queue's lock); whether it did: not one kept resident, nor one
   // asked for.

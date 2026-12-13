@@ -1,10 +1,11 @@
 // GFX10 decoding paths random words rarely reach: far jumps, branches,
 // branches into instructions, data after the program.
+#include "larp/shader/gfx10.h"
+
 #include <cstring>
 #include <vector>
 
 #include "check.h"
-#include "larp/shader/gfx10.h"
 
 using namespace larp;
 namespace g = larp::shader::gfx10;
@@ -22,8 +23,8 @@ std::vector<usize> offsets(const std::vector<g::Instruction>& list) {
 }
 // SOP1 s_getpc_b64 s[4:5]; SOP2 s_add_u32 s4, s4, lit; s_sub_u32 s4, s4, lit;
 // s_addc_u32 s5, s5, 0; SOP1 s_setpc_b64 s[4:5]; SOPP.
-constexpr u32 kGetpc = 0xBE84'1F00, kAdd = 0x8004'FF04, kSub = 0x8084'FF04, kAddc = 0x8205'8005,
-              kSetpc = 0xBE80'2004, kEnd = 0xBF81'0000, kData = 0xFFFF'FFFF;
+constexpr u32 kGetpc = 0xBE84'1F00, kAdd = 0x8004'FF04, kSub = 0x8084'FF04, kAddc = 0x8205'8005, kSetpc = 0xBE80'2004,
+              kEnd = 0xBF81'0000, kData = 0xFFFF'FFFF;
 using Offsets = std::vector<usize>;
 }  // namespace
 
@@ -97,7 +98,8 @@ TEST(gfx10_sp3_text) {
   CHECK(g::text(g::Instruction{0, g::Encoding::Sopp, 1, {kEnd}}, false) == "s_endpgm");
   CHECK(g::operand_text(g::Operand::scalar(106, 2)) == "vcc" && g::operand_text(g::Operand::scalar(4, 4)) == "s[4:7]");
   CHECK(g::operand_text(g::Operand::vector(2, 3)) == "v[2:4]" && g::operand_text(g::Operand::constant(240)) == "0.5");
-  CHECK(g::operand_text(g::Operand::constant(193)) == "-1" && g::operand_text(g::Operand::attr(3, 1, false)) == "attr3.y");
+  CHECK(g::operand_text(g::Operand::constant(193)) == "-1" &&
+        g::operand_text(g::Operand::attr(3, 1, false)) == "attr3.y");
 }
 
 // gfx10/mod.rs scan_features_detects_bvh_perm_movrel_and_backward_branch_fail_closed (Neo patch upstream/0108).
@@ -109,8 +111,9 @@ TEST(gfx10_scan_features) {
   CHECK(g::scan_features(bytes({0x7E00'0000u | (0x43u << 9) | 256, 0xBF81'0000})) == (F{false, true, false}));
   CHECK(g::scan_features(bytes({0xF000'0000u | (0x67u << 18) | 1, 0, 0xBF81'0000})) == (F{true, false, false}));
   // s_setpc_b64 reached before the s_getpc_b64 and add that make it a far jump back.
-  const auto far_back = bytes({0xBF84'0001, 0xBF82'0003, 0xBE80'0000u | (2u << 16) | (0x1Fu << 8),
-                               0x8000'0000u | (2u << 16) | (0xFFu << 8) | 2, static_cast<u32>(-8), 0xBE80'0000u | (0x20u << 8) | 2});
+  const auto far_back =
+      bytes({0xBF84'0001, 0xBF82'0003, 0xBE80'0000u | (2u << 16) | (0x1Fu << 8),
+             0x8000'0000u | (2u << 16) | (0xFFu << 8) | 2, static_cast<u32>(-8), 0xBE80'0000u | (0x20u << 8) | 2});
   CHECK(g::decode(far_back).has_value());
   CHECK(g::scan_features(far_back) == (F{false, false, true}));
   // Fail-closed.
@@ -121,4 +124,46 @@ TEST(gfx10_scan_features) {
   const auto overlap = bytes({0xBF84'0001, 0x8000'0000u | (2u << 16) | (0xFFu << 8) | 2, 0xBF81'0000, 0xBF81'0000});
   CHECK(!g::decode(overlap).has_value());
   CHECK(g::scan_features(overlap) == F::all());
+}
+
+TEST(gfx10_consteval_dispatch_and_traits) {
+  // Dense table bounds, promoted VOP3 subranges, unallocated gaps, and Exp.
+  CHECK(g::name(g::Encoding::Exp, 0) == std::optional<std::string_view>("exp"));
+  CHECK(g::name(g::Encoding::Exp, 0xFFFF) == std::optional<std::string_view>("exp"));
+  CHECK(g::name(g::Encoding::Sop2, 0x36) == std::optional<std::string_view>("s_mul_hi_i32"));
+  CHECK(!g::name(g::Encoding::Sop2, 0x37) && !g::name(g::Encoding::Sop2, 0xFFFF));
+  CHECK(g::name(g::Encoding::Vop3, 0xFF) == g::name(g::Encoding::Vopc, 0xFF));
+  CHECK(g::name(g::Encoding::Vop3, 0x13C) == g::name(g::Encoding::Vop2, 0x3C));
+  CHECK(g::name(g::Encoding::Vop3, 0x180 + 0x68) == g::name(g::Encoding::Vop1, 0x68));
+  CHECK(!g::name(g::Encoding::Vop3, 0x13F) && !g::name(g::Encoding::Vop3, 0x380) && !g::name(g::Encoding::Vop3, 0x400));
+
+  // Implied extra-dword traits: VOP2 madmk/fmaak/fmamk_f16 and SOPK s_setreg_imm32_b32 vs s_setreg_b32.
+  const auto extra_ops = g::decode(bytes({
+      (0x20u << 25) | 256u,
+      0x3F80'0000u,  // v_madmk_f32 v0, v0, lit, v0 (2 dwords without src0==0xFF)
+      (0x2Du << 25) | 256u,
+      0x4000'0000u,  // v_fmaak_f32 (2 dwords)
+      (0x37u << 25) | 256u,
+      0x0000'3C00u,                  // v_fmamk_f16 (2 dwords)
+      0xB000'0000u | (0x13u << 23),  // s_setreg_b32 (1 dword)
+      0xB000'0000u | (0x15u << 23),
+      0x1234'5678u,  // s_setreg_imm32_b32 (2 dwords)
+      kEnd,
+  }));
+  REQUIRE(extra_ops.has_value());
+  CHECK(offsets(*extra_ops) == (Offsets{0, 8, 16, 24, 28, 36}));
+  CHECK((*extra_ops)[3].words.size() == 1 && (*extra_ops)[4].words.size() == 2);
+
+  // Stop variants, SOPK s_call_b64 branch, and VOP3-promoted v_movreld_b32 feature flag.
+  for (u32 stop_op : {0x1u, 0x1Bu, 0x1Eu, 0x1Fu}) {
+    const auto stopped = g::decode(bytes({0xBF80'0000u | (stop_op << 16), kData}));
+    REQUIRE(stopped.has_value());
+    CHECK(stopped->size() == 1);
+  }
+  const auto call = g::decode(bytes({0xB000'0001u | (0x16u << 23) /* s_call_b64 +1 */, kEnd, kEnd}));
+  REQUIRE(call.has_value());
+  CHECK(offsets(*call) == (Offsets{0, 4, 8}));
+
+  const auto vop3_movrel = bytes({0xD400'0000u | ((0x180u + 0x42u) << 16), 256u, kEnd});
+  CHECK(g::scan_features(vop3_movrel) == (g::CodeFeatures{false, true, false}));
 }

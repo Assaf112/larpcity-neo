@@ -967,6 +967,9 @@ TEST(gpu_pipeline_warm_manifest) {
   REQUIRE(env.size() == 4);
   CHECK(env[0].first == "LARP_PRELOADX" && env[1].first == "LARP_SHADER_REPLACE" &&
         env[2].first == "Larp_Pipeline_Blobs" && env[3].first == "VKD3D_CONFIG");
+  CHECK(!mf::detail::affects_blobs("LARP_COMMITTED_GUARD"));
+  CHECK(!mf::detail::affects_blobs("larp_committed_guard"));
+  CHECK(mf::detail::affects_blobs("LARP_COMMITTED_GUARD_EXTRA"));
   for (const std::string_view input : shader::kSwitches) CHECK(mf::detail::affects_blobs(input));
   CHECK(mf::detail::affects_blobs("LARP_SHADER_REPLACE") && mf::detail::affects_blobs("LARP_PIPELINE_BLOBS"));
   CHECK(!mf::detail::affects_blobs("LARP_TRACY_FINE") && !mf::detail::affects_blobs("LARP_TRACY_WAIT"));

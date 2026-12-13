@@ -28,4 +28,17 @@ std::vector<bitcode::V> emit_trace_ray_inline(shader::Shader& s, usize block, bi
                                               bitcode::V tmin, std::array<bitcode::V, 3> direction,
                                               bitcode::V tmax);
 
+namespace lower::detail {
+
+// Values for end_guarded, paired with their defaults outside the trace.
+// A plain query joins an invalid ray, a miss and a hit. A query with a
+// candidate loop already runs inside the trace guard and joins at block.
+using RayAnswers = std::vector<std::pair<bitcode::V, bitcode::V>>;
+[[nodiscard]] RayAnswers ray_result(shader::Shader& s, usize start, usize done, usize join, bitcode::V rq,
+                                    bitcode::V hit, bitcode::V fls, bitcode::V no_t, bool needs_t, bool guarded);
+[[nodiscard]] RayAnswers committed_result(shader::Shader& s, usize& block, bitcode::V rq, bitcode::V hit,
+                                          bool needs_bary, bool guarded);
+
+}  // namespace lower::detail
+
 }  // namespace larp::shader::emit

@@ -86,6 +86,30 @@ V Lower::output(const ir::Inst& inst, u8 reg, Meaning meaning, V hit, std::optio
   }
 }
 
+// A triangle hit alone may read CommittedRayT on Intel Xe2. A status-only
+// query needs no split. Preserve the original unguarded instruction order.
+detail::RayAnswers detail::ray_result(Shader& s, usize start, usize done, usize join, V rq, V hit, V fls, V no_t,
+                                      bool needs_t, bool guarded) {
+  const bool split = needs_t && guarded;
+  const V yes = split ? s.m.bool_const(true) : hit;
+  const usize read = split ? s.m.new_block() : done;
+  if (split) s.m.terminate(done, Term::cond_br(hit, read, join));
+  std::optional<V> t;
+  if (needs_t) t = s.op(read, "rayQuery_StateScalar.f32", Attr::ReadOnly, s.t.f32, 200, {rq});
+  s.m.terminate(read, Term::br(join));
+  const auto merge = [&](V value, V miss) {
+    const V phi = s.m.phi(join, s.m.type_of(miss));
+    if (split)
+      s.m.set_phi(phi, {{value, read}, {miss, done}, {miss, start}});
+    else
+      s.m.set_phi(phi, {{value, done}, {miss, start}});
+    return phi;
+  };
+  RayAnswers values{{merge(yes, fls), fls}};
+  if (t) values.push_back({merge(*t, no_t), no_t});
+  return values;
+}
+
 // The query of site `s` in the lanes `guard` lets through (`Traced`). Ends in a block
 // of its own (`cur_`).
 Traced Lower::ray_query(const ir::Inst& inst, Synthetic s, const sites::Site& site, std::optional<V> guard) {
@@ -94,7 +118,6 @@ Traced Lower::ray_query(const ir::Inst& inst, Synthetic s, const sites::Site& si
   std::array<V, 3> origin = r.origin, direction = r.direction;
   auto i1 = s_.t.i1;
   auto i32t = s_.t.i32;
-  auto f32t = s_.t.f32;
   V fls = s_.m.bool_const(false);
   V no_t = s_.m.f32_const(0);
   auto gate = begin_guarded(guard);
@@ -118,23 +141,12 @@ Traced Lower::ray_query(const ir::Inst& inst, Synthetic s, const sites::Site& si
   // (COMMITTED_TRIANGLE_HIT)
   V one = s_.m.i32_const(1);
   V hit = s_.m.cmp(done, pred::kEq, status, one);
-  // (CommittedRayT)
-  std::optional<V> t;
-  if (site.needs_t()) t = s_.op(done, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, {rq});
-  s_.m.terminate(done, Term::br(join));
+  const auto values = detail::ray_result(s_, c, done, join, rq, hit, fls, no_t, site.needs_t(), committed_guard());
   cur_ = join;
-  V phi = s_.m.phi(join, i1);
-  s_.m.set_phi(phi, {{hit, done}, {fls, c}});
-  std::vector<std::pair<V, V>> values{{phi, fls}};
-  if (t) {
-    V phi_t = s_.m.phi(join, f32t);
-    s_.m.set_phi(phi_t, {{*t, done}, {no_t, c}});
-    values.push_back({phi_t, no_t});
-  }
   std::vector<V> out = end_guarded(gate, values);
   Traced traced;
   traced.hit = out[0];
-  if (t) traced.t = out[1];
+  if (site.needs_t()) traced.t = out[1];
   return traced;
 }
 
@@ -344,7 +356,7 @@ void Lower::ray_proceed(const ir::Inst& inst, Synthetic s) {
 
 // The field registers' values from the query's getters (`committed`: the committed
 // hit's, else the candidate's), in `sites::field_slot` order, in block `c`.
-std::vector<V> Lower::query_fields(usize c, V rq, bool committed) {
+static std::vector<V> query_fields(Shader& s_, usize c, V rq, bool committed) {
   auto i32t = s_.t.i32;
   // (Candidate / Committed InstanceID, InstanceContributionToHitGroupIndex,
   // InstanceIndex, GeometryIndex, PrimitiveIndex)
@@ -365,7 +377,7 @@ std::vector<V> Lower::query_fields(usize c, V rq, bool committed) {
 }
 
 // The triangle's barycentrics (`committed`: the committed hit's), in block `c`.
-std::array<V, 2> Lower::query_barycentrics(usize c, V rq, bool committed) {
+static std::array<V, 2> query_barycentrics(Shader& s_, usize c, V rq, bool committed) {
   auto f32t = s_.t.f32;
   u32 op = committed ? 194 : 193;
   V i = s_.m.i8_const(0);
@@ -402,7 +414,7 @@ void Lower::ray_candidate(const ir::Inst& inst, usize b, usize i, Synthetic s, c
     any_bary = any_bary || o.meaning == Meaning::BaryI || o.meaning == Meaning::BaryJ;
   }
   std::optional<std::array<V, 2>> bary;
-  if (any_bary) bary = query_barycentrics(c, rq, false);
+  if (any_bary) bary = query_barycentrics(s_, c, rq, false);
   std::vector<ir::Reg> regs;
   std::vector<std::pair<V, V>> values;
   for (const sites::Output& o : body.candidates) {
@@ -428,7 +440,7 @@ void Lower::ray_candidate(const ir::Inst& inst, usize b, usize i, Synthetic s, c
     // (the Rust zips the field registers with the getters' values: the registers are made
     // first, and no more values are kept than there are registers)
     std::vector<ir::Reg> field_regs = s.candidate_fields();
-    std::vector<V> fields = query_fields(c, rq, false);
+    std::vector<V> fields = query_fields(s_, c, rq, false);
     for (usize n = 0; n < field_regs.size() && n < fields.size(); ++n) {
       regs.push_back(field_regs[n]);
       values.push_back({fields[n], zero});
@@ -467,14 +479,47 @@ void Lower::ray_commit(const ir::Inst& inst, usize b, usize i, Synthetic s, cons
   cur_ = join;
 }
 
+// Only the hit block reads the committed fields. The comparison dominates
+// both paths, so it needs no phi until the caller closes the outer guard.
+detail::RayAnswers detail::committed_result(Shader& s, usize& block, V rq, V hit, bool needs_bary, bool guarded) {
+  const usize status = block;
+  const usize read = guarded ? s.m.new_block() : status;
+  const usize join = guarded ? s.m.new_block() : status;
+  if (guarded) s.m.terminate(status, Term::cond_br(hit, read, join));
+  const V t = s.op(read, "rayQuery_StateScalar.f32", Attr::ReadOnly, s.t.f32, 200, {rq});
+  const V front = s.op(read, "rayQuery_StateScalar.i1", Attr::ReadOnly, s.t.i1, 192, {rq});
+  std::optional<std::array<V, 2>> bary;
+  if (needs_bary) bary = query_barycentrics(s, read, rq, true);
+  const auto fields = query_fields(s, read, rq, true);
+  // Diagnostics also need the unshifted geometry index.
+  const V geometry = s.op(read, "rayQuery_StateScalar.i32", Attr::ReadOnly, s.t.i32, 209, {rq});
+  const V fls = s.m.bool_const(false);
+  const V zero = s.m.i32_const(0);
+  const V no_t = s.m.f32_const(0);
+  RayAnswers values{{hit, fls}, {t, no_t}, {front, fls}, {geometry, zero}};
+  if (bary) {
+    for (V v : *bary) values.push_back({v, no_t});
+  }
+  for (V v : fields) values.push_back({v, zero});
+  if (guarded) {
+    s.m.terminate(read, Term::br(join));
+    block = join;
+    for (usize n = 1; n < values.size(); ++n) {
+      auto& [value, miss] = values[n];
+      const V phi = s.m.phi(join, s.m.type_of(miss));
+      s.m.set_phi(phi, {{value, read}, {miss, status}});
+      value = phi;
+    }
+  }
+  return values;
+}
+
 // At X', under the guard: the outputs and the committed field registers from the
 // committed hit, in lanes that traced; a miss elsewhere. Diagnostics builds count the
 // hits and keep samples of them.
 void Lower::ray_committed(const ir::Inst& inst, usize b, usize i, Synthetic s, const sites::Site& site) {
   auto [rq, traced, ray] = open_query(s);
-  auto i1 = s_.t.i1;
   auto i32t = s_.t.i32;
-  auto f32t = s_.t.f32;
   std::optional<V> guard = this->guard(b, i);
   usize c = cur_;
   V run = guard ? s_.m.bin(c, Bin::And, *guard, traced) : traced;
@@ -484,25 +529,12 @@ void Lower::ray_committed(const ir::Inst& inst, usize b, usize i, Synthetic s, c
   // (COMMITTED_TRIANGLE_HIT)
   V one = s_.m.i32_const(1);
   V hit0 = s_.m.cmp(d, pred::kEq, status, one);
-  V t0 = s_.op(d, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, 200, {rq});
-  V front0 = s_.op(d, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1, 192, {rq});
-  bool needs_bary = false;
-  for (const sites::Output& o : site.outputs) {
-    needs_bary = needs_bary || o.meaning == Meaning::BaryI || o.meaning == Meaning::BaryJ;
-  }
-  std::optional<std::array<V, 2>> bary0;
-  if (needs_bary) bary0 = query_barycentrics(d, rq, true);
-  std::vector<V> fields0 = query_fields(d, rq, true);
-  // (for the samples: the geometry index itself)
-  V geometry0 = s_.op(d, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 209, {rq});
-  V fls = s_.m.bool_const(false);
-  V zero = s_.m.i32_const(0);
-  V no_t = s_.m.f32_const(0);
-  std::vector<std::pair<V, V>> values{{hit0, fls}, {t0, no_t}, {front0, fls}, {geometry0, zero}};
-  if (bary0) {
-    for (V v : *bary0) values.push_back({v, no_t});
-  }
-  for (V v : fields0) values.push_back({v, zero});
+  const bool guarded = committed_guard();
+  const bool needs_bary = std::ranges::any_of(site.outputs, [](const sites::Output& o) {
+    return o.meaning == Meaning::BaryI || o.meaning == Meaning::BaryJ;
+  });
+  const auto values = detail::committed_result(s_, cur_, rq, hit0, needs_bary, guarded);
+  const V zero = values[3].second;
   std::vector<V> out = end_guarded(gate, values);
   usize j = cur_;
   V hit = out[0];
@@ -514,7 +546,8 @@ void Lower::ray_committed(const ir::Inst& inst, usize b, usize i, Synthetic s, c
   std::vector<V> bary;
   for (usize n = 4; n < 4 + nb; ++n) bary.push_back(as_int(out[n]));
   std::vector<V> fields;
-  for (usize n = 4 + nb; n < out.size(); ++n) fields.push_back(s_.m.select(j, hit, out[n], zero));
+  for (usize n = 4 + nb; n < out.size(); ++n)
+    fields.push_back(guarded ? out[n] : s_.m.select(j, hit, out[n], zero));
   V kind = hit_kind(j, front);
   std::vector<ir::Reg> regs;
   std::vector<V> vals;

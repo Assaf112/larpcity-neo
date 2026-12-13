@@ -156,7 +156,7 @@ void append_le(std::vector<u8>& out, T v) {
 // The settings a translation runs with, as the shader cache's identity takes
 // them in: the loop limit, the view heap's null slot and the end of the
 // title's slots there, whether the host runs waves of 32, the selected
-// adapter vendor (shader::emit::host_vendor), the clean-up passes
+// adapter vendor, the clean-up passes, enabled Intel forms
 // and every switch a translation reads, by name whatever their prefix; the
 // sources are in the executable's hash (the package version is not part of
 // the shader cache's identity since Neo patch upstream/0106). An input
@@ -171,11 +171,13 @@ std::array<u8, 32> translation_settings() {
   hash.pod(descriptor::view_title_limit());
   const auto& translator = shader_cache::translator_hooks();
   hash.pod(u8{translator.host_uses_wave32 != nullptr && translator.host_uses_wave32()});
-  hash.pod(static_cast<u8>(shader::emit::host_vendor()));
+  const auto vendor = shader::emit::host_vendor();
+  hash.pod(static_cast<u8>(vendor));
   hash.pod(shader::emit::shader_opt());
   if (const auto options = shader::emit::translation_options(); options.native_f16) {
     hash.pod(static_cast<u8>(options.supports_f16));
   }
+  shader::emit::hash_intel_forms(hash, shader::emit::intel_forms_for(vendor));
   hash.pod(u64{shader::kSwitches.size()});
   for (const std::string_view name : shader::kSwitches) {
     hash.pod(u64{name.size()});
@@ -586,6 +588,8 @@ bool affects_blobs(std::string_view key) {
     if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
   if (!upper.starts_with("LARP_") && !upper.starts_with("VKD3D_")) return false;
   if (std::ranges::find(kRuntimeOnly, std::string_view(upper)) != kRuntimeOnly.end()) return false;
+  // translation_settings hashes the resolved override, including the adapter default.
+  if (upper == "LARP_COMMITTED_GUARD") return false;
   if (neo_runtime_only(upper)) return false;
   return !std::ranges::any_of(kRuntimeOnlyPrefixes, [&](std::string_view prefix) { return upper.starts_with(prefix); });
 }

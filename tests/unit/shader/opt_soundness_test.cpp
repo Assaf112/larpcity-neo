@@ -20,6 +20,7 @@
 #include "larp/core/hash.h"
 #include "larp/shader/emit/bitcode.h"
 #include "larp/shader/emit/emit.h"
+#include "larp/shader/emit/rayquery.h"
 
 using namespace larp;
 namespace bc = larp::shader::emit::bitcode;
@@ -1158,6 +1159,109 @@ struct Rng {
 };
 
 }  // namespace
+
+TEST(shader_committed_getters_and_miss_values_in_serialized_bitcode) {
+  // Isolate the query tail. An opaque input stands for the completed ray
+  // query and an observer keeps every output live through Module::write.
+  const auto inspect = [](bool body, bool extra, bool guarded, bool optimized) {
+    em::shader::Shader s(false);
+    auto& m = s.m;
+    const auto rq = m.call(s.entry, m.function("query", m.func_ty(s.t.i32, {}), bc::Attr::NoUnwind, false), {});
+    const auto done = body ? s.entry : m.new_block();
+    auto join = body ? done : m.new_block();
+    if (!body) {
+      const auto valid = m.cmp(s.entry, bc::pred::kNe, rq, m.i32_const(0));
+      m.terminate(s.entry, bc::Term::cond_br(valid, done, join));
+    }
+    const auto status = s.op(done, "rayQuery_StateScalar.i32", bc::Attr::ReadOnly, s.t.i32, 184, {rq});
+    const auto hit = m.cmp(done, bc::pred::kEq, status, m.i32_const(1));
+    const auto answers = body ? em::lower::detail::committed_result(s, join, rq, hit, extra, guarded)
+                              : em::lower::detail::ray_result(s, s.entry, done, join, rq, hit,
+                                                             m.bool_const(false), m.f32_const(0), extra, guarded);
+    std::vector<bc::V> args;
+    std::vector<bc::Ty> types;
+    for (const auto& [value, miss] : answers) {
+      CHECK(m.type_of(value) == m.type_of(miss));
+      args.push_back(value);
+      types.push_back(m.type_of(value));
+    }
+    m.call(join, m.function("observe", m.func_ty(s.t.void_, types), bc::Attr::NoUnwind, false), args);
+    m.terminate(join, bc::Term::ret());
+    if (optimized) m.optimise(em::kOptAll | em::kOptJoined);
+    const auto bytes = m.write();
+    REQUIRE(bytes);
+    const auto mod = decode_bitcode(*bytes);
+    REQUIRE(mod);
+    const bool split = guarded && (body || extra);
+    REQUIRE(mod->blocks.size() == (body ? (split ? 3u : 1u) : (split ? 4u : 3u)));
+    const usize d = body ? 0 : mod->blocks[0].term.taken;
+    const auto& status_block = mod->blocks.at(d);
+    const auto& branch = status_block.term;
+    const usize read = split ? branch.taken : d;
+    const usize merge = split ? branch.other : (body ? d : branch.taken);
+    const auto& out = mod->blocks.at(merge);
+    if (split) {
+      REQUIRE(branch.kind == IrTerm::CondBr && read != merge && read != d);
+      REQUIRE(!status_block.body.empty() && status_block.body.back().kind == IrInst::Cmp);
+      const auto& compare = status_block.body.back();
+      CHECK(branch.cond == compare.dst && compare.code == bc::pred::kEq);
+      CHECK(compare.b < mod->base_inst_id && mod->initial_vals.at(compare.b).scalar == 1);
+      CHECK(mod->blocks.at(read).term.kind == IrTerm::Br && mod->blocks.at(read).term.taken == merge);
+    }
+    usize statuses = 0;
+    std::vector<u64> getters;
+    for (usize b = 0; b < mod->blocks.size(); ++b) {
+      for (const auto& op : mod->blocks[b].body) {
+        if (op.kind != IrInst::Call || !mod->symtab.at(op.code).starts_with("dx.op.rayQuery_")) continue;
+        const auto code = mod->initial_vals.at(op.args.at(0)).scalar;
+        if (code == 184) {
+          ++statuses;
+          CHECK(b == d);
+          if (split) CHECK(status_block.body.back().a == op.dst);
+        } else {
+          CHECK(b == read);
+          getters.push_back(code);
+        }
+      }
+    }
+    CHECK(statuses == 1);
+    std::vector<u64> expected;
+    if (body || extra) expected.push_back(200);
+    if (body) {
+      expected.push_back(192);
+      if (extra) expected.insert(expected.end(), {194, 194});
+      expected.insert(expected.end(), {208, 215, 207, 209, 210});
+      // kOptLoads can reuse GeometryIndex for the diagnostic slot.
+      if (!optimized || getters.size() > expected.size()) expected.push_back(209);
+    }
+    CHECK(getters == expected);
+    REQUIRE(answers.size() == (body ? (extra ? 11u : 9u) : (extra ? 2u : 1u)));
+    REQUIRE(out.phis.size() == (body ? (split ? answers.size() - 1 : 0) : answers.size()));
+    for (usize i = 0; i < out.phis.size(); ++i) {
+      const auto& phi = out.phis[i];
+      const usize slot = body ? i + 1 : i;
+      CHECK(phi.ty_id == types[slot].id);
+      REQUIRE(phi.incoming.size() == (!body && split ? 3u : 2u));
+      const auto first = phi.incoming[0].first;
+      CHECK(phi.incoming[0].second == read && mod->val_types.at(first) == phi.ty_id);
+      if (!body && split && i == 0) {
+        CHECK(first < mod->base_inst_id && mod->initial_vals.at(first).scalar == 1);
+      } else {
+        CHECK(std::ranges::any_of(mod->blocks.at(read).body, [&](const IrInst& op) { return op.dst == first; }));
+      }
+      for (usize n = 1; n < phi.incoming.size(); ++n) {
+        const auto [value, pred] = phi.incoming[n];
+        CHECK(pred == (split && n == 1 ? d : 0));
+        CHECK(value < mod->base_inst_id && mod->initial_vals.at(value).scalar == 0);
+        CHECK(mod->val_types.at(value) == phi.ty_id);
+      }
+    }
+  };
+  for (bool body : {false, true})
+    for (bool extra : {false, true})  // optional t for a plain query, barycentrics for a body
+      for (bool guarded : {false, true})
+        for (bool optimized : {false, true}) inspect(body, extra, guarded, optimized);
+}
 
 TEST(shader_opt_bitcode_interpreter_lds_atomics_and_loops) {
   bc::Module m;

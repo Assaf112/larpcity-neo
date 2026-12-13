@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "larp/core/hash.h"
 #include "larp/shader/dxbc.h"
 #include "larp/shader/emit/by_hash.h"
 #include "larp/shader/emit/sampler.h"
@@ -83,6 +84,18 @@ enum class HostVendor : u8 { Other = 0, Nvidia = 1, Amd = 2, Intel = 3 };
 void set_host_vendor(HostVendor vendor) noexcept;
 [[nodiscard]] HostVendor host_vendor() noexcept;
 [[nodiscard]] inline bool host_amd() noexcept { return host_vendor() == HostVendor::Amd; }
+
+// Intel Xe2 on native Windows requires committed ray getters behind a
+// triangle-hit branch (LarpCity b69ac242, MaxiMaster3557's 55edfe65).
+// LARP_COMMITTED_GUARD=0 or 1 overrides that default on any adapter.
+inline constexpr u8 kIntelCommittedGuard = 1;
+[[nodiscard]] bool committed_guard_for(HostVendor vendor, bool wine, std::string_view setting) noexcept;
+[[nodiscard]] u8 intel_forms_for(HostVendor vendor);
+[[nodiscard]] inline u8 intel_forms() { return intel_forms_for(host_vendor()); }
+[[nodiscard]] inline bool committed_guard() { return (intel_forms() & kIntelCommittedGuard) != 0; }
+// The cache, offline index and warm manifest share the effective bits.
+// When all are off, append nothing to the existing key.
+void hash_intel_forms(Blake3& hash, u8 forms) noexcept;
 
 // Empty and absent settings share a cache key. On AMD and Intel use signatures
 // and pipeline validation records that agree with the Windows SDK validator.

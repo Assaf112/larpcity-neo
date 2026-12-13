@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "check.h"
+#include "larp/core/platform.h"
 #include "larp/shader/emit/by_hash.h"
 #include "larp/shader/emit/dense.h"
 #include "larp/shader/emit/emit.h"
@@ -173,6 +174,47 @@ TEST(emit_table_cbv_fixed_and_computed) {
     REQUIRE(validator->validate(bytes).has_value());
   }
 #endif
+}
+
+TEST(emit_committed_guard_follows_the_adapter_unless_overridden) {
+  using Vendor = em::HostVendor;
+  for (const Vendor vendor : {Vendor::Other, Vendor::Nvidia, Vendor::Amd, Vendor::Intel}) {
+    for (bool wine : {false, true}) {
+      const bool native = vendor == Vendor::Intel && !wine;
+      CHECK(em::committed_guard_for(vendor, wine, "") == native);
+      CHECK(em::committed_guard_for(vendor, wine, "true") == native);
+      CHECK(em::committed_guard_for(vendor, wine, " 1\t"));
+      CHECK(!em::committed_guard_for(vendor, wine, "\n0 "));
+    }
+  }
+  struct Restore {
+    Vendor saved = em::host_vendor();
+    ~Restore() { em::set_host_vendor(saved); }
+  } restore;
+  const char* value = std::getenv("LARP_COMMITTED_GUARD");  // NOLINT(concurrency-mt-unsafe)
+  const std::string setting = value ? value : "";
+#ifdef _WIN32
+  const bool wine = thread::under_wine();
+#else
+  constexpr bool wine = true;
+#endif
+  for (const Vendor vendor : {Vendor::Other, Vendor::Intel, Vendor::Amd, Vendor::Nvidia, Vendor::Intel}) {
+    em::set_host_vendor(vendor);
+    const bool expected = em::committed_guard_for(vendor, wine, setting);
+    CHECK(em::committed_guard() == expected);
+    CHECK(em::intel_forms() == (expected ? em::kIntelCommittedGuard : 0));
+  }
+}
+
+TEST(emit_intel_forms_leave_disabled_cache_keys_intact) {
+  Blake3 plain, off, on, tagged;
+  em::hash_intel_forms(off, 0);
+  em::hash_intel_forms(on, em::kIntelCommittedGuard);
+  tagged.update("INTEL_FORMS=\x01\x00", 14);
+  for (auto* key : {&plain, &off, &on, &tagged}) key->pod(u32{0x1234});
+  CHECK(off.finish256() == plain.finish256());
+  CHECK(on.finish256() == tagged.finish256());
+  CHECK(on.finish256() != off.finish256());
 }
 
 TEST(emit_sdk_layout_defaults_follow_the_selected_adapter) {

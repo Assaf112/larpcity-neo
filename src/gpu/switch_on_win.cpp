@@ -230,7 +230,8 @@ bool cpp_gpu_selected() noexcept {
 }
 
 std::array<u8, 32> switch_on_detail::build_digest() {
-  static const std::array<u8, 32> id = [] {
+  const auto vendor = em::host_vendor();
+  const auto build = [vendor] {
     if (em::table_cbv_limit() != 0) {
       LARP_LOG(Info, "gpu", "LARP_ROOT_CBV: table constant views as root CBVs", log_arg("limit", em::table_cbv_limit()));
     }
@@ -250,7 +251,7 @@ std::array<u8, 32> switch_on_detail::build_digest() {
     hash.pod(em::shader::view_heap_limit());
     hash.pod(em::shader::view_title_limit());
     hash.pod(static_cast<u8>(em::host_uses_wave32()));
-    hash.pod(static_cast<u8>(em::host_vendor()));
+    hash.pod(static_cast<u8>(vendor));
     for (const std::string_view name : shader::kSwitches) {
       hash.update(name.data(), name.size());
       hash.update("=", 1);
@@ -273,10 +274,22 @@ std::array<u8, 32> switch_on_detail::build_digest() {
       LARP_LOG(Info, "gpu", "LARP_NATIVE_F16 requested", log_arg("supported", options.supports_f16));
       hash.pod(static_cast<u8>(options.supports_f16));
     }
+    em::hash_intel_forms(hash, em::intel_forms_for(vendor));
     hash.pod(em::shader_opt());
     return hash.finish256();
-  }();
-  return id;
+  };
+  // An early query for an unknown adapter must not supply the key once
+  // the device has selected its vendor and the corresponding forms.
+  struct Digest {
+    std::once_flag ready;
+    std::array<u8, 32> id{};
+  };
+  static std::array<Digest, static_cast<usize>(em::HostVendor::Intel) + 1> by_vendor{};
+  const auto slot = static_cast<usize>(vendor);
+  if (slot >= by_vendor.size()) return build();
+  auto& entry = by_vendor[slot];
+  std::call_once(entry.ready, [&] { entry.id = build(); });
+  return entry.id;
 }
 
 void fill_translator_hooks() {

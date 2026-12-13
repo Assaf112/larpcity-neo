@@ -11,8 +11,6 @@
   void ray_trace(const ir::Inst& inst, usize b, usize i, sites::Synthetic s, const sites::Site& site);  // throws WhyErr
   std::tuple<V, V, std::array<V, 8>> open_query(sites::Synthetic s);  // throws WhyErr
   void ray_proceed(const ir::Inst& inst, sites::Synthetic s);  // throws WhyErr
-  std::vector<V> query_fields(usize c, V rq, bool committed);
-  std::array<V, 2> query_barycentrics(usize c, V rq, bool committed);
   V hit_kind(usize c, V front);
   void ray_candidate(const ir::Inst& inst, usize b, usize i, sites::Synthetic s, const sites::Site& site);  // throws WhyErr
   void ray_commit(const ir::Inst& inst, usize b, usize i, sites::Synthetic s, const sites::Site& site);  // throws WhyErr

@@ -87,6 +87,7 @@
 #include "larp/gpu/neo_blobs.h"
 #include "larp/gpu/neo_card.h"
 #include "larp/hle/gpu_hooks.h"
+#include "larp/shader/emit/emit.h"
 #include "larp/shader/emit/shader.h"
 
 using namespace larp;
@@ -461,6 +462,13 @@ TEST(switch_on_cpp_fills_every_entry) {
   std::array<u8, 32> id{}, again{};
   CK(t.build(&id) && t.build(&again) && id == again && id != std::array<u8, 32>{});
   CK(id == lg::switch_on_detail::build_digest());
+
+  const auto saved = shader::emit::host_vendor();
+  using Vendor = shader::emit::HostVendor;
+  shader::emit::set_host_vendor(saved == Vendor::Intel ? Vendor::Other : Vendor::Intel);
+  CK(t.build(&again) && again != id);
+  shader::emit::set_host_vendor(saved);
+  CK(t.build(&again) && again == id);
 
   // descriptor's view limits are emit's now.
   lg::descriptor::set_view_heap_limit(1234);

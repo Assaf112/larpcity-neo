@@ -88,6 +88,7 @@ auto digest(const fs::path& overlay) {
     hash.pod(u8{0});
   }
   if (const auto opt = em::translation_options(); opt.native_f16) hash.pod(static_cast<u8>(opt.supports_f16));
+  em::hash_intel_forms(hash, em::intel_forms());
   hash.pod(em::shader_opt());
   return hash.finish256();
 }

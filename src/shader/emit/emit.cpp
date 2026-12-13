@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <string>
 
+#include "larp/core/platform.h"
 #include "larp/shader/emit/container.h"
 #include "larp/shader/emit/sites.h"
 
@@ -152,6 +153,29 @@ std::atomic<bool> g_host_native_f16{false};
 void set_host_vendor(HostVendor vendor) noexcept { g_host_vendor.store(vendor, std::memory_order_relaxed); }
 
 HostVendor host_vendor() noexcept { return g_host_vendor.load(std::memory_order_relaxed); }
+
+bool committed_guard_for(HostVendor vendor, bool wine, std::string_view setting) noexcept {
+  setting = trimmed(setting);
+  if (setting == "1") return true;
+  if (setting == "0") return false;
+  return vendor == HostVendor::Intel && !wine;
+}
+
+u8 intel_forms_for(HostVendor vendor) {
+  // The adapter callback can run after an earlier query of the options.
+  static const auto setting = env("LARP_COMMITTED_GUARD").value_or("");
+#ifdef _WIN32
+  const bool wine = thread::under_wine();
+#else
+  constexpr bool wine = true;  // No native Windows driver.
+#endif
+  return committed_guard_for(vendor, wine, setting) ? kIntelCommittedGuard : u8{0};
+}
+
+void hash_intel_forms(Blake3& hash, u8 forms) noexcept {
+  constexpr std::string_view tag = "INTEL_FORMS=";
+  if (forms) hash.update(tag.data(), tag.size()).pod(forms).pod(u8{0});
+}
 
 void set_host_nvidia(bool nvidia) noexcept { set_host_vendor(nvidia ? HostVendor::Nvidia : HostVendor::Other); }
 

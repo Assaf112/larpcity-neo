@@ -128,7 +128,8 @@ std::error_code write_file(const Path& path, std::span<const u8> data) {
   return ec;
 }
 
-std::expected<std::vector<u8>, std::error_code> read_file(const Path& path) {
+std::expected<std::vector<u8>, std::error_code> read_file(const Path& path,
+                                                         std::optional<usize> exact_size = std::nullopt) {
   const HANDLE file = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) return std::unexpected(last_error());
@@ -137,6 +138,11 @@ std::expected<std::vector<u8>, std::error_code> read_file(const Path& path) {
     const std::error_code ec = last_error();
     ::CloseHandle(file);
     return std::unexpected(ec);
+  }
+  // Check the size of fixed records before allocating for a damaged file.
+  if (exact_size && static_cast<usize>(size.QuadPart) != *exact_size) {
+    ::CloseHandle(file);
+    return std::unexpected(std::make_error_code(std::errc::message_size));
   }
   std::vector<u8> out(static_cast<usize>(size.QuadPart));
   usize done = 0;
@@ -308,8 +314,10 @@ Current current(const Path& dir) {
     // A manifest cut at a string boundary parses with fewer blob names whose
     // files are here; the count, written before it, tells (upstream #5210).
     // No count: a version written before it, read as before.
-    if (const auto count = read_file(version.dir / kBlobCount)) {
+    if (const auto count = read_file(version.dir / kBlobCount, sizeof(u32))) {
       if (*count != detail::blob_count(names->size() - 2)) continue;
+    } else if (count.error() == std::errc::message_size) {
+      continue;
     } else if (!is_not_found(count.error())) {
       return std::unexpected(count.error());
     }

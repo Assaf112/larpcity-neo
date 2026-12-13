@@ -940,8 +940,15 @@ TEST(xgamesave_blob_count_keeps_old_and_empty_saves_readable) {
   update.changes.push_back({"a", std::vector<u8>{'n', 'e', 'w'}});
   REQUIRE(update.submit() == rt::kOk);
   CHECK(read_text(old / "v2" / "blobs") == std::string("\x01\0\0\0", 4));
-  // A count that does not match the manifest, or was cut short: skipped.
+  // A valid count of zero keeps an empty save readable.
+  const fs::path empty = gs::detail::container_dir(scratch.dir, "empty");
+  put_version(empty, 1, "empty", {});
+  put_file(empty / "v1" / "blobs", std::string_view("\0\0\0\0", 4));
+  blobs = gs::detail::read(gs::detail::Container{"empty", empty}, std::nullopt);
+  REQUIRE(blobs.has_value() && blobs->empty());
+  // A wrong count, short count, or valid count with extra data is skipped.
   for (const std::string_view count : {std::string_view("\x02\0\0\0", 4), std::string_view("\x01\0", 2),
+                                       std::string_view("\x01\0\0\0x", 5),
                                        std::string_view()}) {
     const fs::path dir = gs::detail::container_dir(scratch.dir / std::to_string(count.size()), "bad");
     put_version(dir, 1, "bad", {{"a", "good"}});

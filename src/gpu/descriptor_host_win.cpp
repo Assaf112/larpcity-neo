@@ -558,10 +558,11 @@ std::optional<MadeView> buffer_srv_on(const Shadow& shadow, u64 address, D3D12_S
   // The bytes of an element, as buffer_view_ok took them.
   const u64 bytes = raw ? 4 : stride > 0 ? u64{stride} : element_bytes(static_cast<u32>(desc.Format));
   ID3D12Resource* const on = on_grid ? on_grid.get() : shadow_buffer(shadow);
-  if (h.byteviews_srv != nullptr)
-    h.byteviews_srv(dev, on, &desc, bytes, at);
-  else
+  if (h.byteviews_srv != nullptr) {
+    if (!h.byteviews_srv(dev, on, &desc, bytes, at)) return std::nullopt;
+  } else {
     dev->CreateShaderResourceView(on, &desc, cpu_handle(at));
+  }
   return MadeView{std::move(on_grid), shift};
 }
 
@@ -1721,7 +1722,11 @@ std::optional<u32> HostHeap::heap_view(u64 address, u32 size, bool constants) co
   const Kept buffer = Kept::adopt(card);
   heap_view_tried_ = true;
   len = std::min(len, kConstantsReach);
-  raw_at(dynamic_base_, buffer.get(), 0, len);
+  // A refused view cannot serve as the shared constants slot. Use per-bind views instead.
+  if (!raw_at(dynamic_base_, buffer.get(), 0, len)) {
+    heap_view_[0].store(~u64{0}, std::memory_order_release);
+    return std::nullopt;
+  }
   if ((shader::emit::shader_opt() & shader::emit::kOptPages) && card != nullptr) {
     ID3D12Device* const dev = device();
     const u64 gpu = card->GetGPUVirtualAddress();
@@ -1945,9 +1950,9 @@ void HostHeap::keep_shown(u32 index, ID3D12Resource* resource) const {
   retire(old);
 }
 
-void HostHeap::raw_at(u32 index, ID3D12Resource* buffer, u64 offset, u64 len) const {
+bool HostHeap::raw_at(u32 index, ID3D12Resource* buffer, u64 offset, u64 len) const {
   ID3D12Device* const dev = device();
-  if (dev == nullptr) return;
+  if (dev == nullptr) return false;
   D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
   desc.Format = DXGI_FORMAT_R32_TYPELESS;
   desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
@@ -1956,12 +1961,18 @@ void HostHeap::raw_at(u32 index, ID3D12Resource* buffer, u64 offset, u64 len) co
   desc.Buffer.NumElements = static_cast<u32>(std::clamp<u64>(len / 4, 1, ~u32{0}));
   desc.Buffer.StructureByteStride = 0;
   desc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-  if (const auto f = hooks().byteviews_srv)
-    f(dev, buffer, &desc, 4, cpu(index));
-  else
+  if (const auto f = hooks().byteviews_srv) {
+    if (!f(dev, buffer, &desc, 4, cpu(index))) {
+      // A rejected creation may leave the previous descriptor intact. Overwrite it before retiring its resource.
+      null_raw_at(index);
+      return false;
+    }
+  } else {
     dev->CreateShaderResourceView(buffer, &desc, cpu_handle(cpu(index)));
+  }
   set_shift(index, 0);
   keep_shown(index, buffer);
+  return true;
 }
 
 void HostHeap::null_raw_at(u32 index) const {

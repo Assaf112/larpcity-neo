@@ -336,6 +336,28 @@ TEST(gpu_descriptor_host_view_heap_on_the_host) {
   CK(references(buffer) == before + 2 && heap->keeps(*run) && heap->keeps(*run + 1));
   heap->null_raw_uav_at(*run + 1);
   CK(references(buffer) == before + 1 && !heap->keeps(*run + 1));
+  // A failed TryCreate does not replace an old descriptor. The caller must invalidate it and release its hold.
+  auto rejecting = with_device();
+  rejecting.byteviews_srv = [](ID3D12Device*, ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, u64, usize) {
+    return false;
+  };
+  static ID3D12Resource* card;
+  card = buffer;
+  rejecting.heapfeed_card_buffer = [](ID3D12Resource** out, u64* from, u64* len) {
+    card->AddRef();
+    *out = card;
+    *from = 0x10000;
+    *len = 4096;
+    return true;
+  };
+  dh::set_host_hooks(rejecting);
+  CK(!heap->raw_at(*run, buffer, 48, 256));
+  CK(!heap->keeps(*run) && references(buffer) == before);
+  CK(!heap->heap_view(0x10000, 16) && !heap->heap_view(0x10010, 16));
+  CK(!heap->keeps(base) && references(buffer) == before);
+  dh::set_host_hooks(with_device());
+  card = nullptr;
+  CK(heap->raw_at(*run, buffer, 32, 256));
   g_retired = 0;
   heap->release(*run, 2);
   CK(references(buffer) == before && g_retired == 1 && !heap->keeps(*run));

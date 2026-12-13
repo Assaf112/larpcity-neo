@@ -189,8 +189,8 @@ struct HostHooks {
   bool (*heapfeed_copy_holding)(u64 base, u64 width) = nullptr;  // copy_holding(..).is_some()
   Shadow (*heapfeed_copy)(u64 at, u64 len) = nullptr;            // copy_holding(..): the fed heap's copy
   bool (*heapfeed_holds)(u64 at, u64 len) = nullptr;
-  // --- byteviews.rs: srv(device, buffer, desc, bytes, at); null: by element ---
-  void (*byteviews_srv)(ID3D12Device* device, ID3D12Resource* buffer, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc,
+  // --- byteviews.rs: false on refusal (do not use the old descriptor); null: by element ---
+  bool (*byteviews_srv)(ID3D12Device* device, ID3D12Resource* buffer, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc,
                         u64 bytes, usize at) = nullptr;
   // --- shadow.rs ---
   Shadow (*shadow_found)(u64 address, u64 len) = nullptr;  // shadow::found
@@ -682,8 +682,8 @@ class HostHeap {
   // Makes slot `index` (as make_held) a null view of the kind `view` is.
   void make_null_for(u32 index, const View& view) const;
   // Makes slot `index` (a dynamic one) a raw buffer view of `len` bytes of
-  // `buffer` from byte `offset` (a multiple of 16), or one that reads zeros.
-  void raw_at(u32 index, ID3D12Resource* buffer, u64 offset, u64 len) const;
+  // `buffer` from byte `offset` (a multiple of 16). False if unavailable or replaced by zeros.
+  bool raw_at(u32 index, ID3D12Resource* buffer, u64 offset, u64 len) const;
   void null_raw_at(u32 index) const;
   // The same as raw unordered access views.
   void raw_uav_at(u32 index, ID3D12Resource* buffer, u64 offset, u64 len) const;

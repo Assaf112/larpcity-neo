@@ -350,6 +350,24 @@ TEST(dlssfg_present_ngx_tracks_the_dispatch_camera_and_restarts_after_camera_los
   check_frame(35.0f, 1, 0.0f);
   CK(s.no_inputs.load() == missing + 5 && s.no_camera.load() == 1);
   CK(s.resets.load() == 4 && g_generated == 7 && s.failed[fg::index(fg::Generator::Dlss)].load() == 0);
+
+  // A finite viewport cannot describe an infinite dispatch angle or depth plane.
+  // A camera gap restarts interpolation without creating a new NGX feature.
+  const u64 made = fg::features_made(fg::Generator::Dlss);
+  const f32 inf = std::numeric_limits<f32>::infinity();
+  d.fov = inf;
+  CK(!frame(36.0f) && evaluations == 0);
+  d.fov = std::numbers::pi_v<f32> / 2.0f;
+  d.planes[0] = inf;
+  CK(!frame(37.0f) && evaluations == 0);
+  d.planes[0] = 2.0f;
+  d.planes[1] = -inf;
+  CK(!frame(38.0f) && evaluations == 0);
+  d.planes[1] = 1.0f;
+  CK(s.no_camera.load() == 4 && s.no_inputs.load() == missing + 5);
+  check_frame(40.0f, 1, 0.0f);
+  check_frame(41.0f, 0, 1.0f);
+  CK(s.resets.load() == 5 && g_generated == 9 && fg::features_made(fg::Generator::Dlss) == made);
   fg::detail::reset_features_for_tests();
 }
 

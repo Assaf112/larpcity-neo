@@ -344,6 +344,28 @@ TEST(gpu_hostmem_pieces_and_heaps_are_counted_until_given_back) {
   CHECK(a.largest(Place::Pc).size() == 1);
 }
 
+TEST(gpu_hostmem_pressure_requires_a_real_local_budget_and_an_elapsed_interval) {
+  hm::Groups groups = {{{0, kGib, 0, 0}, {kGib, 2 * kGib, 0, 0}}};
+  CHECK(!hm::detail::pressure_due(groups, 0, 0));
+  groups[0][0] = kGib;
+  CHECK(!hm::detail::pressure_due(groups, 0, 0));  // shared alone is over
+  groups[0][1] += 1;
+  CHECK(hm::detail::pressure_due(groups, 0, 0));
+  CHECK(!hm::detail::pressure_due(groups, 59'999, 60'000));
+  CHECK(hm::detail::pressure_due(groups, 60'000, 60'000));
+  const auto before = cm::cardmem_hooks();
+  cm::detail::reset();
+  cm::CardmemHooks hooks;
+  hooks.host_initialized = [] { return true; };
+  hooks.host_video_memory = [](std::array<u64, 4>*) {
+    CHECK(false);  // A diagnostic must never initiate a new look.
+    return false;
+  };
+  cm::set_cardmem_hooks(hooks);
+  CHECK(!cm::sampled_streamed_bytes());
+  cm::set_cardmem_hooks(before);
+}
+
 TEST(gpu_hostmem_line) {
   const hm::HostmemHooks before = hm::hostmem_hooks();
   hm::set_hostmem_hooks({});
@@ -370,6 +392,12 @@ TEST(gpu_hostmem_line) {
         "handed out, its largest allocation 64, committed for it 512 (at most 600), 3 pages committed for an access "
         "outside an allocation, 0 commits refused, 1.2 commits (0.013 ms) and 0.8 decommits (0.500 ms) a frame; 2 "
         "objects not counted (they took no private data); X");
+  const auto pressure = hm::detail::line_text(a, std::nullopt, groups, false, std::nullopt, std::nullopt, 0, {});
+  CHECK(pressure.find("streamed textures 3000, texture objects 1000") != std::string::npos);
+  CHECK(pressure.find("kept mip textures") == std::string::npos);
+  CHECK(pressure.find("in no pool") == std::string::npos);
+  CHECK(pressure.ends_with("streamed heap counts sampled within the last second"));
+  CHECK(pressure.find("in use 4000 of a budget of 8192") != std::string::npos);
   const std::string bare =
       hm::detail::line_text(hm::Account{}, 0, std::nullopt, false, std::array<u64, 3>{1, 0, 1}, std::nullopt, 0, "");
   CHECK(bare ==

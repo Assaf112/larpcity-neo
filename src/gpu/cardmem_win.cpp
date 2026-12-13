@@ -32,7 +32,7 @@ struct Look {
   u64 frame = 0;
   std::optional<std::chrono::steady_clock::time_point> at;
   std::optional<Figures> figures;
-  u64 heaps = 0;
+  std::array<u64, 2> streamed{};  // heap and allocated bytes at the same look
   u64 placed_since = 0;
 };
 std::mutex g_look_lock;
@@ -69,8 +69,7 @@ const Look& look_locked() {
     neo::card::looked(l.figures->system, l.figures->target());
     neo::advisor::looked(l.figures->system, l.figures->used);
   }
-  l.heaps = 0;
-  if (const auto b = texheap::bytes()) l.heaps = (*b)[0];
+  l.streamed = texheap::bytes().value_or(std::array<u64, 2>{});
   l.placed_since = 0;
   l.frame = frame;
   l.at = std::chrono::steady_clock::now();
@@ -86,7 +85,7 @@ std::pair<std::optional<Figures>, u64> look() {
   if (!initialized()) return {std::nullopt, 0};
   const std::lock_guard lock(g_look_lock);
   const Look& l = look_locked();
-  return {l.figures, l.heaps};
+  return {l.figures, l.streamed[0]};
 }
 
 // Copies and optional whole geometry share one allowance. A new sample must
@@ -113,6 +112,14 @@ void ask(std::optional<u64> budget) {
 }
 
 std::optional<Figures> figures() { return look().first; }
+
+std::optional<std::array<u64, 2>> sampled_streamed_bytes() {
+  // Never wait for a placement or refresh the allocator's DXGI budget for a log line.
+  const std::unique_lock lock(g_look_lock, std::try_to_lock);
+  if (!lock || !g_look.at || std::chrono::steady_clock::now() - *g_look.at >= std::chrono::seconds(1))
+    return std::nullopt;
+  return g_look.streamed;
+}
 
 void ask_texture_drop(u32 levels) {
   levels = levels < kMostTextureDrop ? levels : kMostTextureDrop;

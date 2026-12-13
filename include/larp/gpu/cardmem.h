@@ -100,6 +100,9 @@ struct Figures {
 // reports no figures, or no host is made yet.
 [[nodiscard]] std::optional<Figures> figures();
 
+// A recent sample of streamed heap and allocated bytes for reporting.
+[[nodiscard]] std::optional<std::array<u64, 2>> sampled_streamed_bytes();
+
 // The player's texture detail: `levels` below the title's choice (0 to 2).
 void ask_texture_drop(u32 levels);
 // The levels below the title's choice; read at every band the title chooses.

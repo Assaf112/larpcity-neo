@@ -157,7 +157,9 @@ void meter_plot([[maybe_unused]] std::string_view name, [[maybe_unused]] f64 val
 std::optional<std::array<std::array<u64, 4>, 2>> meter_video_memory_groups() {
   Host* const h = host_if_initialized();
   if (h == nullptr) return std::nullopt;
-  return video_memory_groups(h->adapter);
+  const auto groups = video_memory_groups(h->adapter);
+  if (groups) hostmem::report_pressure(*groups);
+  return groups;
 }
 
 }  // namespace

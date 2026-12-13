@@ -29,7 +29,7 @@ These settings apply to the development source. Change one setting at a time and
 
 ### Contributors to this update
 
-Thanks to the authors of these 15 pull requests. The table describes the changes we carried into the C++ implementation.
+Thanks to the authors of these 16 pull requests. The table describes the changes we carried into the C++ implementation.
 
 | PR | Contributor | What landed |
 | --- | --- | --- |
@@ -48,6 +48,7 @@ Thanks to the authors of these 15 pull requests. The table describes the changes
 | [#104](https://github.com/larpcity/larpcity-neo/pull/104) | [jfm1894](https://github.com/jfm1894) | Replace non-finite convolution samples with silence before they enter the audio delay line. |
 | [#349](https://github.com/larpcity/larpcity-neo/pull/349) | [Assaf112](https://github.com/Assaf112) | Check arena sizes, alignment and arithmetic before allocating memory. |
 | [#350](https://github.com/larpcity/larpcity-neo/pull/350) | [Assaf112](https://github.com/Assaf112) | Return no overlaps for empty or reversed interval queries. |
+| [#351](https://github.com/larpcity/larpcity-neo/pull/351) | [al-elessar](https://github.com/al-elessar) | Update the legacy AMD settings example. The common example and compile-time vendor checks were also fixed independently. |
 
 [al-elessar](https://github.com/al-elessar) traced the startup behavior reported by Habluer in [#300](https://github.com/larpcity/larpcity-neo/issues/300) and vitalik6243 in [#304](https://github.com/larpcity/larpcity-neo/issues/304).
 

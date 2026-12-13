@@ -189,6 +189,30 @@ TEST(launcher_finds_the_folder_meant_a_level_off) {
   CHECK(same_folder(game, game / L"data" / L"..") && !same_folder(game, game.parent_path()));
 }
 
+TEST(launcher_explains_gpu_exit_78_without_hiding_a_crash_report) {
+  App app({}, {});
+  app.s.run = Run::Ended;
+  const auto shows = [&](std::wstring_view text) {
+    const auto view = app.view();
+    for (const auto& item : view.items) {
+      if (item.kind == ui::Kind::Banner && item.text.find(text) != std::wstring::npos) return true;
+    }
+    return false;
+  };
+  app.s.end.exit_code = 78;
+  CHECK(shows(L"exit code 78") && shows(L"unsupported GPU") && shows(L"logs\\play.log"));
+  CHECK(!shows(L"DXR") && !shows(L"No crash file"));
+  app.s.end.crash_file = L"crash-test.txt";
+  CHECK(shows(L"Open the crash report") && !shows(L"unsupported GPU"));
+  app.s.end.crash_line = "specific report";
+  CHECK(shows(L"specific report") && !shows(L"unsupported GPU"));
+  app.s.end = {};
+  app.s.end.exit_code = 2;
+  CHECK(shows(L"No crash file") && !shows(L"unsupported GPU"));
+  app.s.end.exit_code = 0;
+  CHECK(shows(L"ended normally") && !shows(L"unsupported GPU"));
+}
+
 TEST(launcher_game_folder_chosen_is_kept_and_read_back) {
   const test::Folder folder("gamedir");
   const Path root = folder.path() / L"LarpNeo";

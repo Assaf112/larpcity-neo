@@ -77,6 +77,15 @@ std::string exit_text(u32 code) {
   return code < 0x10000 ? std::format("{}", code) : std::format("0x{:08X}", code);
 }
 
+std::string_view exit_detail(const RunEnd& end) noexcept {
+  if (!end.crash_line.empty()) return end.crash_line;
+  if (!end.crash_file.empty()) return "Open the crash report for details.";
+  // The GPU layer uses EXIT_UNSUPPORTED_GPU for missing shader capabilities and ray tracing.
+  if (end.exit_code == 78)
+    return "The selected GPU did not report a required feature. Search logs\\play.log for \"unsupported GPU\".";
+  return "No crash file was saved. See logs\\play.log.";
+}
+
 // The values a key of options.ini is offered with: the script's own, and the file's value when it is another.
 std::vector<std::string> option_values(const State& s, const OptionKey& key) {
   std::vector<std::string> values;
@@ -131,10 +140,7 @@ void page_play(Build& b, const State& s, const Result<LaunchPlan>& plan) {
         b.banner("The game ended normally (exit code 0).", Tone::Plain);
         break;
       }
-      b.banner(std::format("The game ended with exit code {}.\n{}", exit_text(s.end.exit_code),
-                           !s.end.crash_line.empty()
-                               ? s.end.crash_line
-                               : std::string("It left no crash file; see logs\\play.log.")),
+      b.banner(std::format("The game ended with exit code {}.\n{}", exit_text(s.end.exit_code), exit_detail(s.end)),
                Tone::Warn);
       b.button("crash:open", "Open crash report", !s.end.crash_file.empty());
       if (s.can_zip)

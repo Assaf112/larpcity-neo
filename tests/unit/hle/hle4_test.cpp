@@ -270,6 +270,8 @@ TEST(net_module_table) {
 
 namespace {
 
+bool dsp_done(const dsp::Status* status, u32 ticket);
+
 constexpr usize kBlock = dsp::kBlockSize;
 constexpr usize kN = 2 * kBlock;
 
@@ -812,7 +814,15 @@ TEST(dsp_commands_and_status) {
   command.output = wet_out.data();
   REQUIRE(dsp::XDspSubmitCommand(wet, &command, &ticket) == kOk);
   CHECK(ticket == 1);
-  CHECK(reverb_status->completed == 1);
+  // The worker may be enabled in the environment. Wait before reading its output.
+  if (!dsp_done(reverb_status, ticket)) {
+    CHECK(false);
+    CHECK(dsp::XDspDeactivate(wet) == kOk);
+    CHECK(dsp::XDspDeactivate(silent) == kOk);
+    CHECK(dsp::XDspDisconnect(connection) == kOk);
+    return;
+  }
+  CHECK(reverb_status->submitted == 1 && reverb_status->completed == 1);
   auto direct = dsp::convolution::ConvolutionState::from_desc(reverb);
   REQUIRE(direct.has_value());
   std::vector<float> want(kBlock, 0.0f);
@@ -1591,6 +1601,37 @@ TEST(dsp_worker_gives_the_inline_path_s_samples_bit_for_bit) {
   double energy = 0.0;
   for (const float x : inline_path) energy += static_cast<double>(x) * x;
   CHECK(energy > 1.0);
+}
+
+TEST(dsp_worker_preserves_tickets_for_empty_and_silent_blocks) {
+  const DspWorker worker(true);
+  alignas(64) static char memory[0x10000];
+  dsp::Dsp* connection = nullptr;
+  const auto connected = dsp::XDspConnectWithMaximumStreamLimit(memory, 0x10000, 1, 1, 1, &connection);
+  REQUIRE(connected == kOk);
+  const std::unique_ptr<dsp::Dsp, decltype(&dsp::XDspDisconnect)> owner(connection, &dsp::XDspDisconnect);
+  REQUIRE(dsp::detail::on_worker(connection));
+  std::vector<float> ir(kN, 0.01f), out(kBlock);
+  const dsp::StreamDesc desc = conv_desc(ir);
+  const dsp::Status* status = nullptr;
+  dsp::Stream* stream = nullptr;
+  const auto activated = dsp::XDspActivate(connection, &desc, &status, &stream);
+  REQUIRE(activated == kOk);
+  const std::unique_ptr<dsp::Stream, decltype(&dsp::XDspDeactivate)> active(stream, &dsp::XDspDeactivate);
+  for (u32 pair = 0; pair < 64; ++pair) {
+    std::fill(out.begin(), out.end(), 1.0f);
+    dsp::Command command{};
+    CHECK(dsp::XDspSubmitCommand(stream, &command, nullptr) == kOk);
+    CHECK(status->submitted == 2 * pair + 1);
+    command.output = out.data();
+    u32 ticket = 0;
+    CHECK(dsp::XDspSubmitCommand(stream, &command, &ticket) == kOk);
+    CHECK(ticket == 2 * pair + 2);
+    const bool done = dsp_done(status, ticket);
+    REQUIRE(done);
+    CHECK(status->submitted == ticket && status->completed == ticket && status->result == kOk);
+    CHECK(std::all_of(out.begin(), out.end(), [](float x) { return x == 0.0f; }));
+  }
 }
 
 // A title that runs ahead (blocks submitted without waiting) is held at the

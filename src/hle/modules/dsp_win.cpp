@@ -438,6 +438,9 @@ struct Async {
   std::atomic<u32> progress{0};
   std::atomic<bool> stop{false};
   std::thread thread;
+  // Allocate the worker's output with the queue, inside the connection's
+  // fallback to inline processing if memory runs out.
+  alignas(64) std::array<float, kBlockSize> output{};
 };
 
 struct Dsp {
@@ -570,8 +573,6 @@ void work(Dsp* dsp) {
   thread::set_name("larp dsp");
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
   Async& async = *dsp->async;
-  // The result before it goes to the title's buffer.
-  const std::unique_ptr<std::array<float, kBlockSize>> out = std::make_unique<std::array<float, kBlockSize>>();
   const auto run = [&](const Job& job) {
     const u64 start = thread::ticks();
     g_figures.waited.add(start - job.at);
@@ -586,7 +587,7 @@ void work(Dsp* dsp) {
     // A deactivated stream's blocks are dropped unrun: nobody reads them.
     if (!gone && job.kind == JobKind::Convolve) {
       try {
-        stream.convolution->process(std::span<const float>(job.input, kBlockSize), std::span<float>(*out),
+        stream.convolution->process(std::span<const float>(job.input, kBlockSize), std::span<float>(async.output),
                                     {job.gains[0], job.gains[1]});
         computed = true;
       } catch (...) {
@@ -599,7 +600,7 @@ void work(Dsp* dsp) {
       if (!stream.deactivated) {
         if (job.kind == JobKind::Convolve) {
           if (computed)
-            std::memcpy(job.output, out->data(), kBlockSize * sizeof(float));
+            std::memcpy(job.output, async.output.data(), kBlockSize * sizeof(float));
           else
             std::memset(job.output, 0, kBlockSize * sizeof(float));
         } else if (job.kind == JobKind::Silence) {
@@ -662,20 +663,23 @@ Hresult submit_to_worker(Stream* stream, const Command* command, u32* ticket) {
   // At the bound the caller waits for the worker, which is running this
   // stream's earlier blocks or other streams' before them.
   bool held = false;
+  bool reserved = false;
   for (;;) {
     const u32 seen = async.progress.load(std::memory_order_acquire);
-    if (stream->in_flight.load(std::memory_order_acquire) < kInFlight) {
-      job.at = thread::ticks();
+    if (!reserved && stream->in_flight.load(std::memory_order_acquire) < kInFlight) {
       stream->in_flight.fetch_add(1, std::memory_order_acq_rel);
+      // An awake worker can finish the moment push publishes the queue tail.
+      // Publish the submitted ticket first and keep the reservation on retry.
+      *static_cast<volatile u32*>(&status.submitted) = next;
+      reserved = true;
+    }
+    if (reserved) {
+      job.at = thread::ticks();
       if (async.jobs.push(job)) break;
-      // Not reached while every stream keeps the bound: the ring has
-      // kInFlight slots a stream.
-      stream->in_flight.fetch_sub(1, std::memory_order_acq_rel);
     }
     if (!std::exchange(held, true)) g_figures.held.fetch_add(1, std::memory_order_relaxed);
     wait_for_progress(async, seen, 1);
   }
-  *static_cast<volatile u32*>(&status.submitted) = next;
   if (ticket != nullptr) *ticket = next;
   async.bell.ring();
   return kOk;

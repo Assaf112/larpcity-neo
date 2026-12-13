@@ -7,7 +7,8 @@
 // Activation hands back a status block whose second word is the ticket of
 // the last completed command and whose fourth is its result; the title
 // checks it one block later and treats a late command as an overrun.
-// Commands complete when submitted here.
+// A worker may complete a command after submission returns. Its submitted
+// ticket is visible before the worker publishes completion.
 //
 // Mono 1024-sample convolution streams are computed on the CPU with a
 // partitioned frequency-domain convolution (`convolution`, dsp/convolution.rs)

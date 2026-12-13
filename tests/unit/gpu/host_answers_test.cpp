@@ -86,8 +86,9 @@ void stand_in() {
   ho::set_create_calls(c);
 }
 
-// The hook tables fill_host_hooks changes, as they were.
+// Take this snapshot before stand_in so fake adapters never reach the next test.
 struct Saved {
+  RestoreCalls restore;
   ho::ReportHooks report = ho::report_hooks();
   gpu::hostmem::HostmemHooks hostmem = gpu::hostmem::hostmem_hooks();
   gpu::cardmem::CardmemHooks cardmem = gpu::cardmem::cardmem_hooks();
@@ -105,7 +106,7 @@ struct Saved {
 }  // namespace
 
 TEST(gpu_host_answers_are_asked_once_and_let_go_last) {
-  const RestoreCalls restore;
+  const Saved saved;
   stand_in();
   {
     ho::Host h;
@@ -157,12 +158,11 @@ TEST(gpu_host_fill_hooks_keeps_the_tables_other_entries) {
 }
 
 TEST(gpu_host_dred_switch_reaches_early_reports_and_list_markers) {
-  const RestoreCalls restore;
   const Saved saved;
   const auto markers_on = ho::real_host_list_calls().dred_on;
   REQUIRE(markers_on != nullptr);
   for (const bool enabled : {false, true}) {
-    auto create = restore.create;
+    auto create = saved.restore.create;
     create.dred_on = enabled ? +[] { return true; } : +[] { return false; };
     ho::set_create_calls(create);
     ho::report_hooks().dred_on = nullptr;
@@ -175,9 +175,8 @@ TEST(gpu_host_dred_switch_reaches_early_reports_and_list_markers) {
 }
 
 TEST(gpu_host_hooks_answer_from_the_cell) {
-  const RestoreCalls restore;
-  stand_in();
   const Saved saved;
+  stand_in();
   ho::fill_host_hooks();
   { auto old = ho::detail::reset_host_cell(); }
   // Not made: what must not make one says none.

@@ -1352,6 +1352,42 @@ TEST(audio_xma_contexts_decode_into_their_output_rings) {
   CHECK(!audio::detail::produced(1).has_value());
 }
 
+TEST(audio_xma_queued_input_stays_ahead_of_a_refill) {
+  for (const u32 first : {0u, 1u}) {
+    XmaRig rig(4 * audio::detail::kBlockBytes);
+    REQUIRE(rig.ok);
+    const auto context = rig.context(1);
+    const u32 other = 1u - first;
+    // One packet in each input. Its last mono frame fills the ring exactly.
+    context.set(0, 1u | 3u << 20 | 4u << 22);
+    context.set(1, 1u | 3u << 27 | 1u << 31);
+    context.set(2, 94);
+    context.set(4, first << 31);
+    context.set(5, rig.input_apu);
+    context.set(6, rig.input_apu + static_cast<u32>(xma::kPacketBytes));
+    context.set(7, rig.output_apu);
+    rig.submit(audio::detail::kEnableXma, {1});
+    audio::detail::pump_once();
+    // Freeze the shared words while refilling, with no concurrent snapshot
+    // by the background decoder. The input order must survive in the context.
+    rig.submit(audio::detail::kDisableXma, {1});
+    CHECK(context.field(1, 31, 1) == 0);
+    CHECK(context.field(0, 20, 2) == (1u << other));
+    CHECK(context.field(4, 31, 1) == other);
+    CHECK(context.field(2, 0, 26) == 0);
+
+    context.set_field(0, 20 + first, 1, 1);
+    rig.submit(audio::detail::kEnableXma, {1});
+    rig.submit(audio::detail::kAdvanceXmaRead, {1, 4});
+    audio::detail::pump_once();
+    rig.submit(audio::detail::kDisableXma, {1});
+    CHECK(context.field(1, 31, 1) == 0);
+    CHECK(context.field(0, 20, 2) == 3);
+    CHECK(context.field(4, 31, 1) == other);
+    CHECK(context.field(2, 0, 26) == 63);  // first frame of the queued packet
+  }
+}
+
 // audio.rs `xma_read_blocks_past_the_ring_end_wrap` and
 // `xma_write_blocks_past_the_ring_end_wrap`: a block number past the end of
 // a ring of four (6) is block 2 of it.

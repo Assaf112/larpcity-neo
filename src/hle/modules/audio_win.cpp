@@ -535,6 +535,16 @@ struct DecoderContext {
     // decoding changes its input-valid bits or loop count.
     live.set_field(word, shift, bits, value);
   }
+
+  // The title can refill an input as soon as its valid bit clears. The
+  // last frame can keep the ring full until then, so choose the queued
+  // input now, before a refill makes both inputs valid again.
+  void finish_input(u32 current) {
+    const u32 other = 1u - current;
+    if (field(0, 20 + other, 1) != 0) set_field(4, 31, 1, other);
+    set_field(2, 0, 26, 0);
+    set_field(0, 20 + current, 1, 0);
+  }
 };
 
 void wake_decoder();
@@ -742,7 +752,7 @@ bool decode(DecoderContext& context, Voice& voice) {
   const u32 packets = current == 0 ? context.field(0, 0, 12) : context.field(1, 0, 12);
   const auto data = heap_bytes(address & ~0x7ffu, static_cast<usize>(packets) * xma::kPacketBytes);
   if (!data) {
-    context.set_field(0, 20 + current, 1, 0);
+    context.finish_input(current);
     return true;
   }
   usize at = context.field(2, 0, 26);
@@ -753,7 +763,7 @@ bool decode(DecoderContext& context, Voice& voice) {
   const auto frame = xma::read_frame_into(data->bytes, at, voice.frame_buf);
   if (!frame) {
     // This input is used up.
-    context.set_field(0, 20 + current, 1, 0);
+    context.finish_input(current);
     return true;
   }
   if (!voice.decoder) voice.decoder.emplace(channels, context.rate());
@@ -795,8 +805,11 @@ bool decode(DecoderContext& context, Voice& voice) {
     // one, its last.
     voice.skip = static_cast<usize>(context.field(1, 17, 3)) * xma::kSubframeSamples;
   }
-  if (next == 0) context.set_field(0, 20 + current, 1, 0);
-  context.set_field(2, 0, 26, static_cast<u32>(next));
+  if (next == 0) {
+    context.finish_input(current);
+  } else {
+    context.set_field(2, 0, 26, static_cast<u32>(next));
+  }
   return true;
 }
 

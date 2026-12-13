@@ -713,6 +713,42 @@ void Xma::pump(std::vector<u32>& busy, const std::atomic<bool>* dirty) const {
 
 i16 saturating_abs(i16 v) { return v == INT16_MIN ? INT16_MAX : static_cast<i16>(v < 0 ? -v : v); }
 
+// A frame can start in the last packet of one input and finish in the
+// first packet of the other. Only retry a failed read when both inputs
+// are valid and the second header accounts for the missing bits exactly.
+std::optional<xma::FrameMeta> read_split_frame(const ContextWords& words, u32 current, std::span<const u8> data,
+                                               usize at, std::vector<u8>& out) {
+  constexpr usize kPacketBits = xma::kPacketBytes * 8;
+  const u32 other = 1u - current;
+  const u32 packets = words.field(other, 0, 12);
+  if (words.field(0, 20 + other, 1) == 0 || packets == 0) return std::nullopt;
+  if (at / kPacketBits + 1 != data.size() / xma::kPacketBytes) return std::nullopt;
+  const auto last = data.last(xma::kPacketBytes);
+  const auto header = xma::packet(last, 0);
+  const usize start = at % kPacketBits;
+  if (!header || header->skip != 0 || header->frames == 0 || start < 32u + header->first_frame_bit)
+    return std::nullopt;
+
+  const auto next = heap_bytes(words.get(5 + other) & ~0x7ffu, usize{packets} * xma::kPacketBytes);
+  if (!next) return std::nullopt;
+  const auto head = xma::packet(next->bytes, 0);
+  if (!head || head->frames == 0 || head->first_frame_bit == 0 || 32u + head->first_frame_bit >= kPacketBits)
+    return std::nullopt;
+
+  // Both heap slices remain live. Bound the copy to two packets regardless
+  // of the input sizes, and use the usual reader even for a split length.
+  std::array<u8, 2 * xma::kPacketBytes> joined;
+  std::memcpy(joined.data(), last.data(), xma::kPacketBytes);
+  std::memcpy(joined.data() + xma::kPacketBytes, next->bytes.data(), xma::kPacketBytes);
+  const auto frame = xma::read_frame_into(joined, start, out);
+  if (!frame || frame->bits != kPacketBits - start + head->first_frame_bit ||
+      frame->next != kPacketBits + 32 + head->first_frame_bit)
+    return std::nullopt;
+  // Keep loop positions relative to the current input. Its successor will
+  // begin at its own first_frame_bit, after the bits just decoded here.
+  return xma::FrameMeta{frame->bits, at, std::nullopt};
+}
+
 // Decodes the next frame of the current input into `voice.pcm`; false when
 // there is nothing left to decode.
 bool decode(DecoderContext& context, Voice& voice) {
@@ -760,7 +796,8 @@ bool decode(DecoderContext& context, Voice& voice) {
     const auto head = xma::packet(data->bytes, 0);
     at = 32 + (head ? static_cast<usize>(head->first_frame_bit) : 0);
   }
-  const auto frame = xma::read_frame_into(data->bytes, at, voice.frame_buf);
+  auto frame = xma::read_frame_into(data->bytes, at, voice.frame_buf);
+  if (!frame) frame = read_split_frame(context.words, current, data->bytes, at, voice.frame_buf);
   if (!frame) {
     // This input is used up.
     context.finish_input(current);

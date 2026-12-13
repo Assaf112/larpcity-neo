@@ -1441,6 +1441,67 @@ TEST(audio_xma_ring_blocks_past_the_end_wrap) {
   }
 }
 
+TEST(audio_xma_frame_across_two_valid_inputs) {
+  constexpr usize kBits = xma::kPacketBytes * 8;
+  // The same 31-bit silent mono frame as silent_stream, MSB first.
+  constexpr u32 kSilent = (31u << 16) | (0b10u << 14);
+  for (const u32 first : {0u, 1u}) {
+    // Split the frame after its length, then inside the length itself.
+    const u32 prefix = first == 0 ? 16u : 8u;
+    const u32 tail = 31u - prefix;
+    const usize start = kBits - prefix;
+    for (const bool matches : {true, false}) {
+      XmaRig rig(12 * audio::detail::kBlockBytes);
+      REQUIRE(rig.ok);
+      std::vector<u8> data(2 * xma::kPacketBytes, 0xff);
+      const auto put = [&](usize at, u32 value, usize width) {
+        for (usize i = 0; i < width; ++i) {
+          const usize p = at + i;
+          const u8 bit = static_cast<u8>((value >> (width - 1 - i)) & 1u);
+          data[p / 8] = static_cast<u8>((data[p / 8] & ~(0x80u >> (p % 8))) | (bit << (7 - p % 8)));
+        }
+      };
+      // A mismatched continuation must leave the next independent frame intact.
+      const u32 offset = tail + (matches ? 0u : 1u);
+      put(0, 1u << 26 | static_cast<u32>(start - 32) << 11, 32);
+      put(kBits, 1u << 26 | offset << 11, 32);
+      put(start, kSilent >> tail, prefix);
+      put(kBits + 32, kSilent, tail);
+      put(kBits + 32 + offset, kSilent, 31);
+      if (matches) {
+        const auto frame = xma::read_frame(data, start);
+        REQUIRE(frame && frame->next == kBits + 32 + offset);
+        xma::Decoder decoder(1, 48'000);
+        std::vector<i16> pcm;
+        const auto decoded = decoder.decode(frame->data, frame->bits, pcm);
+        REQUIRE(decoded);
+      }
+      // Reverse physical order so the second packet must come from the
+      // alternate input address, even though the heap allocation is shared.
+      auto* const base = static_cast<u8*>(rig.input);
+      std::memcpy(base + xma::kPacketBytes, data.data(), xma::kPacketBytes);
+      std::memcpy(base, data.data() + xma::kPacketBytes, xma::kPacketBytes);
+      const auto context = rig.context(1);
+      context.set(0, 1u | 3u << 20 | 12u << 22);
+      context.set(1, 1u | 3u << 27 | 1u << 31);
+      context.set(4, first << 31);
+      context.set(5 + first, rig.input_apu + static_cast<u32>(xma::kPacketBytes));
+      context.set(6 - first, rig.input_apu);
+      context.set(7, rig.output_apu);
+      rig.submit(audio::detail::kEnableXma, {1});
+      audio::detail::pump_once();
+      // One or two complete frames and exactly one overlap tail.
+      const usize samples = (matches ? 2u : 1u) * xma::kFrameSamples + xma::kFrameSamples / 2;
+      CHECK(audio::detail::produced(1) == samples);
+      rig.submit(audio::detail::kDisableXma, {1});
+      CHECK(context.field(0, 20, 2) == 0);
+      CHECK(context.field(2, 26, 5) == audio::detail::kInputInvalid);
+      CHECK(rig.bytes_are(0, samples * 2, 0));
+      CHECK(rig.bytes_are(samples * 2, rig.ring_bytes, 0x55));
+    }
+  }
+}
+
 // audio.rs `consecutive_contexts_go_on_through_the_overlap_buffer` and
 // `releasing_the_contexts_drops_the_carries`, through the commands: a
 // context with an overlap buffer keeps its carry there when its input runs

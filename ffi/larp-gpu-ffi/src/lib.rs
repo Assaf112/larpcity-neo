@@ -50,6 +50,22 @@ unsafe fn text_of<'a>(text: *const u8, len: usize) -> std::borrow::Cow<'a, str> 
     String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(text, len) })
 }
 
+#[cfg(test)]
+mod text_of_tests {
+    #[test]
+    fn null_input_is_empty_even_with_nonzero_length() {
+        assert_eq!(unsafe { super::text_of(std::ptr::null(), 12) }, "");
+    }
+
+    #[test]
+    fn valid_and_invalid_utf8_are_converted_lossily() {
+        let valid = b"hello";
+        assert_eq!(unsafe { super::text_of(valid.as_ptr(), valid.len()) }, "hello");
+        let invalid = [0xFF];
+        assert_eq!(unsafe { super::text_of(invalid.as_ptr(), invalid.len()) }, "\u{FFFD}");
+    }
+}
+
 unsafe fn path_of(wide: *const u16, len: usize) -> std::path::PathBuf {
     use std::os::windows::ffi::OsStringExt;
     // SAFETY: the caller gave `len` UTF-16 units at `wide`.

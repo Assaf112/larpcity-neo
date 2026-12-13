@@ -110,9 +110,11 @@ TEST(gpu_heaps_failed_placement_and_attachment_return_the_range) {
       return 0;
     }
   };
-  void* device[32]{};
+  // ID3D12DeviceVtbl follows CreateHeap with CreatePlacedResource.
+  constexpr usize kCreatePlacedResource = 29;
+  void* device[kCreatePlacedResource + 1]{};
   void* resource[6]{};
-  device[31] = reinterpret_cast<void*>(&FakePlacement::place);  // ID3D12Device::CreatePlacedResource
+  device[kCreatePlacedResource] = reinterpret_cast<void*>(&FakePlacement::place);
   resource[5] = reinterpret_cast<void*>(&FakePlacement::refuse);  // ID3D12Object::SetPrivateDataInterface
   resource[2] = reinterpret_cast<void*>(&FakePlacement::release);
   FakePlacement fake{device, resource, true};

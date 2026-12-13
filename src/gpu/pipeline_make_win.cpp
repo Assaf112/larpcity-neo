@@ -964,11 +964,10 @@ bool workers() {
     const auto [steady, while_held] = worker_count();
     const usize stack =
         detail::worker_stack(view(env("LARP_WORKER_STACK_MB")), thread::under_wine()).value_or(0);
-    bool any = false;
-    for (usize i = 0; i < while_held; ++i) {
+    const usize started = detail::start_workers(while_held, [&](usize i, usize rank) {
       const bool spawned = pipeline::detail::spawn(
           "larp-pipelines-" + std::to_string(i),
-          [i, steady = steady] {
+          [i, rank, steady = steady] {
             register_worker(i);
             // Its lock and mark; a worker past them has its own, which no
             // waiter raises by.
@@ -978,7 +977,7 @@ bool workers() {
             std::atomic<u8>& mark = i < kBoostable ? g_boosted[i] : spare_mark;
             std::optional<bool> raised;
             for (;;) {
-              if (detail::leaves(i, steady, holding_input())) {
+              if (detail::leaves(rank, steady, holding_input())) {
                 g_workers.fetch_sub(1, kRelaxed);
                 return;
               }
@@ -1017,10 +1016,10 @@ bool workers() {
         LARP_LOG(Warn, "gpu", "host pipeline workers: one not started");
       } else {
         g_workers.fetch_add(1, kRelaxed);
-        any = true;
       }
-    }
-    return any;
+      return spawned;
+    });
+    return started != 0;
   }();
   return running;
 }

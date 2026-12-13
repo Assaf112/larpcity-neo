@@ -1759,6 +1759,22 @@ TEST(gpu_pipeline_make_policies) {
   CHECK(d::parse_leave_out(std::nullopt).first.empty() && d::parse_leave_out(" , ").second.empty());
 }
 
+TEST(gpu_pipeline_failed_worker_starts_do_not_consume_steady_slots) {
+  namespace d = pl::make::detail;
+  // Only the last three slots start. The first two successes must stay
+  // when the hold ends, while priority still refers to the original slot.
+  std::vector<larp::usize> staying;
+  const auto successes = d::start_workers(6, [&](larp::usize slot, larp::usize rank) {
+    if (slot < 3) return false;
+    CHECK(!d::leaves(rank, 2, true));
+    if (!d::leaves(rank, 2, false)) staying.push_back(slot);
+    return true;
+  });
+  CHECK(successes == 3);
+  CHECK((staying == std::vector<larp::usize>{3, 4}));
+  CHECK(d::start_workers(4, [](auto, auto) { return false; }) == 0);
+}
+
 TEST(gpu_pipeline_without_workers_hands_off_warmup_to_the_first_draw) {
   using namespace pl::make;
   for (bool defer : {false, true}) {

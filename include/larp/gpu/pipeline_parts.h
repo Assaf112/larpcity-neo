@@ -984,10 +984,17 @@ auto warm_or_make(bool skip, Describe&& describe, Release&& release, Host&& host
 // LARP_PRELOAD_THREADS (or LARP_PRELOAD_CPU): low, medium, high, max or a
 // number, one count for both; none if unset or unreadable.
 [[nodiscard]] std::optional<usize> asked_workers(std::optional<std::string_view> value, usize logical);
-// Whether worker `index` leaves: one of those only the hold has, once the
-// hold is over.
-[[nodiscard]] constexpr bool leaves(usize index, usize steady, bool holding) noexcept {
-  return index >= steady && !holding;
+// A failed start consumes a priority slot, never a steady worker. Pass
+// each thread both its stable slot and its rank among successful starts.
+template <class Spawn>
+[[nodiscard]] usize start_workers(usize slots, Spawn&& spawn) {
+  usize started = 0;
+  for (usize slot = 0; slot < slots; ++slot)
+    if (spawn(slot, started)) ++started;
+  return started;
+}
+[[nodiscard]] constexpr bool leaves(usize rank, usize steady, bool holding) noexcept {
+  return rank >= steady && !holding;
 }
 // The pipeline workers' stack size, if not the default: LARP_WORKER_STACK_MB
 // (`0`: the default); unset, 64 MiB under Wine.

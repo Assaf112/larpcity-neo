@@ -133,6 +133,27 @@ bool may_place(u64 bytes) {
   return may;
 }
 
+bool reserve_geometry(u64 dedicated, u64 bytes) {
+  if (!detail::geometry_whole_fits(dedicated) || !bytes || !figures()) return false;
+
+  // A frame's look can be held for 50 ms while loading. Check the actual
+  // local budget again for this large allocation. Keep the tighter limit
+  // and account for approved copies the driver might not yet report.
+  const std::lock_guard lock(g_look_lock);
+  std::array<u64, 4> live{};
+  if (!g_look.figures || !g_hooks.host_video_memory || !g_hooks.host_video_memory(&live)) return false;
+  Figures check = *g_look.figures;
+  if (live[0] < check.budget) check.budget = live[0];
+  if (dedicated < check.budget) check.budget = dedicated;
+  // Prefer double counting a recent placement to spending its bytes twice.
+  if (live[1] > check.used) check.used = live[1];
+  u64 placed = g_placed_since.load(std::memory_order_relaxed);
+  while (detail::may_place_by(check, placed, bytes)) {
+    if (g_placed_since.compare_exchange_weak(placed, placed + bytes, std::memory_order_relaxed)) return true;
+  }
+  return false;
+}
+
 bool share_pool() {
   static const std::optional<bool> asked = [] {
     const std::optional<std::string> v = env::var(L"LARP_ALIAS_SHARE");

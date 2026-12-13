@@ -168,6 +168,51 @@ TEST(gpu_cardmem_figures_are_the_hosts_and_bound_what_may_be_made) {
   cm::detail::reset();
 }
 
+TEST(gpu_cardmem_whole_geometry_needs_both_capacity_and_room) {
+  constexpr u64 kBuffer = 256 * kMib;
+  constexpr u64 kCard = 16 * kGib;
+  constexpr u64 kLimit = kCard / 10 * 8;
+  const auto before = cm::cardmem_hooks();
+  const auto video = g_video;
+  const bool given = g_video_given;
+  cm::ask(std::nullopt);
+  cm::set_cardmem_hooks({});
+  cm::detail::reset();
+  CHECK(!cm::reserve_geometry(kCard, kBuffer));
+  card(kCard, 4 * kGib);
+  CHECK(!cm::reserve_geometry(0, kBuffer));
+  CHECK(!cm::reserve_geometry(12 * kGib, kBuffer));
+  CHECK(!cm::reserve_geometry(14 * kGib - 1, kBuffer));
+  CHECK(cm::reserve_geometry(14 * kGib, kBuffer));
+  CHECK(!cm::reserve_geometry(kCard, 0));
+  CHECK(!cm::reserve_geometry(kCard, ~u64{0}));
+  card(kCard, kLimit - kBuffer);
+  CHECK(cm::reserve_geometry(kCard, kBuffer));
+  card(kCard, kLimit - kBuffer + 1);
+  CHECK(!cm::reserve_geometry(kCard, kBuffer));
+  card(kCard, 12 * kGib);
+  CHECK(!cm::reserve_geometry(14 * kGib, kBuffer));
+  cm::ask(8 * kGib);
+  card(kCard, 7 * kGib);
+  CHECK(!cm::reserve_geometry(kCard, kBuffer));
+  cm::ask(std::nullopt);
+
+  // Do not rely on a previous frame sample when the driver has newer figures.
+  card(kCard, 4 * kGib);
+  CHECK(cm::figures().has_value());
+  g_video[1] = 14 * kGib;
+  CHECK(!cm::reserve_geometry(kCard, kBuffer));
+  g_video = {0, 0, 0, 0};
+  CHECK(!cm::reserve_geometry(kCard, kBuffer));
+  g_video = {kCard, 0, 0, 0};
+  g_video_given = false;
+  CHECK(!cm::reserve_geometry(kCard, kBuffer));
+  g_video = video;
+  g_video_given = given;
+  cm::set_cardmem_hooks(before);
+  cm::detail::reset();
+}
+
 TEST(gpu_cardmem_texture_detail) {
   cm::ask_texture_drop(1);
   CHECK(cm::texture_drop() == 1);

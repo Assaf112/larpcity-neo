@@ -117,6 +117,9 @@ void texture_drop_placed() noexcept;
 // instead of the PC's: with it the use stays under four fifths of the
 // budget. What was allowed since the frame's look is counted with the use.
 [[nodiscard]] bool may_place(u64 bytes);
+// An opt-in whole geometry buffer requires both known dedicated memory and
+// a current budget. A successful check charges this frame's placement quota.
+[[nodiscard]] bool reserve_geometry(u64 dedicated, u64 bytes);
 // Whether the host copies of the title's alias pool share memory as the
 // title's resources share pages: on a card whose budget is under 10 GiB;
 // LARP_ALIAS_SHARE=1 or 0 says it for the run.
@@ -162,6 +165,12 @@ inline constexpr u64 kShareUnder = u64{10} << 30;
 // The figures from what the system gave and the launch asked (0: nothing).
 [[nodiscard]] constexpr Figures figures_of(u64 system, u64 used, u64 asked) noexcept {
   return Figures{asked == 0 ? system : (system < asked ? system : asked), system, used};
+}
+// leixner's Neo #274 (upstream #5499). A 16 GB adapter can report less
+// than its nominal capacity. Leave 8 and 12 GB cards on tile mappings.
+inline constexpr u64 kGeometryWholeVram = u64{14} << 30;
+[[nodiscard]] constexpr bool geometry_whole_fits(u64 dedicated) noexcept {
+  return dedicated >= kGeometryWholeVram;
 }
 // may_grow's and may_place's rules on figures.
 // Check remaining headroom one term at a time. Summing unsigned byte counts can wrap before the comparison.

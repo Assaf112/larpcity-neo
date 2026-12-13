@@ -281,6 +281,51 @@ std::array<u8, 32> digest(u64 h, const shader::NativeProgram* p, bool wave32, st
 }
 }  // namespace
 
+TEST(emit_early_discard_selects_only_requested_pixel_keys) {
+  constexpr u64 named = 0xabcd;
+  const auto selected = em::parse_no_live_quads(" 0X000000000000ABcD, ,0000000000000001,000000000000abcd ");
+  CHECK((selected.named == std::vector<u64>{1, named}));
+  CHECK(!selected.all && selected.takes(named) && !selected.takes(named + 1));
+  for (const char* setting : {"", "0", "Off", "none", "0000abcd", "000000000000abcd,error", "000000000000abcd0"})
+    CHECK(!em::parse_no_live_quads(setting).takes(named));
+  for (const char* setting : {"1", "All", "yes", "TRUE", "on", "0000000000000001,all"})
+    CHECK(em::parse_no_live_quads(setting).all);
+
+  const auto key = [](shader::HwStage stage, u64 hash, const em::NoLiveQuads& quads) {
+    auto program = cs_program(false, {32, 1, 1});
+    program.stage = stage;
+    if (stage == shader::HwStage::Ps) program.io = shader::PsIo{};
+    std::vector<u64> tags;
+    const auto result = bh::detail::rules_digest(&program, std::nullopt, hash, false, bh::scoped_digests(), &tags,
+                                                 nullptr, &quads);
+    CHECK(has(tags, 27) == (stage == shader::HwStage::Ps && quads.takes(hash)));
+    return result;
+  };
+  const auto all = em::parse_no_live_quads("all");
+  const auto ps = shader::HwStage::Ps;
+  CHECK(key(ps, named, selected) == key(ps, named, all));
+  CHECK(key(ps, named, selected) != key(ps, named, {}));
+  CHECK(key(ps, named + 1, selected) == key(ps, named + 1, {}));
+  CHECK(key(shader::HwStage::Cs, named, all) == key(shader::HwStage::Cs, named, {}));
+}
+
+TEST(emit_early_discard_does_not_change_later_quad_branches) {
+  namespace st = shader::structure;
+  // Compare v1 and v2, take their complement in EXEC into s0, branch on
+  // the remaining lanes, then widen that mask with s_wqm_b64.
+  const auto p = ir::build(words_of({0x7c08'0501, 0x8a80'6a7e, 0xbf84'0001, 0xbe82'0a00, 0xbf81'0000}), true, 32);
+  REQUIRE(p && !st::live_quad_sources(*p).empty());
+  const auto early = st::without_live_quads([&] { return st::structure(*p); });
+  const auto live = st::structure(*p);
+  REQUIRE(early && live && !early->exits.empty() && !live->exits.empty());
+  const auto uses_quad = [](const st::Structured& result) {
+    return std::ranges::any_of(result.bools.support(result.exits[0].when),
+                               [](const st::Atom& atom) { return atom.kind == st::Atom::QuadLive; });
+  };
+  CHECK(!uses_quad(*early));
+  CHECK(uses_quad(*live));
+}
+
 TEST(emit_sdk_layout_rekeys_after_adapter_selection) {
   using Vendor = em::HostVendor;
   struct Restore {

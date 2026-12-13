@@ -42,8 +42,8 @@ struct Source {
 };
 [[nodiscard]] std::span<const Source> sources() noexcept;
 
-// The switches the translation of a shader reads (`LARP_...`): part of what
-// a kept translation was made with.
+// Global translator switches. LARP_NO_LIVE_QUADS is keyed separately by
+// rules_for, so selecting a pixel program leaves unrelated entries usable.
 inline constexpr std::array<std::string_view, 12> kSwitches = {
     "LARP_TABLE_BOUNDS",
     "LARP_DXIL_LAYOUT",
@@ -96,6 +96,17 @@ void set_host_nvidia(bool nvidia) noexcept;
 // NVIDIA's graphics stages add the host's zero to their user-data rows
 // (shader::kUserZero says why, Neo patch upstream/0105).
 [[nodiscard]] bool host_nvidia() noexcept;
+
+// Explicit compatibility mode for pixel shaders (LarpCity #353, Dyll-Dot).
+// Discarded lanes leave at the discard. Derivatives along alpha-tested edges
+// can differ. No adapter opts in automatically.
+struct NoLiveQuads {
+  bool all = false;
+  std::vector<u64> named;
+  [[nodiscard]] bool takes(u64 hash) const noexcept;
+};
+[[nodiscard]] NoLiveQuads parse_no_live_quads(std::string_view setting);
+[[nodiscard]] const NoLiveQuads& no_live_quads();
 
 // Optional lowering rules. Keep the requested bits distinct from hardware support
 // so even an unsupported request has its own cache identity.

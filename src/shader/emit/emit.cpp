@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cstdlib>
 #include <string>
 
@@ -94,6 +95,45 @@ std::optional<std::string> env(const char* name) {
 }
 
 }  // namespace
+
+bool NoLiveQuads::takes(u64 hash) const noexcept { return all || std::ranges::binary_search(named, hash); }
+
+// Match the explicit settings in LarpCity v1.3.1-arc-rc.3. A malformed list
+// selects nothing unless it explicitly asks for all programs.
+NoLiveQuads parse_no_live_quads(std::string_view setting) {
+  NoLiveQuads result;
+  bool invalid = false;
+  while (!setting.empty()) {
+    const auto comma = setting.find(',');
+    std::string_view word = trimmed(setting.substr(0, comma));
+    setting.remove_prefix(comma == std::string_view::npos ? setting.size() : comma + 1);
+    if (word.empty()) continue;
+    if (word.size() <= 4) {
+      std::string lower(word);
+      for (char& c : lower)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+      if (lower == "all" || lower == "1" || lower == "on" || lower == "true" || lower == "yes")
+        return {true, {}};
+    }
+    if (word.starts_with("0x") || word.starts_with("0X")) word.remove_prefix(2);
+    u64 hash = 0;
+    const auto* end = word.data() + word.size();
+    const auto read = std::from_chars(word.data(), end, hash, 16);
+    if (word.size() == 16 && read.ec == std::errc{} && read.ptr == end)
+      result.named.push_back(hash);
+    else
+      invalid = true;
+  }
+  if (invalid) return {};
+  std::ranges::sort(result.named);
+  result.named.erase(std::unique(result.named.begin(), result.named.end()), result.named.end());
+  return result;
+}
+
+const NoLiveQuads& no_live_quads() {
+  static const auto selected = parse_no_live_quads(env("LARP_NO_LIVE_QUADS").value_or(""));
+  return selected;
+}
 
 void set_host_max_wave(u32 lanes) noexcept { g_host_max_wave.store(lanes, std::memory_order_relaxed); }
 

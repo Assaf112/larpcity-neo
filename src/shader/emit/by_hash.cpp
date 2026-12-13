@@ -180,7 +180,7 @@ std::array<u8, 32> rules_for_keyed(const NativeProgram* program, std::optional<u
 
 std::array<u8, 32> rules_digest(const NativeProgram* program, std::optional<u64> key, u64 h, bool host_wave32,
                                 const ScopedDigests& scoped, std::vector<u64>* tags,
-                                const TranslationOptions* override_options) {
+                                const TranslationOptions* override_options, const NoLiveQuads* quads) {
   Feed f;
   bool any = false;
   const auto tag = [&](u64 t) {
@@ -311,6 +311,10 @@ std::array<u8, 32> rules_digest(const NativeProgram* program, std::optional<u64>
   if (options.convert_half) {
     tag(23);
     f.bool_(host_nvidia());
+    any = true;
+  }
+  if (program && program->stage == HwStage::Ps && (quads ? *quads : no_live_quads()).takes(h)) {
+    tag(27);
     any = true;
   }
   if (keep_integer_calls(h)) {

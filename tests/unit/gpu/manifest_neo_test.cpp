@@ -24,7 +24,8 @@ TEST(gpu_manifest_neo_menu_and_launcher_variables_leave_the_identity_alone) {
 }
 
 TEST(gpu_manifest_neo_variables_that_may_change_a_description_still_count) {
-  for (const char* key : {"LARP_GRAPHICS_MODE", "LARP_HDR", "LARP_SHADER_OPT", "VKD3D_CONFIG", "LARP_DSX"})
+  for (const char* key : {"LARP_GRAPHICS_MODE", "LARP_HDR", "LARP_SHADER_OPT", "LARP_NO_LIVE_QUADS",
+                          "VKD3D_CONFIG", "LARP_DSX"})
     CHECK(mf::detail::affects_blobs(key));
 }
 

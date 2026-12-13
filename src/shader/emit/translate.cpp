@@ -650,14 +650,18 @@ Translated translate_structured(const Container& c, const NativeProgram& native,
 // at the kill (`structure::without_live_quads`), as before they went on.
 Translated translate_built(const Container& c, const NativeProgram& native, const ir::Program& p) {
   fell_back.reset();
-  if (native.stage != HwStage::Ps) {
-    // Whole-quad mode is a pixel program's: no other stage has a kill that goes on.
+  const auto early = [&] {
     return structure::without_live_quads([&] { return translate_structured(c, native, p); });
-  }
+  };
+  // Whole-quad mode is a pixel program's. Explicit requests use the existing
+  // fallback directly, without touching the independent sample-mask variant.
+  if (native.stage != HwStage::Ps) return early();
+  const auto& selected = no_live_quads();
+  if (selected.all || (!selected.named.empty() && selected.takes(by_hash::hash(c)))) return early();
   Translated r = translate_structured(c, native, p);
   if (!r && !structure::live_quad_sources(p).empty()) {
     fell_back = r.error();
-    return structure::without_live_quads([&] { return translate_structured(c, native, p); });
+    return early();
   }
   return r;
 }

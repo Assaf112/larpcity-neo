@@ -235,6 +235,9 @@ std::array<u8, 32> switch_on_detail::build_digest() {
     }
     const auto options = em::translation_options();
     if (options.sdk_layout) LARP_LOG(Info, "gpu", "shader containers use SDK layout");
+    if (const auto& q = em::no_live_quads(); q.all || !q.named.empty())
+      LARP_LOG(Info, "gpu", "LARP_NO_LIVE_QUADS: early pixel discard", log_arg("all", q.all),
+               log_arg("named", q.named.size()));
     if (options.compact_half) LARP_LOG(Info, "gpu", "LARP_COMPACT_HALF enabled");
     if (options.fast_minmax) LARP_LOG(Info, "gpu", "LARP_FAST_MINMAX enabled");
     if (options.mesh_counts) LARP_LOG(Info, "gpu", "LARP_MESH_COUNTS enabled");

@@ -39,6 +39,7 @@
 namespace larp::shader::emit {
 
 struct TranslationOptions;
+struct NoLiveQuads;
 
 // A short list held in place (the Rust's `&'static [T]` in a table entry).
 template <class T, usize N>
@@ -339,7 +340,8 @@ namespace detail {
 [[nodiscard]] std::array<u8, 32> rules_digest(const NativeProgram* program, std::optional<u64> key, u64 hash,
                                               bool host_wave32, const ScopedDigests& scoped,
                                               std::vector<u64>* tags = nullptr,
-                                              const TranslationOptions* options = nullptr);
+                                              const TranslationOptions* options = nullptr,
+                                              const NoLiveQuads* quads = nullptr);
 }  // namespace detail
 
 }  // namespace by_hash

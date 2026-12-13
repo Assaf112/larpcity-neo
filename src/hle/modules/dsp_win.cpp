@@ -35,6 +35,17 @@ namespace larp::hle::dsp {
 using xasync::kInvalidArg;
 using xgameruntime::kOk;
 
+namespace {
+
+// Test binary32 before arithmetic, preserving every finite bit pattern.
+constexpr float finite_or_zero(float value) noexcept {
+  constexpr u32 kExponent = 0x7F80'0000u;
+  const u32 bits = std::bit_cast<u32>(value);
+  return std::bit_cast<float>((bits & kExponent) == kExponent ? 0u : bits);
+}
+
+}  // namespace
+
 namespace fft {
 
 const FftPlan& fft_plan() {
@@ -85,17 +96,11 @@ const FftPlan& fft_plan() {
 
 void pack_zero_padded_input(std::span<const float, kBlockSize> input, Spectrum& dst, const FftPlan& plan) {
   // A non-finite sample would poison the convolution history (upstream #5132).
-  // Clear it while packing, before the first FFT operation. Check only the
-  // exponent so every finite binary32 pattern passes through unchanged.
-  const auto sample = [](float value) noexcept {
-    constexpr u32 kExponent = 0x7F80'0000u;
-    const u32 bits = std::bit_cast<u32>(value);
-    return std::bit_cast<float>((bits & kExponent) == kExponent ? 0u : bits);
-  };
+  // Clear it while packing, before the first FFT operation.
   for (usize q = 0; q < kCfftHalf; ++q) {
     const usize j = plan.bit_rev_9[q];
-    const float even = sample(input[2 * j]);
-    const float odd = sample(input[2 * j + 1]);
+    const float even = finite_or_zero(input[2 * j]);
+    const float odd = finite_or_zero(input[2 * j + 1]);
     dst.re[2 * q] = even;
     dst.re[2 * q + 1] = even;
     dst.im[2 * q] = odd;
@@ -271,8 +276,10 @@ std::optional<ConvolutionState> ConvolutionState::from_desc(const StreamDesc& de
     const float* const part = ir + p * kFftSize;
     Spectrum& spec = c.ir_partitions_[p];
     for (usize b = 0; b < kHalfBins; ++b) {
-      spec.re[b] = part[2 * b];
-      spec.im[b] = part[2 * b + 1];
+      // A bad coefficient would affect every block. The trailing marker
+      // was identified by its raw bits before this copy.
+      spec.re[b] = finite_or_zero(part[2 * b]);
+      spec.im[b] = finite_or_zero(part[2 * b + 1]);
     }
   }
   c.num_partitions_ = num_partitions;
@@ -314,8 +321,8 @@ void ConvolutionState::process(std::span<const float> input, std::span<float> ou
   fft::bit_reverse_swap(buf, plan);
   fft::fft1024(buf, plan, true, false);
 
-  const float gain_start = gains[0];
-  const float gain_step = (gains[1] - gains[0]) / static_cast<float>(kBlockSize);
+  const float gain_start = finite_or_zero(gains[0]);
+  const float gain_step = (finite_or_zero(gains[1]) - gain_start) / static_cast<float>(kBlockSize);
   for (usize j = 0; j < kCfftHalf; ++j) {
     const usize i0 = 2 * j;
     const usize i1 = i0 + 1;
@@ -509,8 +516,10 @@ bool reverb_enabled_value(std::optional<std::string_view> value) noexcept {
 }
 
 void dry_passthrough(std::span<const float> input, std::span<float> output, std::array<float, 2> gains) {
-  const float gain_step = (gains[1] - gains[0]) / static_cast<float>(kBlockSize);
-  for (usize i = 0; i < kBlockSize; ++i) output[i] = input[i] * (gains[0] + gain_step * static_cast<float>(i));
+  const float gain_start = finite_or_zero(gains[0]);
+  const float gain_step = (finite_or_zero(gains[1]) - gain_start) / static_cast<float>(kBlockSize);
+  for (usize i = 0; i < kBlockSize; ++i)
+    output[i] = finite_or_zero(input[i]) * (gain_start + gain_step * static_cast<float>(i));
 }
 
 }  // namespace detail

@@ -605,6 +605,46 @@ TEST(dsp_convolution_nan_clears) {
   }
 }
 
+TEST(dsp_invalid_response_coefficients_and_gain_endpoints_are_zero) {
+  using dsp::convolution::ConvolutionState;
+  constexpr float bad = std::numeric_limits<float>::quiet_NaN();
+  constexpr float inf = std::numeric_limits<float>::infinity();
+  std::vector<float> ir(2 * kN, 0.0f);
+  for (usize b = 0; b < kBlock; ++b) ir[2 * b] = (b % 2 == 0) ? 1.0f : -1.0f;
+  // The trailing marker is itself a NaN bit pattern. It must still be
+  // recognized before replacing invalid coefficients.
+  ir[kN] = std::bit_cast<float>(0xFFFF'ACE1u);
+  ir[8] = 0.0f;
+  auto baseline = ConvolutionState::from_desc(conv_desc(ir));
+  ir[8] = bad;
+  ir[11] = -inf;
+  auto actual = ConvolutionState::from_desc(conv_desc(ir));
+  REQUIRE(baseline && actual);
+  CHECK(actual->num_partitions() == 1);
+  std::vector<float> input(kBlock, 0.0f);
+  input[2] = input[3] = 0.5f;
+  std::vector<float> want(kBlock), out(kBlock);
+  for (int block = 0; block < 3; ++block) {
+    const bool last = block == 2;
+    baseline->process(input, want, {block == 0 ? 0.0f : 1.0f, last ? 0.0f : 1.0f});
+    actual->process(input, out, {block == 0 ? inf : 1.0f, last ? bad : 1.0f});
+    CHECK(std::memcmp(out.data(), want.data(), kBlock * sizeof(float)) == 0);
+    CHECK(std::all_of(out.begin(), out.end(), [](float v) { return std::isfinite(v); }));
+  }
+}
+
+TEST(dsp_dry_path_clears_invalid_samples_and_gains) {
+  constexpr float bad = std::numeric_limits<float>::quiet_NaN();
+  constexpr float inf = std::numeric_limits<float>::infinity();
+  std::vector<float> input(kBlock, 1.0f), out(kBlock);
+  input[0] = bad;
+  input[1] = -inf;
+  dsp::detail::dry_passthrough(input, out, {1.0f, inf});
+  CHECK(out[0] == 0.0f && out[1] == 0.0f && out[kBlock / 2] == 0.5f);
+  dsp::detail::dry_passthrough(input, out, {bad, 1.0f});
+  CHECK(out[0] == 0.0f && out[1] == 0.0f && out[kBlock / 4] == 0.25f);
+}
+
 // dsp.rs `reverb_switch_defaults_on_and_accepts_off_values`,
 // `dry_bypass_preserves_input_and_gain_ramp`.
 TEST(dsp_reverb_switch_and_dry_bypass) {

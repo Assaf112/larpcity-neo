@@ -482,6 +482,66 @@ TEST(gpu_texevents_a_mip_handles_entries_wait_for_their_drain) {
   without_host();
 }
 
+TEST(gpu_texevents_cancelled_last_upload_does_not_request_a_texture_at_drain) {
+  const tx::TexeventsHooks old_events = tx::texevents_hooks();
+  const rs::ResourceHooks old_resources = rs::resource_hooks();
+  if (!with_host()) return;
+  struct Restore {
+    tx::TexeventsHooks events;
+    rs::ResourceHooks resources;
+    ~Restore() {
+      tx::detail::reset();
+      tx::set_texevents_hooks(events);
+      rs::set_resource_hooks(resources);
+    }
+  } restore{old_events, old_resources};
+  const rs::Words key = rs::placed_desc_key(tex2d(64, 64, 28, 1));
+  const auto shape = tx::handle_shape(key, 0);
+  REQUIRE(shape != nullptr);
+  const std::vector<u8> memory = title_memory(key, 9);
+  REQUIRE(!memory.empty());
+  const u64 address = at(memory);
+  // Use a layer write so only the drain can read these bytes. No race
+  // with the texture thread and no allocation before cancellation.
+  auto first = tx::Hosted::for_handle(*shape);
+  REQUIRE(first != nullptr);
+  const std::weak_ptr<tx::Hosted> cancelled = first;
+  tx::handle_shows(address, key, 0, shape, std::move(first));
+  tx::ours(address, 1);
+  CK(tx::detail::sizes().uploads == 1);
+  tx::released(address, memory.size());
+  CK(!cancelled.expired());
+  tx::slot_written(7);
+  auto drained = tx::take();
+  REQUIRE(drained.has_value());
+  CK(drained->uploads.empty() && cancelled.expired());
+  CK(drained->mirrors == std::vector<u64>{7} && drained->unbind.empty());
+
+  // Reuse the address. With another owner even a cancelled upload still
+  // reaches the drain for its transition and its queued count balances.
+  auto held = tx::Hosted::for_handle(*shape);
+  REQUIRE(held != nullptr);
+  tx::handle_shows(address, key, 0, shape, held);
+  tx::ours(address, 1);
+  tx::unmapped(address, memory.size());
+  CK(held->queued.load() == 1 && held->has_left());
+  drained = tx::take();
+  REQUIRE(drained.has_value() && drained->uploads.size() == 1);
+  CK(drained->uploads[0].hosted == held && drained->uploads[0].buffer() == nullptr);
+  CK(held->queued.load() == 0 && !tx::take());
+
+  // Even without another owner, keep the ordinary barrier path once
+  // the resource exists.
+  auto made = tx::Hosted::for_handle(*shape);
+  REQUIRE(made != nullptr && made->texture(tx::Maker::Slot) != nullptr);
+  tx::handle_shows(address, key, 0, shape, std::move(made));
+  tx::ours(address, 1);
+  tx::released(address, memory.size());
+  drained = tx::take();
+  REQUIRE(drained.has_value() && drained->uploads.size() == 1);
+  CK(drained->uploads[0].hosted->made() != nullptr && drained->uploads[0].buffer() == nullptr);
+}
+
 TEST(gpu_texevents_upload_memory_is_cut_from_arenas) {
   if (!with_host()) return;
   const auto a = tx::upload_memory(1000);

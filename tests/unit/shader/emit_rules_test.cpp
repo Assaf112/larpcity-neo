@@ -227,6 +227,26 @@ TEST(emit_sdk_layout_defaults_follow_the_selected_adapter) {
   }
 }
 
+TEST(emit_wave64_metadata_follows_positive_capability_only) {
+  using Vendor = em::HostVendor;
+  for (const Vendor vendor : {Vendor::Other, Vendor::Nvidia, Vendor::Amd, Vendor::Intel}) {
+    for (const u32 lanes : {0u, 16u, 32u, 64u, 128u}) {
+      const bool mixed = vendor == Vendor::Nvidia && lanes == 64;
+      CHECK(em::nvidia_wave64(vendor, lanes) == mixed);
+      CHECK(em::sdk_layout_for(vendor, {}, lanes) == (mixed || vendor == Vendor::Amd || vendor == Vendor::Intel));
+      CHECK(em::sdk_layout_for(vendor, "sdk", lanes));
+      CHECK(!em::sdk_layout_for(vendor, "original", lanes));
+      Blake3 plain, effective;
+      em::hash_wave_profile(effective, vendor, lanes);
+      CHECK((plain.finish256() != effective.finish256()) == mixed);
+    }
+  }
+  const auto saved = em::host_max_wave();
+  em::set_host_max_wave(32);
+  CHECK(em::with_lane_pairs([] { return em::host_max_wave() == 32 && !em::host_uses_wave32(); }));
+  em::set_host_max_wave(saved);
+}
+
 TEST(emit_adapter_vendor_and_fog_scope) {
   using Vendor = em::HostVendor;
   struct Restore {
@@ -473,7 +493,7 @@ TEST(emit_sdk_layout_rekeys_after_adapter_selection) {
   const auto program = cs_program(false, {32, 1, 1});
   for (const Vendor vendor : {Vendor::Other, Vendor::Amd, Vendor::Nvidia, Vendor::Intel, Vendor::Amd, Vendor::Other}) {
     em::set_host_vendor(vendor);
-    const bool sdk = em::sdk_layout_for(vendor, setting);
+    const bool sdk = em::sdk_layout_for(vendor, setting, em::host_max_wave());
     auto options = em::translation_options();
     CHECK(options.sdk_layout == sdk);
     std::vector<u64> tags;

@@ -446,11 +446,13 @@ Translated emit_forms(const Container& c, const NativeProgram& native, const ir:
     f->res = std::move(*res);
     return f;
   };
-  // An AMD native 64-lane wave can encounter the same EXECZ early return
-  // as two 32-lane waves. Retry only the full-wave half sum. Keep the
-  // original refusal if the proof that every lane participates still fails.
-  if (host_amd() && native.stage == HwStage::Cs && native.wave64 && !host_uses_wave32() && original_what &&
-      *original_what == "a wave sum of 16-bit floats where not every lane runs") {
+  // A native 64-lane wave can encounter the same EXECZ early return as
+  // two 32-lane waves. A wrapper may report NVIDIA even when the device
+  // supports 64 lanes. Keep the original refusal unless the retried form
+  // proves every lane participates and actually emits a full wave.
+  if (native.stage == HwStage::Cs && native.wave64 && original_what &&
+      *original_what == "a wave sum of 16-bit floats where not every lane runs" && !host_uses_wave32() &&
+      (host_amd() || nvidia_wave64(host_vendor(), host_max_wave()))) {
     if (auto full = form(ir::without_early_outs(p))) {
       Emitted again = emit_program(c, native, full->p, full->st, full->io, full->res);
       if (again && again->second == std::optional<u32>(64)) return shader_of(std::move(again));

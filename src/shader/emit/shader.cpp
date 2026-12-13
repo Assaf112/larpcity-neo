@@ -732,7 +732,11 @@ std::vector<u8> Shader::finish() {
   if (pixel && std::any_of(outputs.begin(), outputs.end(), [](const SigElement& o) { return o.kind == 20; })) {
     flags |= flags::kStencilRef;
   }
-  if (sdk) flags = flags::sdk_resource_flags(flags, bindings);
+  // A ray query can bind just an acceleration structure (kind 16).
+  // Match AMD ray shaders' raw-buffer bit to their static bindings in
+  // both layouts. Preserve it for real raw or structured views.
+  if (sdk || ((flags & flags::kRaytracingTier11) != 0 && host_amd()))
+    flags = flags::sdk_resource_flags(flags, bindings);
   // Entry properties: shader flags (tag 0), geometry state (1), thread-group
   // size (4), wave size (11).
   std::vector<Md> props;

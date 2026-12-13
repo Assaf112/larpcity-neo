@@ -787,8 +787,15 @@ TEST(emit_ray_valid_emits_select_clamp_and_validates) {
 }
 
 TEST(emit_trace_ray_inline_receives_clamped_tmin_only_when_clamped) {
-  struct Case { bool clamp_tmin, amd; };
-  for (const auto [clamp_tmin, amd] : {Case{true, true}, Case{false, true}, Case{true, false}, Case{false, false}}) {
+  struct Restore {
+    em::HostVendor vendor = em::host_vendor();
+    ~Restore() { em::set_host_vendor(vendor); }
+  } restore;
+  struct Case { bool clamp_tmin, amd, raw; };
+  constexpr Case cases[] = {{true, true, false}, {false, true, false}, {true, true, true},
+                            {true, false, true}, {false, false, true}};
+  for (const auto [clamp_tmin, amd, raw] : cases) {
+    em::set_host_vendor(amd ? em::HostVendor::Amd : em::HostVendor::Nvidia);
     em::shader::Shader s(false);
     s.threads = std::array<u32, 3>{1, 1, 1};
     s.user_data = 8;
@@ -804,10 +811,19 @@ TEST(emit_trace_ray_inline_receives_clamped_tmin_only_when_clamped) {
     const std::array<bc::V, 3> origin{fz, fz, fz};
     const std::array<bc::V, 3> direction{fz, fz, s.m.f32_const(0x3f80'0000u)};
     const auto [valid, clamped] = em::emit_ray_valid(s, b, tmin, clamp_tmin, tmax, origin, direction, amd);
+    // Match site_ray's actual binding. Slot zero describes a raw SRV in the metadata.
+    const bc::V handle = s.rtas_handle(si::kSlotRtas);
+    if (raw) {
+      const bc::V uav = s.root_uav_handle(0);
+      const bc::V undef = s.m.undef(s.t.i32);
+      const bc::V mask = s.m.i8_const(0xF);
+      const bc::V four = s.m.i32_const(4);
+      s.op(b, "rawBufferStore.i32", bc::Attr::NoUnwind, s.t.void_, 140,
+           {uav, zero, undef, one, zero, zero, zero, mask, four});
+    }
     const usize trace = s.m.new_block();
     const usize exit = s.m.new_block();
     s.m.terminate(b, bc::Term::cond_br(valid, trace, exit));
-    const bc::V handle = s.rtas_handle(0);
     const bc::V flags = s.m.i32_const(0x200);  // RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
     const bc::V rq = s.op(trace, "allocateRayQuery", bc::Attr::NoUnwind, s.t.i32, 178, {flags});
     const std::vector<bc::V> args =
@@ -825,6 +841,8 @@ TEST(emit_trace_ray_inline_receives_clamped_tmin_only_when_clamped) {
     CHECK(!declares_fmax(s));
     std::vector<u8> dxil = s.finish();
     CHECK(!dxil.empty());
+    CHECK((s.flags & em::shader::flags::kRaytracingTier11) != 0);
+    CHECK(((s.flags & em::shader::flags::kRawBuffers) != 0) == raw);
 #ifdef _WIN32
     validate_ray_shader(std::move(dxil), "TraceRayInline shader");
 #endif

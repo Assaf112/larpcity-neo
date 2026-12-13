@@ -16,6 +16,7 @@
 
 #include "check.h"
 #include "larp/core/platform.h"
+#include "larp/shader/emit/bitcode.h"
 #include "larp/shader/emit/by_hash.h"
 #include "larp/shader/emit/dense.h"
 #include "larp/shader/emit/emit.h"
@@ -507,19 +508,54 @@ TEST(emit_sdk_layout_rekeys_after_adapter_selection) {
 }
 
 TEST(emit_rules_amd_integer_call_isolation) {
+  namespace bc = larp::shader::emit::bitcode;
+  using Vendor = em::HostVendor;
+  struct Restore {
+    Vendor vendor = em::host_vendor();
+    ~Restore() { em::set_host_vendor(vendor); }
+  } restore;
+
+  // Both copies of the clamp feed the output. Use the same merge walk
+  // with and without reuse, so each module has the same helper constants.
+  const auto build = [](u64 hash, bool twice, bool reuse) {
+    const bh::EnteredHash entered(hash);
+    bc::Module m;
+    const auto w = m.int_ty(32), empty = m.void_ty();
+    m.function("main", m.func_ty(empty, {}), std::nullopt, true);
+    const auto input = m.function("input", m.func_ty(w, {}), bc::Attr::ReadNone, false);
+    const auto clamp = m.function("dx.op.binary.i32", m.func_ty(w, {w, w, w}), bc::Attr::ReadNone, false);
+    const auto sink = m.function("output", m.func_ty(empty, {w, w}), bc::Attr::NoUnwind, false);
+    m.new_block();
+    const auto x = m.call(0, input, {});
+    const auto umin = [&] { return m.call(0, clamp, {m.i32_const(40), x, m.i32_const(4095)}); };
+    const auto first = umin();
+    const auto second = twice ? umin() : first;
+    m.call(0, sink, {first, second});
+    m.terminate(0, bc::Term::ret());
+    m.optimise(bc::opt::kLoads | (reuse ? bc::opt::kReuse : 0u));
+    return m.write();
+  };
   const auto program = cs_program(false, {32, 1, 1});
   constexpr u64 affected = 0xc1ee'e35d'bc50'a9efull;
-  std::vector<u64> tags;
-  const auto key = digest(affected, &program, true, &tags);
-  const auto other = digest(affected ^ 1, &program, true);
-  CHECK(!bh::keep_integer_calls(affected ^ 1));
+  const auto merged = build(affected, false, false);
+  const auto separate = build(affected, true, false);
+  REQUIRE(merged && separate && merged != separate);
+  for (const Vendor vendor : {Vendor::Other, Vendor::Amd, Vendor::Nvidia, Vendor::Intel, Vendor::Amd}) {
+    em::set_host_vendor(vendor);
 #ifdef LARP_CPP_AMD
-  CHECK(bh::keep_integer_calls(affected));
-  CHECK(has(tags, 26) && key != other);
+    constexpr bool keep = true;
 #else
-  CHECK(!bh::keep_integer_calls(affected));
-  CHECK(!has(tags, 26) && key == other);
+    const bool keep = vendor == Vendor::Amd;
 #endif
+    std::vector<u64> tags;
+    const auto key = digest(affected, &program, true, &tags);
+    const auto other = digest(affected ^ 1, &program, true);
+    CHECK(bh::keep_integer_calls(affected) == keep);
+    CHECK(!bh::keep_integer_calls(affected ^ 1));
+    CHECK(has(tags, 26) == keep && (key != other) == keep);
+    CHECK(build(affected, true, true) == (keep ? separate : merged));
+    CHECK(build(affected ^ 1, true, true) == merged);
+  }
 }
 
 TEST(emit_join_retries_revisit_dependent_failure_reasons) {

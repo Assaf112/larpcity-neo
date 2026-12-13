@@ -1,17 +1,20 @@
 #pragma once
 
-#include "larp/shader/emit/by_hash.h"
+#include "larp/shader/emit/emit.h"
 
 namespace larp::shader::emit::by_hash {
 
-// Neo #324. Reusing the integer clamps in this program triggers a fault
+// Neo #324 and #325 (LiquidChrist). Reusing the integer clamps here triggers a fault
 // during AMD compute pipeline creation. Keep the arithmetic and loads.
-constexpr bool keep_integer_calls(u64 program) noexcept {
+inline bool keep_integer_calls(u64 program) noexcept {
+  if (program != 0xc1ee'e35d'bc50'a9efull) return false;
 #ifdef LARP_CPP_AMD
-  return program == 0xc1ee'e35d'bc50'a9efull;
+  // Keep the AMD package protected even before an adapter is known.
+  return true;
 #else
-  (void)program;
-  return false;
+  // A generic build can select an AMD adapter, including an offline
+  // translation with shader_index --vendor=amd.
+  return host_amd();
 #endif
 }
 

@@ -6,11 +6,11 @@ LarpCity Neo is an experimental C++ compatibility layer for Windows. Use your ow
 
 `main` contains work in progress. The [Test 10 downloads](https://github.com/larpcity/larpcity-neo/releases/tag/neo-t10) still correspond to the [Test 10 source](https://github.com/larpcity/larpcity-neo/tree/neo-t10). The development branch includes new fixes and tests. The combined changes still need gameplay testing, particularly on Radeon and Arc hardware.
 
-- **Controls.** Neo uses the [keyboard and mouse layout](config/controls.ini) when it finds no user file. To customize it, copy the template to the launcher folder as `controls.ini`. Keep your existing file if you have one. F10 shows whether keyboard driving is active and which settings the renderer can apply.
+- **Controls.** Neo uses the [keyboard and mouse layout](config/controls.ini) when it finds no user file. To customize it, copy the template to the launcher folder as `controls.ini`. Keep your existing file if you have one. F10 shows whether keyboard driving is active and which settings the renderer can apply. On the Untested page, you can switch off five shadow effects together. This changes image quality and requires a manual selection.
 - **Pipeline preparation.** [Optional history reuse](tools/pipeline_seed.md) can prepare related mesh states before first use. It can add startup work and still miss a state. Prediction is off by default.
 - **Graphics.** The C++ renderer checks device format support, clears retired descriptors and orders graphics queue work with presentation. AMD and Intel adapters now use SDK-compatible shader metadata by default. When a mesh exceeds the SDK output limit, Neo can remove fields that the matching pixel shader never reads. Driver hangs remain under investigation.
-- **Audio.** The decoder holds audio allocations through completion. Convolution ignores non-finite input and the optional DSP worker records a ticket before publishing each command.
-- **Diagnostics.** [Pass timing](tools/neo_pass_report.py) and [memory reports](tools/neo_perf_report.py) help separate startup memory pressure from time spent on the GPU. Diagnostics now distinguish process commit, working set and remaining system commit. If a crash leaves a `.partial` file, use the matching text report. Review logs for personal information before sharing. Keep memory dumps private.
+- **Audio.** The decoder holds audio allocations through completion. Convolution ignores non-finite input and the optional DSP worker records a ticket before publishing each command. A bad pitch value can no longer carry over into the next converted packet. Audio dropouts remain under investigation.
+- **Diagnostics.** [Pass timing](tools/neo_pass_report.py) and [memory reports](tools/neo_perf_report.py) help separate startup memory pressure from time spent on the GPU. Diagnostics now distinguish process commit, working set and remaining system commit. Device removal reports distinguish a missing progress counter from a recorded zero and flag repeated command list indices. If a crash leaves a `.partial` file, use the matching text report. Review logs for personal information before sharing. Keep memory dumps private.
 
 <details>
 <summary>Development settings for comparisons</summary>
@@ -24,14 +24,19 @@ These settings apply to the development source. Change one setting at a time and
 | `LARP_HEAP_FIRST_LANE=1` | On AMD only, try using one lane for uniform pixel shader descriptor indices. Check for missing textures, flicker and changes in frame time. |
 | `LARP_D3D12_DRED=1` | Request Direct3D breadcrumbs and page fault information before device creation. Use this for a device loss report. Recording can affect performance. |
 | `LARP_DXIL_LAYOUT=original` | Compare the previous container metadata on AMD or Intel. |
-| `LARP_NO_LIVE_QUADS=all` | Test early pixel discard. A comma-separated list of 16-digit hexadecimal program hashes limits the change to those programs. Check foliage and cutout edges for differences. |
-| `LARP_FRAME_INTERVALS=1` | Log intervals between title frames and between successful swap chain present returns. These CPU timestamps cannot measure display scanout. |
+| `LARP_NO_LIVE_QUADS=all` | Discard pixels early. This is the default on native Windows with Intel graphics. Use `0` to disable it or a comma-separated list of 16-digit hexadecimal program hashes to target specific programs. Compare foliage and cutout edges. |
+| `LARP_COMMITTED_GUARD=1` | Read committed triangle data only for a triangle hit. Native Windows on Intel enables this by default. Use `0` to compare. |
+| `LARP_EXPOSURE_WAIT=1` | Order the histogram and metering passes. Intel defaults to both waits on native Windows and the histogram wait under Wine. Use `0` to disable both. |
+| `LARP_D3D12_DRED_NUMERIC=1` | With `LARP_D3D12_DRED=1`, omit object names from the device removal diagnostic block. Other parts of the log can still contain personal information. |
+| `LARP_FRAME_INTERVALS=1` | Log title frame intervals, intervals between successful swap chain present returns and time spent creating NGX features. CPU timestamps do not measure display scanout. |
+| `LARP_NEO_EPOCH_WATCH=1` | Try the two-level map for tracking writes to memory pages. It can speed up dense synthetic workloads and use more memory for sparse writes. Check both time and memory use. |
+| `LARP_OPT_RECORD_PRIORITY=ab` | Compare command recording with and without a priority change in alternating windows. Neo restores the saved priorities of eligible workers between windows. Use [the performance report](tools/neo_perf_report.py) to compare complete pairs. |
 
 </details>
 
 ### Contributors to this update
 
-Thanks to the authors of these 20 pull requests. The table describes the changes we carried into the C++ implementation.
+Thanks to the authors of these 34 pull requests. The table describes the changes we carried into the C++ implementation.
 
 | PR | Contributor | What landed |
 | --- | --- | --- |
@@ -55,6 +60,24 @@ Thanks to the authors of these 20 pull requests. The table describes the changes
 | [#279](https://github.com/larpcity/larpcity-neo/pull/279) | [RedactedMule](https://github.com/RedactedMule) | Wait for the relay to enter its settling period and isolate the DSP worker tests from earlier activity. |
 | [#84](https://github.com/larpcity/larpcity-neo/pull/84) | [jfm1894](https://github.com/jfm1894) | Warn about limited Windows commit space. Neo compares the measured limit and remaining headroom, and still checks scheduling on the actual adapter. |
 | [#89](https://github.com/larpcity/larpcity-neo/pull/89) | [jfm1894](https://github.com/jfm1894) | Read the processor’s rated frequency from Windows and identify when the registry supplies the fallback value. |
+| [#100](https://github.com/larpcity/larpcity-neo/pull/100) | [jfm1894](https://github.com/jfm1894) | Keep cache paths absolute and trim whitespace around log levels. |
+| [#307](https://github.com/larpcity/larpcity-neo/pull/307) | [Habluer](https://github.com/Habluer) | Prefer English Windows error text in reference comparisons when available. |
+| [#129](https://github.com/larpcity/larpcity-neo/pull/129) | [jfm1894](https://github.com/jfm1894) | Bound reads when recording a crash report. |
+| [#352](https://github.com/larpcity/larpcity-neo/pull/352) | [mariocjun](https://github.com/mariocjun) | Add an opt-in two-level map for tracking writes to memory pages. |
+| [#91](https://github.com/larpcity/larpcity-neo/pull/91) | [jfm1894](https://github.com/jfm1894) | Keep overflowing item counts out of chunked file reads. |
+| [#92](https://github.com/larpcity/larpcity-neo/pull/92) | [jfm1894](https://github.com/jfm1894) | Check the number of blobs before accepting a new save manifest. Existing saves stay readable. |
+| [#93](https://github.com/larpcity/larpcity-neo/pull/93) | [jfm1894](https://github.com/jfm1894) | Clear stale result pointers when network policy denies a lookup. |
+| [#236](https://github.com/larpcity/larpcity-neo/pull/236) | [RedactedMule](https://github.com/RedactedMule) | Give draw tests their own hooks, even when run individually. |
+| [#249](https://github.com/larpcity/larpcity-neo/pull/249) | [RedactedMule](https://github.com/RedactedMule) | Restore mock devices and clear ray-tracing state between tests. |
+| [#278](https://github.com/larpcity/larpcity-neo/pull/278) | [RedactedMule](https://github.com/RedactedMule) | Mark table fill complete in the GPU porting guide and its generator. |
+| [#184](https://github.com/larpcity/larpcity-neo/pull/184) | [Doctordefector](https://github.com/Doctordefector) | Compare frame times in adjacent windows of the same run, grouped by the active setting. |
+| [#169](https://github.com/larpcity/larpcity-neo/pull/169) | [maple-quartz18](https://github.com/maple-quartz18) | Let users turn five shadow effects off together from the F10 menu. |
+| [#227](https://github.com/larpcity/larpcity-neo/pull/227) | [leixner](https://github.com/leixner) | Compare recording thread priorities in alternating windows with `LARP_OPT_RECORD_PRIORITY=ab`. Restore the saved priorities between windows. |
+| [#353](https://github.com/larpcity/larpcity-neo/pull/353) | [al-elessar](https://github.com/al-elessar) | Read and write pipeline cache entries with long Windows paths. |
+
+[mariocjun](https://github.com/mariocjun) identified the meter callback in [#346](https://github.com/larpcity/larpcity-neo/pull/346) that now drives the recording priority comparison.
+
+The Intel changes adapt upstream work from MaxiMaster3557, gamingwithhomie and Dyll-Dot on exposure ordering, ray queries and early pixel discard (`cbbd4f196`, `8c870864e`, `55edfe65`, `b69ac242c`, `0ecb14e51`).
 
 [al-elessar](https://github.com/al-elessar) traced the startup behavior reported by Habluer in [#300](https://github.com/larpcity/larpcity-neo/issues/300) and vitalik6243 in [#304](https://github.com/larpcity/larpcity-neo/issues/304).
 

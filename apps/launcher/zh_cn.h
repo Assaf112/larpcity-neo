@@ -474,7 +474,23 @@ inline constexpr Text kText[] = {
   {L"Quality of the world height-map shadows.", L"世界高度图阴影品质。"},
   {L"Height-map shadow quality", L"高度图阴影品质"},
 };
-inline constexpr Text kPatterns[] = {
+
+struct Pattern {
+  std::wstring_view en;
+  std::wstring_view zh;
+  bool literal_args = false;
+};
+inline constexpr Pattern kPatterns[] = {
+  // Match the launch error and folder messages before generic resolution
+  // notes. Directory and file names may themselves contain the delimiters.
+  {L"The game was not started: {0}", L"游戏未能启动：{0}"},
+  {L"Game folder: {0}", L"游戏目录：{0}", true},
+  {L"Game folder set: {0}.", L"已设置游戏目录：{0}。", true},
+  {L"game-dir.txt was written but does not read back as {0}.", L"已写入 game-dir.txt，但重新读取的路径不是 {0}。", true},
+  {L"The game's program ({0}) is not in {1}. Choose the game folder again.", L"在 {1} 中未找到游戏程序 {0}，请重新选择游戏目录。", true},
+  {L"{0} is not in {1}, above it or in the folders in it. The game folder was left as it was: choose the folder that has {2} in it.", L"在 {1} 及其相邻目录中未找到 {0}。游戏路径保持不变，请选择包含 {2} 的目录。", true},
+  {L"Not chosen yet. Choose the folder your copy of the game is in, the one with {0} in it. It is kept in game-dir.txt in this folder, which series-x.cmd and series-s.cmd read too.", L"尚未选择。请选择包含 {0} 的游戏目录。路径保存在本目录的 game-dir.txt 中，series-x.cmd 和 series-s.cmd 也会读取此文件。", true},
+  {L"The folder of your copy of the game (the one with {0} in it)", L"选择包含 {0} 的游戏目录", true},
   {L"{0}  –  {1}", L"{0}  –  {1}"},
   {L"{0}, ultrawide", L"{0}，超宽屏"},
   {L"{0} GB card: the game's streamed textures and targets do not fit it", L"显存为 {0} GB，无法容纳游戏的流式纹理和渲染目标"},
@@ -502,13 +518,10 @@ inline constexpr Text kPatterns[] = {
   {L"a card with {0} GB: the mode for {1} GB", L"显存为 {0} GB：建议采用适合 {1} GB 的模式"},
   {L"{0} GB of memory: the program's own count of compile threads uses less", L"内存为 {0} GB：由程序决定编译线程数可以减少内存占用"},
   {L"{0} GB cannot hold the targets of {1} beside the textures", L"显存为 {0} GB，无法同时容纳 {1} 的渲染目标和纹理"},
-  {L"Game folder: {0}", L"游戏目录：{0}"},
   {L"Graphics mode: {0}", L"画质模式：{0}"},
   {L"Running since {0}. The log is logs\\play.log.", L"开始时间：{0}。日志：logs\\play.log。"},
   {L"{0} (process {1})", L"{0}（进程 {1}）"},
-  {L"The game was not started: {0}", L"游戏未能启动：{0}"},
   {L"The game ended with exit code {0}.", L"游戏已退出，退出代码：{0}。"},
-  {L"Not chosen yet. Choose the folder your copy of the game is in, the one with {0} in it. It is kept in game-dir.txt in this folder, which series-x.cmd and series-s.cmd read too.", L"尚未选择。请选择包含 {0} 的游戏目录。路径保存在本目录的 game-dir.txt 中，series-x.cmd 和 series-s.cmd 也会读取此文件。"},
   {L"The system check recommends graphics mode {0}", L"系统检查建议画质模式：{0}"},
   {L"{0} recommended changes for this PC. Nothing is applied until you confirm it on This PC.", L"本机有 {0} 项推荐调整，请在“本机配置”中确认后应用。"},
   {L"{0} recommended change for this PC. Nothing is applied until you confirm it on This PC.", L"本机有 {0} 项推荐调整，请在“本机配置”中确认后应用。"},
@@ -526,11 +539,7 @@ inline constexpr Text kPatterns[] = {
   {L"Copy the shader cache ({0})", L"复制着色器缓存（{0}）"},
   {L"{0}. Open options.ini and correct the line; series-x.cmd would stop at it too.", L"{0}。请打开 options.ini 修正该行；series-x.cmd 也会因这一错误停止。"},
   {L"From recommended-settings.txt, written by larp.exe at the start of {0}.", L"来自 recommended-settings.txt，由 larp.exe 在 {0} 启动时生成。"},
-  {L"The game's program ({0}) is not in {1}. Choose the game folder again.", L"在 {1} 中未找到游戏程序 {0}，请重新选择游戏目录。"},
-  {L"{0} is not in {1}, above it or in the folders in it. The game folder was left as it was: choose the folder that has {2} in it.", L"在 {1} 及其相邻目录中未找到 {0}。游戏路径保持不变，请选择包含 {2} 的目录。"},
   {L"The game folder could not be kept: {0}.", L"无法保存游戏目录：{0}。"},
-  {L"game-dir.txt was written but does not read back as {0}.", L"已写入 game-dir.txt，但重新读取的路径不是 {0}。"},
-  {L"Game folder set: {0}.", L"已设置游戏目录：{0}。"},
   {L"larp.exe nv-profile ended with exit code {0}: nothing was set.", L"larp.exe nv-profile 已退出，退出代码 {0}；未更改设置。"},
   {L"(larp.exe zip-logs ended with exit code {0}; attach logs\\play.log itself.)", L"（larp.exe zip-logs 退出代码：{0}；请直接附上 logs\\play.log。）"},
   {L"{0}. Nothing was changed; the releases are at {1}.", L"{0}。未进行任何更改；发布页：{1}。"},
@@ -555,7 +564,6 @@ inline constexpr Text kPatterns[] = {
   {L"options.ini: {0}, not {1}", L"options.ini：{0}，当前的 {1} 无效"},
   {L"Newest: {0}", L"最新版本：{0}"},
   {L"{0} (published {1})", L"{0}（发布时间：{1}）"},
-  {L"The folder of your copy of the game (the one with {0} in it)", L"选择包含 {0} 的游戏目录"},
 };
 
 // A pattern is a whole display string, with numbered placeholders. Match fixed
@@ -614,7 +622,7 @@ inline std::wstring text(std::wstring_view value, int depth = 0) {
   if (is_literal_location(value)) return std::wstring(value);
   for (const Text& pair : kText)
     if (pair.en == value) return std::wstring(pair.zh);
-  for (const Text& pair : kPatterns) {
+  for (const Pattern& pair : kPatterns) {
     std::array<std::wstring_view, 10> args{};
     if (!match(value, pair.en, args)) continue;
     // Numeric hardware facts must not consume the beginning of an enclosing
@@ -625,7 +633,9 @@ inline std::wstring text(std::wstring_view value, int depth = 0) {
     for (size_t i = 0; i < pair.zh.size(); ++i) {
       if (pair.zh[i] == L'{' && i + 2 < pair.zh.size() && pair.zh[i + 2] == L'}' &&
           pair.zh[i + 1] >= L'0' && pair.zh[i + 1] <= L'9') {
-        out += text(args[static_cast<size_t>(pair.zh[i + 1] - L'0')], depth + 1);
+        const auto arg = args[static_cast<size_t>(pair.zh[i + 1] - L'0')];
+        if (pair.literal_args) out += arg;
+        else out += text(arg, depth + 1);
         i += 2;
       } else {
         out += pair.zh[i];
@@ -662,9 +672,15 @@ inline std::wstring text(std::wstring_view value, int depth = 0) {
 inline void items(std::vector<ui::Item>& values) {
   for (auto& item : values) {
     if (!item.localize) continue;
+    // The Play page and copy sheet put the path alone into these facts.
+    const bool path = item.kind == ui::Kind::Fact &&
+                      (item.text == L"Folder" || item.text == L"From" || item.text == L"To");
     item.text = text(item.text);
-    item.note = text(item.note);
+    if (!path) item.note = text(item.note);
     for (auto& option : item.options) option = text(option);
+    // Scrolling and resizing lay out the same View again. Never parse a
+    // translated sentence with an embedded path as a new English template.
+    item.localize = false;
   }
 }
 inline void view(ui::View& value) {

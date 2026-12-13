@@ -60,6 +60,39 @@ int main() {
       check(placeholders(pair.en) == placeholders(pair.zh), "translated template changes placeholders");
     }
 
+    check(zh_cn::text(L"Game folder: Play") == L"游戏目录：Play", "relative directory named like an action");
+    check(zh_cn::text(L"Game folder: E:\\Games\\Title, ultrawide") == L"游戏目录：E:\\Games\\Title, ultrawide",
+          "resolution suffix inside directory");
+    check(zh_cn::text(L"Game folder set: E:\\Games\\标题  –  Play.") == L"已设置游戏目录：E:\\Games\\标题  –  Play。",
+          "resolution separator inside directory");
+    check(zh_cn::text(L"The game was not started: The game's program (title.exe) is not in Play. Choose the game folder again.") ==
+              L"游戏未能启动：在 Play 中未找到游戏程序 title.exe，请重新选择游戏目录。",
+          "nested launch error must preserve the directory while reordering arguments");
+    ui::View folders;
+    ui::Item hero;
+    hero.kind = ui::Kind::Hero;
+    hero.note = L"Game folder: E:\\Games\\标题  –  Play";
+    folders.items.push_back(hero);
+    ui::Item fact;
+    fact.kind = ui::Kind::Fact;
+    fact.text = L"Folder";
+    fact.note = L"Play";
+    folders.items.push_back(fact);
+    folders.sheet.emplace();
+    fact.text = L"From";
+    fact.note = L"Settings";
+    folders.sheet->items.push_back(fact);
+    fact.text = L"To";
+    fact.note = L"quality";
+    folders.sheet->items.push_back(fact);
+    for (int layout = 0; layout < 2; ++layout) {
+      localization::view(folders);
+      check(folders.items[0].note == L"游戏目录：E:\\Games\\标题  –  Play", "game directory across layouts");
+      check(folders.items[1].text == L"目录" && folders.items[1].note == L"Play", "folder fact");
+      check(folders.sheet->items[0].text == L"来源" && folders.sheet->items[0].note == L"Settings", "copy source");
+      check(folders.sheet->items[1].text == L"目标" && folders.sheet->items[1].note == L"quality", "copy destination");
+    }
+
     check(zh_cn::text(L"Game folder set: E:\\Games\\Title.v1.0.2.1.") ==
           L"已设置游戏目录：E:\\Games\\Title.v1.0.2.1。", "dotted path suffix");
     check(zh_cn::text(L"E:\\Games\\Title (next start)") ==

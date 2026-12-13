@@ -84,10 +84,18 @@ const FftPlan& fft_plan() {
 }
 
 void pack_zero_padded_input(std::span<const float, kBlockSize> input, Spectrum& dst, const FftPlan& plan) {
+  // A non-finite sample would poison the convolution history (upstream #5132).
+  // Clear it while packing, before the first FFT operation. Check only the
+  // exponent so every finite binary32 pattern passes through unchanged.
+  const auto sample = [](float value) noexcept {
+    constexpr u32 kExponent = 0x7F80'0000u;
+    const u32 bits = std::bit_cast<u32>(value);
+    return std::bit_cast<float>((bits & kExponent) == kExponent ? 0u : bits);
+  };
   for (usize q = 0; q < kCfftHalf; ++q) {
     const usize j = plan.bit_rev_9[q];
-    const float even = input[2 * j];
-    const float odd = input[2 * j + 1];
+    const float even = sample(input[2 * j]);
+    const float odd = sample(input[2 * j + 1]);
     dst.re[2 * q] = even;
     dst.re[2 * q + 1] = even;
     dst.im[2 * q] = odd;

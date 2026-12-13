@@ -16,6 +16,7 @@
 //   Nothing needs an audio device.
 // Nothing is written to disk.
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -491,6 +492,27 @@ TEST(dsp_fft1024_roundtrip_and_skip_stage0) {
   fft::fft1024(*full, plan, false, false);
   CHECK(fast->re == full->re);
   CHECK(fast->im == full->im);
+}
+
+TEST(dsp_fft_packing_preserves_finite_sample_bits) {
+  namespace fft = dsp::fft;
+  const auto& plan = fft::fft_plan();
+  auto packed = std::make_unique<fft::Spectrum>();
+  std::vector<float> input(kBlock);
+  // Both signs and all exponents, with zero and maximal mantissas. Includes
+  // signed zero, subnormals, the largest finite floats, infinities and NaNs.
+  for (u32 pair = 0; pair < kBlock / 2; ++pair) {
+    const u32 bits = pair << 23;
+    input[2 * pair] = std::bit_cast<float>(bits);
+    input[2 * pair + 1] = std::bit_cast<float>(bits | 0x007F'FFFFu);
+  }
+  fft::pack_zero_padded_input(std::span<const float, kBlock>(input.data(), kBlock), *packed, plan);
+  const auto expected = [](float v) { return std::isfinite(v) ? std::bit_cast<u32>(v) : 0u; };
+  for (usize i = 0; i < kBlock; ++i) {
+    const usize j = 2 * plan.bit_rev_9[i / 2];
+    CHECK(std::bit_cast<u32>(packed->re[i]) == expected(input[j]));
+    CHECK(std::bit_cast<u32>(packed->im[i]) == expected(input[j + 1]));
+  }
 }
 
 // dsp/convolution.rs `convolution_bin_scale_and_gain_ramp`,
@@ -1621,4 +1643,36 @@ TEST(audio_heap_slices_hold_and_writes_are_bounded) {
   CHECK(word == 1);
   hold.reset();
   CHECK(owner.expired());
+}
+
+// convolution.rs `non_finite_input_is_silence` (upstream #5132): a NaN or an
+// infinity in the input is silence, not NaN in every later output sample.
+TEST(dsp_convolver_non_finite_input_is_silence) {
+  // Two partitions of the delay response: a NaN in the ring would reach the
+  // next block's output through the second one too.
+  std::vector<float> ir(2 * kN, 0.0f);
+  for (usize b = 0; b < kBlock; ++b) {
+    ir[2 * b] = (b % 2 == 0) ? 1.0f : -1.0f;
+    ir[kN + 2 * b] = -0.5f * ir[2 * b];
+  }
+  auto c = dsp::convolution::ConvolutionState::from_desc(conv_desc(ir));
+  REQUIRE(c.has_value());
+  std::vector<float> in(kBlock, 0.0f);
+  // Equal neighbors cancel in the omitted Nyquist bin.
+  in[4] = in[5] = 1.0f;
+  in[6] = std::numeric_limits<float>::quiet_NaN();
+  in[7] = std::numeric_limits<float>::infinity();
+  in[8] = -std::numeric_limits<float>::infinity();
+  std::vector<float> out(kBlock, 9.0f);
+  const std::vector<float> quiet(kBlock, 0.0f);
+  for (int block = 0; block < 3; ++block) {
+    c->process(block == 0 ? in : quiet, out, {1.0f, 1.0f});
+    const float delayed = block == 0 ? 2.0f : (block == 1 ? -1.0f : 0.0f);
+    bool matches = true;
+    for (usize i = 0; i < kBlock; ++i) {
+      const float want = (i == 4 || i == 5) ? delayed : 0.0f;
+      if (!std::isfinite(out[i]) || std::abs(out[i] - want) >= 1e-3f) matches = false;
+    }
+    CHECK(matches);
+  }
 }

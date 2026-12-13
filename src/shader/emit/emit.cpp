@@ -185,8 +185,9 @@ TranslationOptions translation_options() {
   static const TranslationOptions requested = {
       env("LARP_FAST_MINMAX") == "1", env("LARP_MESH_COUNTS") == "1", convert || env("LARP_NATIVE_F16") == "1"};
   TranslationOptions result = requested;
-  static const bool sdk = env("LARP_DXIL_LAYOUT") == "sdk";
-  result.sdk_layout = sdk;
+  // A tool can query translation options before it selects the adapter.
+  static const auto layout = env("LARP_DXIL_LAYOUT").value_or("");
+  result.sdk_layout = sdk_layout_for(host_vendor(), layout);
   result.convert_half = convert;
   result.supports_f16 = requested.native_f16 && g_host_native_f16.load(std::memory_order_relaxed);
   static const bool compact = env("LARP_COMPACT_HALF") == "1";

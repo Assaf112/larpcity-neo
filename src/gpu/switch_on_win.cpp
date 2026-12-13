@@ -234,6 +234,7 @@ std::array<u8, 32> switch_on_detail::build_digest() {
       hash.pod(u8{0});
     }
     const auto options = em::translation_options();
+    if (options.sdk_layout) LARP_LOG(Info, "gpu", "shader containers use SDK layout");
     if (options.compact_half) LARP_LOG(Info, "gpu", "LARP_COMPACT_HALF enabled");
     if (options.fast_minmax) LARP_LOG(Info, "gpu", "LARP_FAST_MINMAX enabled");
     if (options.mesh_counts) LARP_LOG(Info, "gpu", "LARP_MESH_COUNTS enabled");

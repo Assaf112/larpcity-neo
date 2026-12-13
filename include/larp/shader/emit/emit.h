@@ -83,6 +83,13 @@ void set_host_vendor(HostVendor vendor) noexcept;
 [[nodiscard]] HostVendor host_vendor() noexcept;
 [[nodiscard]] inline bool host_amd() noexcept { return host_vendor() == HostVendor::Amd; }
 
+// Empty and absent settings share a cache key. On AMD, default to signatures
+// and pipeline validation records that agree with the Windows SDK validator.
+// LARP_DXIL_LAYOUT=original selects the earlier layout for comparisons.
+[[nodiscard]] constexpr bool sdk_layout_for(HostVendor vendor, std::string_view setting) noexcept {
+  return setting.empty() ? vendor == HostVendor::Amd : setting == "sdk";
+}
+
 // This compatibility setter treats false as an unspecified vendor.
 // Use set_host_vendor for AMD.
 void set_host_nvidia(bool nvidia) noexcept;

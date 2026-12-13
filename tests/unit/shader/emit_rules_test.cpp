@@ -173,6 +173,16 @@ TEST(emit_table_cbv_fixed_and_computed) {
 #endif
 }
 
+TEST(emit_sdk_layout_defaults_follow_the_selected_adapter) {
+  using Vendor = em::HostVendor;
+  for (const Vendor vendor : {Vendor::Other, Vendor::Nvidia, Vendor::Amd}) {
+    CHECK(em::sdk_layout_for(vendor, {}) == (vendor == Vendor::Amd));
+    CHECK(em::sdk_layout_for(vendor, "sdk"));
+    CHECK(!em::sdk_layout_for(vendor, "original"));
+    CHECK(!em::sdk_layout_for(vendor, "unknown"));
+  }
+}
+
 TEST(emit_adapter_vendor_and_fog_scope) {
   using Vendor = em::HostVendor;
   struct Restore {

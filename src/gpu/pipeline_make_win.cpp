@@ -758,19 +758,23 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
     const u64 nth = said.fetch_add(1, kRelaxed) + 1;
     if (nth <= 16 || (nth & (nth - 1)) == 0) {
       const auto [from_blob, compiled] = blobs::in_play_counts();
-      // Long shader lists can truncate the end of a log record. Keep
-      // the exact state key and frame visible for offline history checks.
-      LARP_LOG(Info, "gpu", "pipeline wait identity", log_arg("pso", p->key()), log_arg("frame", frame));
+      // A record takes six arguments. Waiters can interleave and records
+      // can drop independently. Keep nth on every part, including totals.
+      LARP_LOG(Info, "gpu", "pipeline wait identity", log_arg("pso", p->key()), log_arg("frame", frame),
+               log_arg("nth", nth));
       LARP_LOG(Info, "gpu", "pipeline: a draw or dispatch waited for its pipeline in play",
                log_arg("ms", millis(waited)), log_arg("made_by_this_thread", here), log_arg("compute", p->computes()),
-               log_arg("lasting", p->lasting()), log_arg("shaders", named(p->shaders)), log_arg("nth", nth),
-               log_arg("frame", frame), log_arg("pso", p->key()));
+               log_arg("lasting", p->lasting()), log_arg("shaders", named(p->shaders)), log_arg("nth", nth));
       LARP_LOG(Info, "gpu", "pipeline: a draw or dispatch waited for its pipeline in play (created in play)",
-               log_arg("quad", p->base != nullptr),
+               log_arg("nth", nth), log_arg("quad", p->base != nullptr),
                log_arg("base_pso", p->base != nullptr ? std::string_view(p->base->key()) : std::string_view("None")),
                log_arg("created_in_play", from_blob.n + compiled.n), log_arg("created_in_play_from_blob", from_blob.n),
-               log_arg("from_blob_driver_ms", from_blob.total_ms), log_arg("created_in_play_compiled", compiled.n),
-               log_arg("compiled_driver_ms", compiled.total_ms), log_arg("blocked_ms_total", blocked_ms()));
+               log_arg("created_in_play_compiled", compiled.n));
+      LARP_LOG(Info, "gpu", "pipeline wait driver totals", log_arg("nth", nth),
+               log_arg("from_blob_driver_ms", from_blob.total_ms),
+               log_arg("from_blob_longest_ms", from_blob.longest_ms),
+               log_arg("compiled_driver_ms", compiled.total_ms), log_arg("compiled_longest_ms", compiled.longest_ms),
+               log_arg("blocked_ms_total", blocked_ms()));
     }
   }
   std::lock_guard lock(s.episode_mu);
@@ -1148,15 +1152,17 @@ void progress() {
                    log_arg("loaded_with_blob", blobs::loaded()),
                    log_arg("shared_live", blobs::shared_count()),
                    log_arg("skipped_with_blob", blobs::passed_over_count()),
-                   log_arg("created_without_blob", blobs::made()), log_arg("manifest_skipped", manifest::skipped()));
+                   log_arg("created_without_blob", blobs::made()));
           LARP_LOG(Info, "gpu", "pipelines: every queued one is made, the title gets its input (the makers)",
                    log_arg("translating_s", static_cast<f64>(translating[0]) / 1e9),
                    log_arg("waiting_for_translations_s", static_cast<f64>(translating[1]) / 1e9),
                    log_arg("workers_making_s", static_cast<f64>(g_worker_ns[1].load(kRelaxed)) / 1e9),
-                   log_arg("pipeline_queue_peak", g_hold_peak.load(kRelaxed)),
-                   log_arg("blob_writer_queue_peak", blobs::queue_peak()), log_arg("shader_cache_hits", hits),
-                   log_arg("shader_cache_misses", misses),
+                   log_arg("shader_cache_hits", hits), log_arg("shader_cache_misses", misses),
                    log_arg("worker_priority_boosts", g_boosts.load(kRelaxed)));
+          LARP_LOG(Info, "gpu", "pipeline warmup queue peaks",
+                   log_arg("pipeline_queue_peak", g_hold_peak.load(kRelaxed)),
+                   log_arg("blob_writer_queue_peak", blobs::queue_peak()),
+                   log_arg("manifest_skipped", manifest::skipped()));
           if (quad_prewarm())
             LARP_LOG(Info, "gpu",
                      "pipelines (LARP_QUAD_PREWARM): quad mask variants queued with their pipeline's creation",

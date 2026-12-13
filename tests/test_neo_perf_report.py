@@ -197,6 +197,77 @@ class NeoPerfReportTests(unittest.TestCase):
         self.assertIn("PAGER_SPIN", codes(report))
         self.assertIn("PIPELINE_WAITS", codes(report))
 
+    def test_inline_pipeline_wait_retains_identity_and_cumulative_cache_evidence(self):
+        key = "7a" * 16
+        log = (
+            "INFO gpu: a draw or dispatch waited for its pipeline in play ms=1810 made_by_this_thread=true "
+            f"compute=false lasting=false shaders=[mesh aa, pixel bb] nth=1 frame=900 pso={key} quad=false "
+            "created_in_play=48 created_in_play_from_blob=48 from_blob_driver_ms=2100.4 from_blob_longest_ms=1807.4 "
+            "created_in_play_compiled=0 compiled_driver_ms=0.0 compiled_longest_ms=0.0 blocked_ms_total=2102.23\n"
+        )
+        report = analyze(log)
+        row, = report["pipeline_wait_records"]
+        self.assertEqual((row["frame"], row["pso"], row["shaders"]), (900, key, "[mesh aa, pixel bb]"))
+        self.assertFalse(row["quad"])
+        self.assertEqual(row["totals"]["from_blob_longest_ms"], 1807.4)
+        self.assertEqual(row["totals"]["created_in_play_compiled"], 0)
+        self.assertNotIn("created_in_play_from_blob", row)
+        self.assertIn("cumulative title-thread totals", render_text(report))
+        self.assertIn("PIPELINE_WAITS", codes(report))  # No complete frame window.
+
+    def test_pipeline_wait_parts_interleave_and_can_drop_independently(self):
+        a, b = "a1" * 16, "b2" * 16
+        head = "INFO gpu: a draw or dispatch waited for its pipeline in play"
+        log = (
+            f"INFO gpu: pipeline wait identity pso={a} frame=20 nth=1\n"
+            f"INFO gpu: pipeline wait identity pso={b} frame=20 nth=2\n"
+            f'{head} ms=300 made_by_this_thread=false compute=false lasting=false shaders="[mesh ff]" nth=2\n'
+            f"{head} ms=744 made_by_this_thread=true compute=false lasting=false shaders=[mesh 11] nth=1\n"
+            f"{head} (created in play) nth=1 quad=false base_pso=None created_in_play=6 "
+            "created_in_play_from_blob=2 created_in_play_compiled=4\n"
+            f"{head} (created in play) nth=2 quad=true base_pso={a}\n"
+            "INFO gpu: pipeline wait driver totals nth=2 compiled_driver_ms=90 blocked_ms_total=2012\n"
+            "INFO gpu: pipeline wait driver totals nth=1 compiled_driver_ms=79 from_blob_longest_ms=33.4\n"
+            f"INFO gpu: pipeline wait identity pso={a} frame=77 nth=16\n"
+            f"{head} ms=480 nth=32\n"
+        )
+        report = analyze(log)
+        self.assertEqual((report["pipeline_waits_in_play"], report["pipeline_wait_longest_ms"]), (3, 744))
+        second, first, sparse = report["pipeline_wait_records"]
+        self.assertEqual((first["pso"], first["frame"], first["quad"]), (a, 20, False))
+        self.assertEqual((second["pso"], second["base_pso"], second["shaders"]), (b, a, "[mesh ff]"))
+        self.assertEqual(first["totals"]["compiled_driver_ms"], 79)
+        self.assertEqual(first["totals"]["created_in_play_compiled"], 4)
+        self.assertEqual(second["totals"]["blocked_ms_total"], 2012)
+        self.assertNotIn("created_in_play_compiled", second["totals"])
+        self.assertNotIn("pso", sparse)
+        self.assertIn("sampled pipeline waits", render_text(report))
+
+    def test_pipeline_waits_reject_untagged_duplicate_and_cross_run_details(self):
+        head = "INFO gpu: a draw or dispatch waited for its pipeline in play"
+        identity = "INFO gpu: pipeline wait identity pso=" + "d0" * 16 + " frame=30"
+        log = (
+            f"{identity}\n{head} ms=744 nth=1\n{head} ms=985 nth=2\n"
+            f"{head} (created in play) quad=false created_in_play=6\n"
+            f"{head} (created in play) quad=true created_in_play=6\n"
+            f"{identity} nth=3\n{identity} nth=3\n{head} ms=344 nth=3\n"
+            f"{identity} nth=4\n{head} ms=512 nth=4\n{head} ms=488 nth=4\n"
+            f"{identity} nth=5\nINFO larp build next\n{head} ms=480 nth=5\n"
+        )
+        records = analyze(log)["pipeline_wait_records"]
+        self.assertEqual(len(records), 6)
+        self.assertTrue(all("totals" not in row and "pso" not in row and "quad" not in row for row in records))
+        self.assertEqual(records[-1]["run"], 2)
+
+    def test_split_warmup_missing_compile_count_is_not_assumed_warm(self):
+        prefix = "2026-12-09T03:23:20Z INFO gpu: every queued one is made"
+        start = f"{prefix} loaded_with_blob=6000 shared_live=0 skipped_with_blob=1000\n"
+        makers = f"{prefix} (the makers) workers_making_s=1200 shader_cache_hits=1 shader_cache_misses=7\n"
+        data = analyze(start + makers)
+        self.assertIsNone(data["start"]["worker_ms_per_blob"])
+        self.assertIn("1 hits, 7 misses", render_text(data))
+        self.assertIsNone(analyze(start + "INFO larp build next\n" + makers)["start"])
+
     def test_split_start_counts_and_worker_timing(self):
         log = (
             "2026-12-09T03:22:30Z INFO gpu: creations in earlier runs are queued listed=7200\n"

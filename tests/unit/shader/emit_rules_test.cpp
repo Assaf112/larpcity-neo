@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "check.h"
@@ -278,6 +280,33 @@ std::array<u8, 32> digest(u64 h, const shader::NativeProgram* p, bool wave32, st
   return bh::detail::rules_digest(p, std::nullopt, h, wave32, bh::scoped_digests(), tags);
 }
 }  // namespace
+
+TEST(emit_sdk_layout_rekeys_after_adapter_selection) {
+  using Vendor = em::HostVendor;
+  struct Restore {
+    Vendor vendor = em::host_vendor();
+    ~Restore() { em::set_host_vendor(vendor); }
+  } restore;
+
+  // An offline tool can ask for options before selecting a vendor. A cached
+  // environment override must still allow the implicit default to follow it.
+  const char* value = std::getenv("LARP_DXIL_LAYOUT");  // NOLINT(concurrency-mt-unsafe)
+  const std::string setting = value ? value : "";
+  const auto program = cs_program(false, {32, 1, 1});
+  for (const Vendor vendor : {Vendor::Other, Vendor::Amd, Vendor::Nvidia, Vendor::Amd, Vendor::Other}) {
+    em::set_host_vendor(vendor);
+    const bool sdk = em::sdk_layout_for(vendor, setting);
+    auto options = em::translation_options();
+    CHECK(options.sdk_layout == sdk);
+    std::vector<u64> tags;
+    const auto key = digest(1, &program, false, &tags);
+    CHECK(has(tags, 24) == sdk);
+    options.sdk_layout = !sdk;
+    const auto other = bh::detail::rules_digest(&program, std::nullopt, 1, false, bh::scoped_digests(), nullptr,
+                                                &options);
+    CHECK(key != other);
+  }
+}
 
 TEST(emit_rules_amd_integer_call_isolation) {
   const auto program = cs_program(false, {32, 1, 1});

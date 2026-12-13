@@ -134,6 +134,7 @@ SparseCalls real_sparse_calls() {
       regions[i].UseBox = FALSE;
       ranges[i] = static_cast<D3D12_TILE_RANGE_FLAGS>(flags[i]);
     }
+    const auto guard = host::lock_if_graphics(queue);
     static_cast<ID3D12CommandQueue*>(queue)->UpdateTileMappings(
         static_cast<ID3D12Resource*>(resource), static_cast<UINT>(n), coords.data(), regions.data(),
         static_cast<ID3D12Heap*>(heap), static_cast<UINT>(n), ranges.data(), offsets.data(), counts.data(),

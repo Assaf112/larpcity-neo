@@ -1,11 +1,13 @@
 // host.rs's Host, create() and host() on stand-ins (gpu/host.h). The Rust has no tests for this section.
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "check.h"
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_device.h"
+#include "larp/gpu/queues.h"
 
 using namespace larp;
 namespace ho = larp::gpu::host;
@@ -178,4 +180,34 @@ TEST(gpu_host_host_without_device_says_once_and_stays_none) {
   CK(ho::host_if_initialized() == nullptr);
   { auto old = ho::detail::reset_host_cell(); }
   g_device_ok = true;
+}
+
+TEST(gpu_graphics_submissions_exclude_present_but_not_other_queues) {
+  g_fail_fence = -1;
+  g_device_ok = true;
+  stand_in();
+  { auto old = ho::detail::reset_host_cell(); }
+  CHECK(!ho::lock_if_graphics(nullptr).owns_lock());
+  CHECK(ho::host_if_initialized() == nullptr);
+  ho::Host* h = ho::host();
+  REQUIRE(h != nullptr);
+  CHECK(!ho::lock_if_graphics(h->queues[gpu::queues::kCompute]).owns_lock());
+  CHECK(!ho::lock_if_graphics(h->copy_queue).owns_lock());
+  {
+    const auto submit = ho::lock_if_graphics(h->queues[gpu::queues::kGraphics]);
+    CHECK(submit.owns_lock());
+    CHECK(submit.mutex() == &ho::graphics_queue_lock());
+    // A second thread is essential. A mutex cannot be probed by its owner.
+    bool interleaved = false;
+    std::thread pacer([&] {
+      const std::unique_lock present(ho::graphics_queue_lock(), std::try_to_lock);
+      interleaved = present.owns_lock();
+    });
+    pacer.join();
+    CHECK(!interleaved);
+  }
+  {
+    const std::lock_guard present(ho::graphics_queue_lock());
+  }
+  { auto old = ho::detail::reset_host_cell(); }
 }

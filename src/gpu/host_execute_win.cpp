@@ -25,6 +25,8 @@
 #include "larp/gpu/queues.h"
 #include "larp/gpu/submitzones.h"
 
+#include "larp/gpu/host.h"
+
 namespace larp::gpu::host {
 
 namespace {
@@ -65,9 +67,16 @@ ExecuteCalls real_execute_calls() noexcept {
     fence->AddRef();
     return fence;
   };
-  r.wait = [](void* queue, ID3D12Fence* fence, u64 value) { return checked(q(queue)->Wait(fence, value)); };
-  r.signal = [](void* queue, ID3D12Fence* fence, u64 value) { return checked(q(queue)->Signal(fence, value)); };
+  r.wait = [](void* queue, ID3D12Fence* fence, u64 value) {
+    const auto guard = lock_if_graphics(queue);
+    return checked(q(queue)->Wait(fence, value));
+  };
+  r.signal = [](void* queue, ID3D12Fence* fence, u64 value) {
+    const auto guard = lock_if_graphics(queue);
+    return checked(q(queue)->Signal(fence, value));
+  };
   r.execute = [](void* queue, std::span<ID3D12CommandList* const> lists) {
+    const auto guard = lock_if_graphics(queue);
     q(queue)->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
   };
   r.cast = [](ID3D12GraphicsCommandList* list) -> std::expected<ID3D12CommandList*, WinError> {

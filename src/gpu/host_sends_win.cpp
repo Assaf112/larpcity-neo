@@ -16,6 +16,8 @@
 #include "larp/gpu/shadow_copy.h"
 #include "larp/gpu/sparse.h"
 
+#include "larp/gpu/host.h"
+
 namespace larp::gpu::host {
 
 namespace {
@@ -73,12 +75,15 @@ SendCalls real_send_calls() noexcept {
   };
   c.execute = [](void* queue, ID3D12CommandList* list) {
     ID3D12CommandList* const lists[] = {list};
+    const auto guard = lock_if_graphics(queue);
     static_cast<ID3D12CommandQueue*>(queue)->ExecuteCommandLists(1, lists);
   };
   c.signal = [](void* queue, void* fence, u64 value) {
+    const auto guard = lock_if_graphics(queue);
     return checked(static_cast<ID3D12CommandQueue*>(queue)->Signal(static_cast<ID3D12Fence*>(fence), value));
   };
   c.wait = [](void* queue, void* fence, u64 value) {
+    const auto guard = lock_if_graphics(queue);
     return checked(static_cast<ID3D12CommandQueue*>(queue)->Wait(static_cast<ID3D12Fence*>(fence), value));
   };
   c.completed = [](void* fence) -> u64 { return static_cast<ID3D12Fence*>(fence)->GetCompletedValue(); };

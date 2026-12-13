@@ -271,6 +271,12 @@ void fill_host_hooks();
 // of those tables is kept. Nothing of the running program calls it yet (host-21's install will).
 void fill_buffer_hooks();
 
+// Share the graphics queue with the frame-generation pacer (#264, upstream #5673).
+// This is the innermost lock. Hold it only for the queue operation or Present,
+// never across a CPU fence wait, command recording, logging or another host lock.
+[[nodiscard]] std::mutex& graphics_queue_lock() noexcept;
+[[nodiscard]] std::unique_lock<std::mutex> lock_if_graphics(const void* queue);
+
 namespace detail {
 // Empties the cell, giving back its host (tests and the refdiff; the Rust's OnceLock is never emptied).
 [[nodiscard]] std::unique_ptr<Host> reset_host_cell() noexcept;

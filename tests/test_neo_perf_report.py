@@ -1,9 +1,11 @@
 import importlib.util
 import json
+import math
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +48,33 @@ def window(fps, ms, preparing, stood, draws, busy=None, hold=None, use=None, bud
 
 def codes(report):
     return [f["code"] for f in report["findings"]]
+
+
+def phase(was_raised, *, cpp=False, switch=None):
+    """The text records emitted after a headline by 0207 / #227 and by #346."""
+    was, now = ("raised", "as the title made them") if was_raised else ("as the title made them", "raised")
+    if cpp:
+        name = switch or "LARP_NEO_RECORD_PRIORITY"
+
+        def field(label):
+            return f'"{label}"' if " " in label else label
+
+        return (f"2026-12-09T03:39:34.9Z  INFO gpu: recording threads ({name}=ab) "
+                f"previous={field(was)} next={field(now)}\n")
+    name = switch or "LARP_OPT_RECORD_PRIORITY"
+    return (
+        f"2026-12-09T03:39:34.9Z  INFO larp_gpu::list: recording threads ({name}=ab): {was} over "
+        f"the frames of the line above, {now} from now\n"
+    )
+
+
+def ab_window(index, ms, *markers, draws=6000):
+    # A realistic report clock that crosses midnight. The shared window fixture repeats its timestamp.
+    end = datetime(2026, 12, 9, 23, 59, 50, tzinfo=timezone.utc) + timedelta(seconds=index * 5)
+    stamp = end.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    block = window(round(1000 / ms, 1), ms, 4.0, 0.0, draws, busy=80, use=1000, budget=7000)
+    block = block.replace("136 frames", f"{math.ceil(5000 / ms)} frames") + "".join(markers)
+    return block.replace("2026-12-09T03:39:34.9Z", stamp)
 
 
 class NeoPerfReportTests(unittest.TestCase):
@@ -219,6 +248,117 @@ class NeoPerfReportTests(unittest.TestCase):
         plain = window(27.0, 37.0, 7.0, 0.0, 4500, busy=60)
         coloured = plain.replace(" INFO ", " \x1b[32m INFO\x1b[0m ").replace("larp_gpu::host:", "\x1b[2mlarp_gpu::host\x1b[0m\x1b[2m:\x1b[0m")
         self.assertEqual(analyze(coloured)["in_world"], 1)
+
+    def test_a_log_without_an_ab_switch_has_no_ab(self):
+        report = analyze(window(29.1, 34.4, 8.3, 0.0, 8700, busy=60) * 4)
+        self.assertIsNone(report["ab"])
+        self.assertNotIn("A/B", render_text(report))
+
+    def test_an_ab_run_is_scored_by_phase_and_by_adjacent_pairs(self):
+        # Raised first (the patch starts raised), then alternating: the switch costs 3 ms, and the run slows
+        # by 0.5 ms a window. Pairs with a first see 3.5, those with b first 2.5; their mean is the 3.
+        log = ""
+        for k in range(8):
+            raised = k % 2 == 0
+            ms = (30.0 if raised else 33.0) + 0.5 * k
+            log += ab_window(k, ms, phase(raised))
+        report = analyze(log)
+        ab = report["ab"]
+        self.assertEqual(ab["switch"], "LARP_OPT_RECORD_PRIORITY")
+        self.assertEqual((ab["a"], ab["b"]), ("raised", "as the title made them"))
+        self.assertEqual((ab["phases"]["raised"]["windows"], ab["phases"]["as the title made them"]["windows"]), (4, 4))
+        self.assertEqual(ab["pairs"], 7)
+        self.assertAlmostEqual(ab["pair_ms_diff_a_first_median"], 3.5)
+        self.assertAlmostEqual(ab["pair_ms_diff_b_first_median"], 2.5)
+        self.assertAlmostEqual(ab["pair_ms_diff"], 3.0)
+        self.assertEqual(ab["pair_draws_diff_median"], 0)
+        self.assertEqual(ab["pairs_b_faster_pct"], 0)
+        text = render_text(report)
+        self.assertIn("A/B of LARP_OPT_RECORD_PRIORITY", text)
+        self.assertIn("7 adjacent pairs, b minus a +3.0 ms a frame (a first +3.5 from 4, b first +2.5 from 3)", text)
+
+    def test_ab_pairs_skip_windows_out_of_the_world(self):
+        # A menu window between two of the world breaks the pair; the next two in the world make one.
+        log = (
+            ab_window(0, 30.0, phase(True))
+            + ab_window(1, 16.7, phase(False), draws=90)
+            + ab_window(2, 30.0, phase(True))
+            + ab_window(3, 32.0, phase(False))
+        )
+        ab = analyze(log)["ab"]
+        self.assertEqual(ab["pairs"], 1)
+        self.assertEqual(ab["phases"]["as the title made them"]["windows"], 1)
+        self.assertAlmostEqual(ab["pair_ms_diff"], 2.0)
+        self.assertIsNone(ab["pair_ms_diff_b_first_median"])
+
+    def test_cpp_previous_and_next_and_one_order(self):
+        log = ab_window(0, 32.0, phase(False, cpp=True)) + ab_window(1, 30.0, phase(True, cpp=True))
+        report = analyze(log)
+        ab = report["ab"]
+        self.assertEqual(ab["switch"], "LARP_NEO_RECORD_PRIORITY")
+        self.assertEqual((ab["a"], ab["b"]), ("as the title made them", "raised"))
+        self.assertEqual((ab["pairs"], ab["pairs_a_first"], ab["pairs_b_first"]), (1, 1, 0))
+        self.assertEqual(ab["pair_ms_diff"], -2.0)
+        self.assertIn("Only one order", render_text(report))
+
+    def test_multiple_switches_do_not_share_phases_or_pairs(self):
+        log = (ab_window(0, 30.0, phase(True)) + ab_window(1, 32.0, phase(False))
+               + ab_window(2, 28.0, phase(True, cpp=True)) + ab_window(3, 27.0, phase(False, cpp=True)))
+        report = analyze(log)
+        self.assertIsNone(report["ab"])
+        self.assertEqual([(r["switch"], r["pairs"], r["pair_ms_diff"]) for r in report["ab_runs"]],
+                         [("LARP_OPT_RECORD_PRIORITY", 1, 2.0), ("LARP_NEO_RECORD_PRIORITY", 1, -1.0)])
+        self.assertEqual(render_text(report).count("A/B of "), 2)
+        simultaneous = analyze(ab_window(0, 30.0, phase(True), phase(False, cpp=True))
+                               + ab_window(1, 31.0, phase(False), phase(True, cpp=True)))
+        self.assertIsNone(simultaneous["ab"])
+        self.assertIn("simultaneous", render_text(simultaneous))
+
+    def test_ab_rejects_duplicate_ambiguous_and_incomplete_phases(self):
+        for bad in [phase(False) * 2, phase(False) + phase(True), phase(False).split(", raised")[0] + "\n",
+                    phase(False).replace(", raised from", ", as the title made them from")]:
+            with self.subTest(marker=bad):
+                log = ab_window(0, 30.0, phase(True)) + ab_window(1, 32.0, bad) + ab_window(2, 33.0, phase(False))
+                report = analyze(log)
+                self.assertEqual(report["ab"]["pairs"], 0)
+                self.assertIn("invalid transitions", render_text(report))
+        log = ab_window(0, 30.0, phase(True)) + ab_window(1, 32.0, phase(False).replace("raised", "other"))
+        self.assertIsNone(analyze(log)["ab"])
+
+    def test_ab_rejects_incomplete_and_missing_windows(self):
+        x = ab_window(0, 30.0, phase(True))
+        y = ab_window(2, 33.0, phase(False))
+        broken = ab_window(1, 31.0, phase(False)).splitlines(keepends=True)
+        for middle in ["", ab_window(1, 31.0), broken[0], "".join(broken[1:]), broken[0] + broken[-1],
+                       ab_window(1, 31.0, phase(True)).replace(" fps,", " [missing],")]:
+            with self.subTest(middle=middle):
+                self.assertEqual(analyze(x + middle + y)["ab"]["pairs"], 0)
+        self.assertEqual(analyze(x + ab_window(0, 33.0, phase(False)))["ab"]["pairs"], 0)
+        self.assertIsNone(analyze(x + broken[-1])["ab"])
+        self.assertIsNone(analyze(x + "".join(broken[1:]))["ab"])
+
+    def test_ab_breaks_at_restart_and_time_reversal(self):
+        first = ab_window(0, 30.0, phase(True)) + ab_window(1, 32.0, phase(False))
+        second = ab_window(2, 30.0, phase(True)) + ab_window(3, 37.0, phase(False))
+        startup = "INFO gpu: larp build neo-t9\n" * 2
+        for log in (first + startup + second, second + first):
+            reports = analyze(log)["ab_runs"]
+            self.assertEqual([(r["run"], r["pairs"]) for r in reports], [(1, 1), (2, 1)])
+        self.assertIsNone(analyze(ab_window(0, 30.0, phase(True)) + startup + ab_window(1, 32.0, phase(False)))["ab"])
+
+    def test_ab_does_not_pair_same_phase_or_inconsistent_transitions(self):
+        log = (ab_window(0, 30.0, phase(True)) + ab_window(1, 31.0, phase(True))
+               + ab_window(2, 34.0, phase(False)))
+        self.assertEqual(analyze(log)["ab"]["pairs"], 1)
+        other = "LARP_OTHER"
+        uncertain = (ab_window(0, 30.0, phase(True, switch=other))
+                     + ab_window(1, 32.0, phase(False, switch=other).replace("raised", "third")))
+        self.assertIsNone(analyze(uncertain)["ab"])
+
+    def test_ab_even_order_uses_the_mean_of_both_middle_differences(self):
+        log = "".join(ab_window(i, ms, phase(i % 2 == 0)) for i, ms in enumerate([30.0, 31.0, 30.0, 35.0]))
+        ab = analyze(log)["ab"]
+        self.assertEqual((ab["pairs"], ab["pair_ms_diff_a_first_median"], ab["pair_ms_diff"]), (3, 3.0, 2.0))
 
     def test_text_and_cli_json(self):
         log_text = window(29.1, 34.4, 8.3, 0.0, 8700, busy=60) * 2

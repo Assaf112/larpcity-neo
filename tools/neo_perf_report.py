@@ -13,6 +13,10 @@ more, 1500 unless --draws says otherwise), from a Neo or a regular build's log:
   Reflex                how long the title's update thread was held before a tick
   streamed memory       the pager's refusals a minute
   pipelines             draws that waited for their pipeline in play; the start's time for the kept ones
+  in-run A/B records    per-switch comparisons for explicit transitions in timed text logs
+                        (0207, #227 and #346). Each run and switch is scored separately.
+                        JSON uses ab for one comparison and ab_runs for several. The first
+                        accepted in-world label is a. Simultaneous switches are excluded.
 and says which of these limits the run. It is a reading of counters, not a profile: a window is called
 card-limited only where a thread of ours stood waiting for the card. The frame line's "busy" share counts
 every moment a host queue holds work of ours, also while that queue stands at a wait for the other one, so
@@ -29,6 +33,7 @@ import sys
 from bisect import bisect_right
 from datetime import datetime
 from pathlib import Path
+from statistics import median
 from typing import Sequence
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -57,6 +62,13 @@ MADE = re.compile(r"^(\S+?)Z? .*every queued one is made.*?loaded_with_blob=(\d+
 WORKERS = re.compile(r"\bworkers_making_s=([\d.]+)")
 CACHE_COUNTS = re.compile(r"\b(created_without_blob|shared_live|skipped_with_blob|shader_cache_hits|shader_cache_misses)=(\d+)")
 STAMP = re.compile(r"T(\d+):(\d+):([\d.]+)")
+AB_SWITCH = re.compile(r"\((LARP_[A-Z0-9_]+)=ab\)")
+# The prose of 0207 / #227 and the key=value text of the C++ logger in #346.
+AB_WORDS = re.compile(r": ([^,]+?) over the frames of the line above, ([^,]+?) from now")
+AB_FIELDS = re.compile(r' previous=("[^"]+"|[^\s"]+) next=("[^"]+"|[^\s"]+)')
+# The host checks every second and logs after at least five seconds.
+AB_PERIOD_US = 5_000_000
+AB_TICK_US = 1_000_000
 
 # A window is card-limited where a thread of ours stood this share of the frame waiting for the card.
 STOOD = 0.10
@@ -140,6 +152,114 @@ def host_load(windows: list[dict], rows: list[dict]) -> dict:
     }
 
 
+def ab_time(line: str) -> int | None:
+    try:
+        return utc_micros(line.split(maxsplit=1)[0])
+    except (ValueError, OverflowError, OSError, IndexError):
+        return None
+
+
+def ab_transition(tail: str) -> tuple[str, str] | None:
+    """The first label is for the preceding headline. The second predicts the next window."""
+    match = AB_WORDS.fullmatch(tail) or AB_FIELDS.fullmatch(tail)
+    if not match:
+        return None
+    previous, following = (v.strip('"').strip() for v in match.groups())
+    if not previous or not following or previous == following:
+        return None
+    return previous, following
+
+
+def adjacent(x: dict, y: dict) -> bool:
+    # One report per five seconds or longer. A missing headline, extra presents line or
+    # untagged/menu window breaks the sequence. The next duration can expose whole lost
+    # reports. Allow a meter tick for logging jitter and half a printed 0.1 ms per frame.
+    if y["sequence"] != x["sequence"] + 1 or x["transition"] != y["transition"][::-1]:
+        return False
+    gap = y["end"] - x["end"]
+    duration = y["frames"] * y["ms"] * 1000
+    return gap >= AB_PERIOD_US - AB_TICK_US and abs(gap - duration) <= AB_TICK_US + y["frames"] * 50
+
+
+def ab_summary(run: int, switch: str, windows: list[dict]) -> dict:
+    """Describe overlapping pairs. Route, load and concurrent work can still vary."""
+    a, b = windows[0]["transition"]
+    phases = {}
+    for label in (a, b):
+        group = [w for w in windows if w["transition"][0] == label]
+        steps = [w["step95"] for w in group if w["step95"] is not None]
+        phases[label] = {
+            "windows": len(group),
+            "fps_median": median(w["fps"] for w in group),
+            "fps_p10": percentile([w["fps"] for w in group], 0.1),
+            "frame_ms_median": median(w["ms"] for w in group),
+            "draws_median": median(w["draws"] for w in group),
+            "present_step_p95_ms_median": median(steps) if steps else None,
+        }
+    a_first: list[float] = []
+    b_first: list[float] = []
+    draw_diffs: list[int] = []
+    for x, y in zip(windows, windows[1:]):
+        if not adjacent(x, y):
+            continue
+        first, second = (x, y) if x["transition"][0] == a else (y, x)
+        (a_first if first is x else b_first).append(second["ms"] - first["ms"])
+        draw_diffs.append(second["draws"] - first["draws"])
+    ms_diffs = a_first + b_first
+    orders = [median(d) for d in (a_first, b_first) if d]
+    return {
+        "run": run,
+        "switch": switch,
+        "a": a,
+        "b": b,
+        "phases": phases,
+        "pairs": len(ms_diffs),
+        "pairs_a_first": len(a_first),
+        "pairs_b_first": len(b_first),
+        "pair_ms_diff": sum(orders) / len(orders) if orders else None,
+        "pair_ms_diff_a_first_median": median(a_first) if a_first else None,
+        "pair_ms_diff_b_first_median": median(b_first) if b_first else None,
+        "pair_ms_diff_p25": percentile(ms_diffs, 0.25),
+        "pair_ms_diff_p75": percentile(ms_diffs, 0.75),
+        "pair_draws_diff_median": median(draw_diffs) if draw_diffs else None,
+        "pairs_b_faster_pct": round(100 * sum(1 for d in ms_diffs if d < 0) / len(ms_diffs)) if ms_diffs else None,
+    }
+
+
+def ab_reports(windows: list[dict], draws: int, orphans: int) -> dict:
+    # Never overwrite a switch with a second marker, even when they use identical labels.
+    groups: dict[tuple[int, str], list[dict]] = {}
+    notes = []
+    if orphans:
+        notes.append(f"{orphans} phase records lacked a matching timed frame window")
+    ambiguous = 0
+    for w in windows:
+        tags = w["tags"]
+        if not tags or w["draws"] < draws:
+            continue
+        switch, transition = next(iter(tags.items()))
+        if len(tags) != 1 or transition is None:
+            ambiguous += 1
+            continue
+        groups.setdefault((w["run"], switch), []).append(dict(w, transition=transition))
+    if ambiguous:
+        notes.append(f"{ambiguous} in-world windows had simultaneous, duplicate or invalid transitions")
+    reports = []
+    for (run, switch), group in groups.items():
+        labels = {w["transition"][0] for w in group}
+        if len(labels) != 2 or any(set(w["transition"]) != labels for w in group):
+            notes.append(f"run {run} {switch} lacked two consistent observed phases")
+            continue
+        reports.append(ab_summary(run, switch, group))
+    # Preserve the single-switch response when only one comparison is usable.
+    result: dict = {"ab": reports[0] if len(reports) == 1 else None}
+    if len(reports) > 1:
+        result["ab_runs"] = reports
+    if notes:
+        result["ab_notes"] = notes
+    return result
+
+
 def analyze(log_text: str, draws: int = 1500, load: list[dict] | None = None) -> dict:
     """A JSON-serializable summary of one log's in-world windows, with its findings."""
     windows: list[dict] = []
@@ -150,8 +270,36 @@ def analyze(log_text: str, draws: int = 1500, load: list[dict] | None = None) ->
     build = adapter = None
     queued_at = start = counts = None
     heap_line = perf_lines = 0
+    has_ab = "=ab)" in log_text
+    run = 1
+    sequence = orphans = 0
+    target = last_end = None
     for raw in log_text.splitlines():
         line = ANSI.sub("", raw)
+        # The runner and GPU can both announce the build during a single startup.
+        if has_ab and (BUILD.search(line) or ADAPTER.search(line) or QUEUED.search(line)):
+            if windows and windows[-1]["run"] == run:
+                run += 1
+            target = pending = last_end = None
+        if "times between presents over " in line:
+            sequence += 1
+            pending = target = None
+        if has_ab and (marker := AB_SWITCH.search(line)):
+            stamp = ab_time(line)
+            if target is None or stamp is None or not (0 <= stamp - target["end"] < AB_PERIOD_US):
+                orphans += 1
+                pending = None
+            else:
+                switch = marker.group(1)
+                tags = target["tags"]
+                transition = ab_transition(line[marker.end():].rstrip())
+                if switch in {"LARP_OPT_RECORD_PRIORITY", "LARP_NEO_RECORD_PRIORITY"} and transition:
+                    if set(transition) != {"raised", "as the title made them"}:
+                        transition = None
+                if AB_SWITCH.search(line, marker.end()):
+                    transition = None
+                tags[switch] = None if switch in tags else transition
+            continue
         if build is None and (m := BUILD.search(line)):
             build = m.group(1)
         if adapter is None and (m := ADAPTER.search(line)):
@@ -170,12 +318,23 @@ def analyze(log_text: str, draws: int = 1500, load: list[dict] | None = None) ->
             device.append(row)
             continue
         if m := PRESENTS.search(line):
-            pending = (float(m.group(3)), float(m.group(5)) if m.group(5) else None, int(m.group(1)))
+            pending = (float(m.group(3)), float(m.group(5)) if m.group(5) else None, int(m.group(1)),
+                       ab_time(line) if has_ab else None)
             continue
         if m := FRAME.search(line):
+            if pending is None:
+                sequence += 1
+            end = ab_time(line) if has_ab else None
+            if end is not None and last_end is not None and end < last_end:
+                run += 1
+            last_end = end
             busy = BUSY.search(m.group(6))
             windows.append(
                 {
+                    "run": run,
+                    "sequence": sequence,
+                    "end": end,
+                    "tags": {},
                     "utc": line.split(maxsplit=1)[0],
                     "frames": pending[2] if pending else None,
                     "fps": float(m.group(1)),
@@ -192,7 +351,19 @@ def analyze(log_text: str, draws: int = 1500, load: list[dict] | None = None) ->
                     "shared": None,
                 }
             )
+            frame = windows[-1]
+            target = None
+            if (has_ab and pending and pending[2] >= 2 and pending[3] is not None and end is not None
+                    and 0 <= end - pending[3] < AB_PERIOD_US
+                    and all(math.isfinite(frame[k]) and frame[k] > 0 for k in ("ms", "fps"))):
+                target = frame
             pending = None
+            continue
+        if " fps, " in line and "ms/frame" in line:
+            # A damaged headline must not pass its presents or phase on to another window.
+            if pending is None:
+                sequence += 1
+            pending = target = None
             continue
         if m := QUEUED.search(line):
             queued_at = seconds(m.group(1))
@@ -270,6 +441,7 @@ def analyze(log_text: str, draws: int = 1500, load: list[dict] | None = None) ->
         "start": start,
         "shader_heap_line": bool(heap_line),
         "perf_lines": perf_lines,
+        **ab_reports(windows, draws, orphans),
         "findings": [],
     }
 
@@ -390,6 +562,37 @@ def render_text(report: dict) -> str:
         if "shader_cache_hits" in start:
             misses = start.get("shader_cache_misses", "unreported")
             lines.append(f"  shader cache: {start['shader_cache_hits']} hits, {misses} misses")
+    for note in report.get("ab_notes", []):
+        lines.append(f"  Excluded from A/B because {note}.")
+    for ab in report.get("ab_runs", []) or ([report["ab"]] if report.get("ab") else []):
+        lines.append(f"  A/B of {ab['switch']} in run {ab['run']} (a = {ab['a']}, b = {ab['b']})")
+        for key in ("a", "b"):
+            p = ab["phases"][ab[key]]
+            lines.append(
+                f"    {key} had {p['windows']} in-world windows, median {p['fps_median']:.1f} fps, "
+                f"10th percentile {p['fps_p10']:.1f} fps, {p['frame_ms_median']:.1f} ms a frame "
+                f"at {p['draws_median']:g} draws, median 95th percentile change between presents "
+                f"{n(p['present_step_p95_ms_median'], ' ms')}"
+            )
+        if not ab["pairs"]:
+            lines.append("    No valid adjacent pair of in-world windows.")
+            continue
+
+        def signed(value) -> str:
+            return "-" if value is None else f"{value:+.1f}"
+
+        lines.append(
+            f"    {ab['pairs']} adjacent pairs, b minus a {signed(ab['pair_ms_diff'])} ms a frame "
+            f"(a first {signed(ab['pair_ms_diff_a_first_median'])} from {ab['pairs_a_first']}, "
+            f"b first {signed(ab['pair_ms_diff_b_first_median'])} from {ab['pairs_b_first']}). "
+            f"Middle half {signed(ab['pair_ms_diff_p25'])} to {signed(ab['pair_ms_diff_p75'])} ms, "
+            f"median draw difference {ab['pair_draws_diff_median']:+g}, b faster in {ab['pairs_b_faster_pct']}%."
+        )
+        if not ab["pairs_a_first"] or not ab["pairs_b_first"]:
+            lines.append("    Only one order was observed. The difference is that order's median.")
+        else:
+            lines.append("    The difference averages the two order medians.")
+        lines.append("    Pairs can share windows. Scene changes and other work can affect the differences.")
     for finding in report["findings"]:
         lines.append(f"  [{finding['code']}] {finding['message']}")
     return "\n".join(lines)

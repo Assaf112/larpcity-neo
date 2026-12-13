@@ -637,6 +637,44 @@ std::set<std::pair<ir::Value, usize>> Lower::live_edges() {
   return live;
 }
 
+void detail::limit_join_retries(const ir::Program& p, std::vector<std::pair<ir::Value, Why>>& entries,
+                                const Readers* readers) {
+  if (entries.size() < 2) return;
+  if (!readers) {
+    const Readers index = Readers::from_program(p);
+    return limit_join_retries(p, entries, &index);
+  }
+  // A rejected join is still numeric during this pass. On the next pass
+  // its missing value can change the first failure of a downstream join.
+  // Include instruction results and loop edges, visiting each value once.
+  ir::ValueSet rejected, seen;
+  std::vector<ir::Value> work;
+  for (const auto& entry : entries) {
+    rejected.insert(entry.first);
+    work.push_back(entry.first);
+  }
+  const auto follow = [&](ir::Value value) {
+    if (seen.insert(value).second) work.push_back(value);
+  };
+  for (usize i = 0; i < work.size(); ++i) {
+    const ir::Value v = work[i];
+    if (const auto it = readers->phis.find(v); it != readers->phis.end()) {
+      for (const ir::Value next : it->second) {
+        if (rejected.contains(next)) {
+          entries.resize(1);
+          return;
+        }
+        follow(next);
+      }
+    }
+    if (const auto it = readers->insts.find(v); it != readers->insts.end()) {
+      for (const auto& [block, inst] : it->second) {
+        for (const auto& write : p.blocks[block].insts[inst].writes) follow(write.second);
+      }
+    }
+  }
+}
+
 void Lower::fill_phis() {
   // What an edge brings to a join of one kind may ask for a join of another (a mask
   // joined with numbers comes as its ballot, which asks for the mask's own join), so
@@ -851,6 +889,7 @@ void Lower::fill_round(std::vector<std::tuple<ir::Value, usize, Why>>& zeroed, s
         const auto& [value, why] = retries.entries.front();
         throw Stop::retry(value, why);
       }
+      detail::limit_join_retries(p, retries.entries, &readers_);
       throw retries;
     }
   }

@@ -126,6 +126,11 @@ struct Switches {
 };
 extern thread_local Switches switches;
 
+// Only a batch of independent rejections may be committed together. A
+// dependent batch keeps its first failure for the next lowering attempt.
+void limit_join_retries(const ir::Program& p, std::vector<std::pair<ir::Value, Why>>& entries,
+                        const Readers* readers = nullptr);
+
 // need() appends unique sites across lowering attempts. A serial retry
 // would have retained only the prefix present at the first rejected join.
 struct RetryWindow {

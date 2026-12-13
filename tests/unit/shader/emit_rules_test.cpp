@@ -443,6 +443,44 @@ TEST(emit_rules_amd_integer_call_isolation) {
 #endif
 }
 
+TEST(emit_join_retries_revisit_dependent_failure_reasons) {
+  using namespace em::lower;
+  const ir::Value a{1}, b{2}, via{3}, other{4};
+  const std::vector<std::pair<ir::Value, Why>> failures{{a, kMaskElsewhere}, {b, kOnlyData}};
+  ir::Program p;
+  // Readers uses only the SSA edges of these blocks.
+  p.blocks.resize(3);
+  p.blocks[0].phis.push_back({ir::Reg::s(0), a, {{10}, {11}}});
+  p.blocks[2].phis.push_back({ir::Reg::s(0), b, {other, {12}}});
+  auto retry = [&] {
+    auto batch = failures;
+    em::lower::detail::limit_join_retries(p, batch);
+    return batch;
+  };
+  CHECK(retry() == failures);
+  // B sees a number from A, then a descriptor. Retrying A first makes
+  // its mask error precede the descriptor on B's first incoming edge.
+  auto& input = p.blocks[2].phis[0].args[0];
+  input = a;
+  const std::vector<std::pair<ir::Value, Why>> first{failures.front()};
+  CHECK(retry() == first);
+  // A may reach B through a register write and an intervening join.
+  input = via;
+  ir::Inst copy{};
+  copy.reads.emplace_back(ir::Reg::s(0), a);
+  copy.writes.emplace_back(ir::Reg::s(1), other);
+  p.blocks[0].insts.push_back(copy);
+  p.blocks[1].phis.push_back({ir::Reg::s(1), via, {other, {13}}});
+  CHECK(retry() == first);
+  // A loop back to the rejected join is also conservative.
+  input = b;
+  CHECK(retry() == first);
+  // Removing the link to A makes these independent again.
+  input = via;
+  p.blocks[0].insts[0].reads.clear();
+  CHECK(retry() == failures);
+}
+
 TEST(emit_join_retries_preserve_the_first_failure) {
   std::vector<usize> needs{3, 5};
   em::lower::detail::RetryWindow window{4, needs.size()};

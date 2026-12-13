@@ -8,9 +8,9 @@ LarpCity Neo is an experimental C++ compatibility layer for Windows. Use your ow
 
 - **Controls.** Neo uses the [keyboard and mouse layout](config/controls.ini) when it finds no user file. To customize it, copy the template to the launcher folder as `controls.ini`. Keep your existing file if you have one. F10 shows whether keyboard driving is active and which settings the renderer can apply.
 - **Pipeline preparation.** [Optional history reuse](tools/pipeline_seed.md) can prepare related mesh states before first use. It can add startup work and still miss a state. Prediction is off by default.
-- **Graphics.** The C++ renderer checks device format support, clears retired descriptors and orders graphics queue work with presentation. AMD and Intel adapters now use SDK-compatible shader metadata by default. Driver hangs remain under investigation.
+- **Graphics.** The C++ renderer checks device format support, clears retired descriptors and orders graphics queue work with presentation. AMD and Intel adapters now use SDK-compatible shader metadata by default. When a mesh exceeds the SDK output limit, Neo can remove fields that the matching pixel shader never reads. Driver hangs remain under investigation.
 - **Audio.** The decoder holds audio allocations through completion. Convolution ignores non-finite input and the optional DSP worker records a ticket before publishing each command.
-- **Diagnostics.** [Pass timing](tools/neo_pass_report.py) and [memory reports](tools/neo_perf_report.py) help separate startup memory pressure from time spent on the GPU. Diagnostics now report process private commit and working set separately.
+- **Diagnostics.** [Pass timing](tools/neo_pass_report.py) and [memory reports](tools/neo_perf_report.py) help separate startup memory pressure from time spent on the GPU. Diagnostics now distinguish process commit, working set and remaining system commit. If a crash leaves a `.partial` file, use the matching text report. Review logs for personal information before sharing. Keep memory dumps private.
 
 <details>
 <summary>Development settings for comparisons</summary>
@@ -21,6 +21,8 @@ These settings apply to the development source. Change one setting at a time and
 | --- | --- |
 | `LARP_NEO_GEOMETRY_WHOLE=1` | Try whole streamed geometry buffers on cards with at least 14 GiB of dedicated memory. Neo checks the current budget and can fall back to tiled allocation. This can increase memory use. |
 | `LARP_SHADER_OPT=grouped` | Group translation retries for complex shaders. Compare preparation time with equivalent caches. |
+| `LARP_HEAP_FIRST_LANE=1` | On AMD only, try using one lane for uniform pixel shader descriptor indices. Check for missing textures, flicker and changes in frame time. |
+| `LARP_D3D12_DRED=1` | Request Direct3D breadcrumbs and page fault information before device creation. Use this for a device loss report. Recording can affect performance. |
 | `LARP_DXIL_LAYOUT=original` | Compare the previous container metadata on AMD or Intel. |
 | `LARP_NO_LIVE_QUADS=all` | Test early pixel discard. A comma-separated list of 16-digit hexadecimal program hashes limits the change to those programs. Check foliage and cutout edges for differences. |
 | `LARP_FRAME_INTERVALS=1` | Log intervals between title frames and between successful swap chain present returns. These CPU timestamps cannot measure display scanout. |
@@ -29,7 +31,7 @@ These settings apply to the development source. Change one setting at a time and
 
 ### Contributors to this update
 
-Thanks to the authors of these 16 pull requests. The table describes the changes we carried into the C++ implementation.
+Thanks to the authors of these 20 pull requests. The table describes the changes we carried into the C++ implementation.
 
 | PR | Contributor | What landed |
 | --- | --- | --- |
@@ -49,8 +51,14 @@ Thanks to the authors of these 16 pull requests. The table describes the changes
 | [#349](https://github.com/larpcity/larpcity-neo/pull/349) | [Assaf112](https://github.com/Assaf112) | Check arena sizes, alignment and arithmetic before allocating memory. |
 | [#350](https://github.com/larpcity/larpcity-neo/pull/350) | [Assaf112](https://github.com/Assaf112) | Return no overlaps for empty or reversed interval queries. |
 | [#351](https://github.com/larpcity/larpcity-neo/pull/351) | [al-elessar](https://github.com/al-elessar) | Update the legacy AMD settings example. The common example and compile-time vendor checks were also fixed independently. |
+| [#189](https://github.com/larpcity/larpcity-neo/pull/189) | [leixner](https://github.com/leixner) | Exercise XMA packet parsing, decoder resets, stream continuation and truncated input in twelve tests. |
+| [#279](https://github.com/larpcity/larpcity-neo/pull/279) | [RedactedMule](https://github.com/RedactedMule) | Wait for the relay to enter its settling period and isolate the DSP worker tests from earlier activity. |
+| [#84](https://github.com/larpcity/larpcity-neo/pull/84) | [jfm1894](https://github.com/jfm1894) | Warn about limited Windows commit space. Neo compares the measured limit and remaining headroom, and still checks scheduling on the actual adapter. |
+| [#89](https://github.com/larpcity/larpcity-neo/pull/89) | [jfm1894](https://github.com/jfm1894) | Read the processor’s rated frequency from Windows and identify when the registry supplies the fallback value. |
 
 [al-elessar](https://github.com/al-elessar) traced the startup behavior reported by Habluer in [#300](https://github.com/larpcity/larpcity-neo/issues/300) and vitalik6243 in [#304](https://github.com/larpcity/larpcity-neo/issues/304).
+
+The optional AMD pixel shader change adapts work by dana (upstream `e63f5f133`) and iceboerg00 (`larp-amd` commit `5d7f95f`).
 
 ### Earlier development merges
 

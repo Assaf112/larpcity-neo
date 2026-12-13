@@ -437,6 +437,28 @@ TEST(apu_without_a_decoder) {
   CHECK(apu::XApuDisconnect(c) == 0);
 }
 
+TEST(apu_converter_nonfinite_ramp_preserves_the_next_packet) {
+  using apu::detail::Converter;
+  constexpr f32 inf = std::numeric_limits<f32>::infinity();
+  for (const f32 bad : {std::numeric_limits<f32>::quiet_NaN(), inf, -inf}) {
+    for (const f32 target : {0.5f, 2.0f}) {
+      // A single interpolation exposes a bad next pitch before advancing by it.
+      Converter actual(1, 1.0f), expected(1, 1.0f);
+      actual.input = expected.input = {0.125f, -0.25f};
+      const usize used = actual.run(target, bad);
+      CHECK(used == expected.run(target, 0.0f));
+      REQUIRE(actual.pitch == target);
+      CHECK(actual.output == expected.output);
+      actual.input.insert(actual.input.end(), {0.375f, -0.5f, 0.625f, -0.75f});
+      expected.input.insert(expected.input.end(), {0.375f, -0.5f, 0.625f, -0.75f});
+      CHECK(actual.run(1.0f, 0.125f) == expected.run(1.0f, 0.125f));
+      CHECK(actual.output == expected.output);
+      CHECK(actual.pitch == expected.pitch && actual.pos == expected.pos);
+      CHECK(actual.input_frames() == expected.input_frames());
+    }
+  }
+}
+
 // apu.rs `the_converter_follows_its_pitch` and
 // `converter_compacts_input_lazily_and_reuses_capacity`.
 TEST(apu_converter_follows_its_pitch) {

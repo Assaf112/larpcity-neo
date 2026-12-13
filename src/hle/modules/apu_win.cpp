@@ -293,7 +293,9 @@ usize Converter::run(f32 target_in, f32 ramp_in) {
   const f32* const active = input.data() + input_head;
   const usize frames = (input.size() - input_head) / channels;
   const f32 target = std::isfinite(target_in) ? clamp_pitch(target_in) : pitch;
-  const f32 ramp = std::fabs(ramp_in);
+  // A NaN step could poison pitch, then pos, which is converted to an input index.
+  // A non-finite step takes the same immediate transition as a zero ramp.
+  const f32 ramp = std::isfinite(ramp_in) ? std::fabs(ramp_in) : 0.0f;
   while (static_cast<usize>(pos) + 1 < frames) {
     const usize i = static_cast<usize>(pos);
     const f32 t = static_cast<f32>(pos - static_cast<f64>(i));

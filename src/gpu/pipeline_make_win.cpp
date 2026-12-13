@@ -537,7 +537,7 @@ void say_drained() {
 // One left the queue made.
 void finished() {
   g_finished.fetch_add(1, kRelaxed);
-  if (g_waiting.fetch_sub(1, kRelaxed) == 1) say_drained();
+  if (g_waiting.fetch_sub(1, std::memory_order_release) == 1) say_drained();
 }
 
 // Takes `p` from the queue for the calling thread to make, if it is queued
@@ -1102,7 +1102,7 @@ void progress() {
     u64 batch_from = g_finished.load(kRelaxed);
     u64 batch_made_from = blobs::made();
     u64 batch_loaded_from = blobs::loaded();
-    std::optional<Clock::time_point> empty_since;
+    detail::HoldIdle idle;
     std::optional<std::tuple<u64, u64, bool>> shown;
     auto last_commit_sample = Clock::now();
     std::optional<Clock::time_point> warm_start;
@@ -1141,18 +1141,22 @@ void progress() {
             refresh_drawn_commit_guard();
         }
       }
-      const u64 queued = g_waiting.load(kRelaxed);
-      const u64 made = less(g_finished.load(kRelaxed), batch_from);
+      // Observe the end of listing before sampling the queue. An earlier
+      // zero must not release input over the last batch of listed work.
+      const bool listed_done = g_listed_queued.load(std::memory_order_acquire);
+      const u64 queued = g_waiting.load(std::memory_order_acquire);
+      const u64 finished_now = g_finished.load(kRelaxed);
+      const u64 made = less(finished_now, batch_from);
       const u64 of = made + queued;
       const u64 compiled = less(blobs::made(), batch_made_from);
       const u64 loaded = less(blobs::loaded(), batch_loaded_from);
       const bool loading_cache = loaded > 0 && loaded >= compiled;
       const bool hold = g_hold.load(kRelaxed);
       if (hold && queued) report_warmup(queued, false);
+      const bool release = hold && idle.ready(listed_done, queued, finished_now, Clock::now(),
+                                               milliseconds(g_hold_empty_ms.load(kRelaxed)));
       if (queued == 0) {
-        if (!empty_since) empty_since = Clock::now();
-        if (hold && g_listed_queued.load(kRelaxed) &&
-            Clock::now() - *empty_since >= milliseconds(g_hold_empty_ms.load(kRelaxed))) {
+        if (release) {
           note_hold_ended();
           g_hold.store(false, kRelaxed);
           report_warmup(0, true);
@@ -1192,8 +1196,6 @@ void progress() {
           shown.reset();
           continue;
         }
-      } else {
-        empty_since.reset();
       }
       if ((hold || of >= kShownFrom) && shown != std::optional(std::tuple(made, of, loading_cache))) {
         shown = std::tuple(made, of, loading_cache);
@@ -1364,11 +1366,11 @@ void listed() {
              log_arg("listed", queued + without_shader), log_arg("queued", queued),
              log_arg("quad_mask_variants", variants), log_arg("without_a_stored_shader", without_shader),
              log_arg("ms", millis(since(began))));
-    g_listed_queued.store(true, kRelaxed);
+    g_listed_queued.store(true, std::memory_order_release);
   });
   if (!spawned) {
     LARP_LOG(Warn, "gpu", "pipelines: no thread to queue the listed ones");
-    g_listed_queued.store(true, kRelaxed);
+    g_listed_queued.store(true, std::memory_order_release);
   }
   progress();
 }
@@ -2177,7 +2179,7 @@ Counts counts() noexcept {
   return c;
 }
 
-bool listed_queued() noexcept { return g_listed_queued.load(kRelaxed); }
+bool listed_queued() noexcept { return g_listed_queued.load(std::memory_order_acquire); }
 
 void set_hold_empty_ms(u32 ms) noexcept { g_hold_empty_ms.store(ms, kRelaxed); }
 

@@ -917,6 +917,27 @@ inline constexpr u64 kPreloadFlushS = 120;
 [[nodiscard]] ProgressPanel progress_panel(u64 made, u64 of, bool loading_cache);
 
 namespace detail {
+// The listing thread can be reading a large catalog while the queue is
+// empty. A whole burst can also start and finish between progress samples.
+struct HoldIdle {
+  using Clock = std::chrono::steady_clock;
+  std::optional<Clock::time_point> since;
+  u64 finished_at_empty = 0;
+
+  [[nodiscard]] bool ready(bool listed, u64 queued, u64 finished, Clock::time_point now,
+                           std::chrono::milliseconds delay) noexcept {
+    if (!listed || queued != 0) {
+      since.reset();
+      return false;
+    }
+    if (!since || finished_at_empty != finished) {
+      since = now;
+      finished_at_empty = finished;
+    }
+    return now - *since >= delay;
+  }
+};
+
 // The queue's lines: the asked-for ones go first, then the compute pipelines
 // (the slowest to make start with every worker free), then the rest; an entry
 // claimed or taken since it was pushed is passed over.

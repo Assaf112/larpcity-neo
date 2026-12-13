@@ -1973,6 +1973,25 @@ TEST(gpu_pipeline_created_later_saves_preserve_other_writers_and_retry_contentio
 
 // ---- pipeline/make.rs ----
 
+TEST(gpu_pipeline_hold_waits_for_listing_and_a_quiet_queue) {
+  using namespace std::chrono_literals;
+  using pl::make::detail::HoldIdle;
+  const auto start = HoldIdle::Clock::time_point{};
+  HoldIdle idle;
+  // Empty while reading is not the end of warmup, even after a long pause.
+  CHECK(!idle.ready(false, 0, 5, start, 3s));
+  CHECK(!idle.ready(false, 0, 5, start + 4s, 3s));
+  CHECK(!idle.ready(true, 0, 5, start + 5s, 3s));
+  CHECK(!idle.ready(true, 1, 5, start + 8s, 3s));
+  CHECK(!idle.ready(true, 0, 6, start + 9s, 3s));
+  // The last small batch finished entirely between two empty samples.
+  CHECK(!idle.ready(true, 0, 7, start + 12s, 3s));
+  CHECK(!idle.ready(true, 0, 7, start + 14999ms, 3s));
+  CHECK(idle.ready(true, 0, 7, start + 15s, 3s));
+  CHECK(!idle.ready(true, 1, 7, start + 16s, 0ms));
+  CHECK(idle.ready(true, 0, 8, start + 17s, 0ms));
+}
+
 TEST(gpu_pipeline_make_policies) {
   using namespace pl::make;
   using namespace std::chrono_literals;

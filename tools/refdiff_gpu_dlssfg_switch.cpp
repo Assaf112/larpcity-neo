@@ -576,11 +576,9 @@ void run(u32 n) {
   set_calls();
   for (u32 c = 0; c < n; ++c) {
     g_mix.s = 0x5eed'f3d1ull ^ (u64{c} << 20);
-    fg::detail::PresentingState& s = fg::detail::presenting_state();
-    s.presented.store(0);
-    s.late.store(0);
-    s.dropped.store(0);
-    s.pacer_started.store(false);
+    // Every case models a new swap chain and device. A pending fence or
+    // removal in the previous case must not disable this generator.
+    fg::detail::reset_presenting_for_tests();
     fg::detail::State& st = fg::detail::state();
     st.generated_each.store(0);
     st.running.store(0);

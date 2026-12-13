@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "larp/gpu/host_report.h"
+#include "larp/gpu/host_scratch.h"
 
 namespace larp::gpu::host {
 
@@ -395,8 +396,20 @@ void Meter::frame_at(void* hwnd, i64 now) {
                       h.fps, h.ms, f[0], f[2], f[3], f[1], f[4], f[5], f[6], f[7], load(Gauge::Making), f[8],
                       busy_text(h.busy)));
     }
-    if (table().video_memory_groups)
-      if (const auto groups = table().video_memory_groups()) say(Level::Info, card_memory_line(*groups));
+    if (table().video_memory_groups) {
+      if (const auto groups = table().video_memory_groups()) {
+        say(Level::Info, card_memory_line(*groups));
+        static const bool trim = [] {
+          const char* v = std::getenv("LARP_COLD_SCRATCH");
+          return v && std::string_view(v) == "1";
+        }();
+        if (trim) {
+          const auto& local = (*groups)[0];
+          if (const u64 bytes = trim_cold_scratch(local[0], local[1]))
+            say(Level::Info, std::format("cold GPU scratch released under budget pressure: {} KiB", bytes >> 10));
+        }
+      }
+    }
     side(Side::ReflexLine, 0);
     // (upstream-open/0207)
     side(Side::RecordPriorityLine, 0);

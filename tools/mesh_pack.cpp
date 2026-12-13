@@ -13,6 +13,7 @@
 #include "larp/gpu/mesh_pair.h"
 #include "larp/gpu/pipeline_parts.h"
 #include "larp/gpu/pipeline_state.h"
+#include "larp/shader/emit/emit.h"
 #include "larp/shader/emit/mesh_link.h"
 #include "larp/shader/emit/shader.h"
 #include "larp/shader/emit/validator.h"
@@ -140,7 +141,7 @@ int run(int argc, char** argv) {
   if ((vendor != "amd" && vendor != "nvidia") || views == 0 || end >= views || (wave != 32 && wave != 64) ||
       f16 > 1 || (mode != "fields" && mode != "columns") || !limit || fs::exists(dst))
     throw std::runtime_error("invalid profile, zero attempt limit or output already exists");
-  em::set_host_nvidia(vendor == "nvidia");
+  em::set_host_vendor(vendor == "nvidia" ? em::HostVendor::Nvidia : em::HostVendor::Amd);
   em::set_host_native_f16(f16 != 0);
   em::set_host_max_wave(wave);
   em::shader::set_view_heap_limit(views - 1);

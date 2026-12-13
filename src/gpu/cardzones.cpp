@@ -131,7 +131,7 @@ bool times() noexcept {
     const CardzonesCalls& c = calls();
     std::optional<std::string> value;
     if (c.env != nullptr) value = c.env("LARP_CARD_TIMES");
-    v = value == "full" ? 2 : (parse_times(value) ? 1 : 0);
+    v = value == "passes" ? 3 : value == "full" ? 2 : (parse_times(value) ? 1 : 0);
     int expected = -1;
     if (!g_times.compare_exchange_strong(expected, v, kRelaxed)) v = expected;
   }
@@ -278,6 +278,30 @@ std::string_view category(std::string_view name) {
   return "other";
 }
 
+// Export the same interval sums used by the summary, outside the queue lock.
+// Each chunk repeats the clock and window identity. Lengths are in bytes so
+// punctuation in program names cannot turn into extra records.
+void report_passes(const CardzonesCalls& c, usize queue, const Sums& sums, f64 frames, u64 rate) {
+  static std::atomic<u64> sequence{0};
+  const auto id = sequence.fetch_add(1, kRelaxed);
+  std::string line;
+  usize next = 0;
+  for (const auto& [key, s] : sums) {
+    const std::string_view name = key.empty() ? std::string_view("<unnamed>") : std::string_view(key);
+    if (!line.empty() && line.size() + name.size() + 96 > 3000) {
+      c.info(line);
+      line.clear();
+    }
+    if (line.empty()) {
+      line = std::format("GPU passes {} {} {:.0f} {} {} {}", id, queue, frames, rate, sums.size(), next);
+    }
+    line += std::format(" {} {} {} {}:", s.ticks, s.stretches, s.longest, name.size());
+    for (char ch : name) line.push_back(ch == '\r' || ch == '\n' || ch == '\0' ? ' ' : ch);
+    ++next;
+  }
+  if (!line.empty()) c.info(line);
+}
+
 std::string queue_totals(usize queue, const Sums& sums, f64 frames, u64 rate) {
   struct Bucket {
     u64 ticks = 0;
@@ -338,7 +362,11 @@ void report() {
     const auto ms = [rate](u64 ticks) { return static_cast<f64>(ticks) * 1e3 / static_cast<f64>(rate); };
     f64 total = -0.0;
     for (const auto& [name, s] : sums) total += ms(s.ticks);
-    if (g_times.load(kRelaxed) == 2 && c.info != nullptr) c.info(queue_totals(queue, sums, frames, rate));
+    const int mode = g_times.load(kRelaxed);
+    if (mode >= 2 && c.info != nullptr) {
+      c.info(queue_totals(queue, sums, frames, rate));
+      if (mode == 3) report_passes(c, queue, sums, frames, rate);
+    }
     per_queue[queue] = {total / frames, sums.size()};
     const char* tag = queue == 0 ? "" : " (compute queue)";
     for (const auto& [name, s] : sums) {

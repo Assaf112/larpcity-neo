@@ -448,6 +448,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
   // For the report when the host device is removed: what this thread has on
   // disk from here on.
   blobs::label(shaders_text);
+  const crash::PipelineScope building("pipeline setup", shaders_text);
   const auto find = [&](std::string_view stage) -> std::shared_ptr<Shader> {
     const auto found = std::ranges::find_if(shaders, [&](const auto& s) { return s->stage == stage; });
     return found == shaders.end() ? nullptr : *found;
@@ -707,7 +708,6 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
           [&](const std::vector<u8>* cached, ID3D12PipelineState** pso) -> Hresult {
             D3D12_COMPUTE_PIPELINE_STATE_DESC with = desc;
             with.CachedPSO = cached_pso(cached);
-            const crash::PipelineScope creating(cached ? "compute cached" : "compute fresh", shaders_text);
             return device->CreateComputePipelineState(&with, __uuidof(ID3D12PipelineState),
                                                       reinterpret_cast<void**>(pso));
           },

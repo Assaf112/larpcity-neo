@@ -26,6 +26,8 @@
 #include <span>
 #include <tuple>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -65,6 +67,18 @@ struct Value {
 };
 // Placeholder before renaming.
 inline constexpr Value kNone{0xFFFF'FFFF};
+
+// Hash tables keyed by Value, for lookup-only tables (the Rust's HashMap/HashSet): never iterated where the
+// order would reach the output, so they translate alike to the ordered std::map/std::set they replace.
+struct ValueHash {
+  usize operator()(Value v) const noexcept {
+    const u64 x = static_cast<u64>(v.id) * 0x9E37'79B9'7F4A'7C15ull;
+    return static_cast<usize>(x ^ (x >> 29));
+  }
+};
+template <class T>
+using ValueMap = std::unordered_map<Value, T, ValueHash>;
+using ValueSet = std::unordered_set<Value, ValueHash>;
 
 struct Exit {
   enum Kind : u8 {

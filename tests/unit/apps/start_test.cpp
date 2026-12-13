@@ -9,10 +9,12 @@
 #include "check.h"
 #include "../../../apps/larp/start.h"
 #include "larp/hle/settings.h"
+#include "larp/hle/modules/gameinput/controls.h"
 
 using namespace larp;
 namespace start = larp::app::start;
 namespace settings = larp::hle::settings;
+namespace controls = larp::hle::gameinput::controls;
 namespace fs = std::filesystem;
 
 namespace {
@@ -66,13 +68,14 @@ TEST(start_pipelines_dir) {
   auto dir = start::pipelines_dir(cfg, file);
   REQUIRE(dir.has_value());
   CHECK(*dir == cfg.cache_dir / "pipelines" && fs::is_directory(*dir));
-  // The settings file's.
-  const Path named = scratch.dir / "my pso";
-  const std::u8string named8 = named.u8string();
-  write(file, "[layer]\npipeline_cache_dir = \"" + std::string(named8.begin(), named8.end()) + "\"\n");
-  dir = start::pipelines_dir(cfg, file);
-  REQUIRE(dir.has_value());
-  CHECK(*dir == named && fs::is_directory(named));
+  // The layer's parser must keep the whole folder name until the closing quote.
+  for (const Path& named : {scratch.dir / "my pso", scratch.dir / "O'Brien" / "my #1; pso"}) {
+    const std::u8string named8 = named.u8string();
+    write(file, "[layer]\npipeline_cache_dir = \"" + std::string(named8.begin(), named8.end()) + "\" ; mine\n");
+    dir = start::pipelines_dir(cfg, file);
+    REQUIRE(dir.has_value());
+    CHECK(*dir == named && fs::is_directory(named));
+  }
   // The environment's before it.
   const Path by_env = scratch.dir / "env pso";
   _wputenv_s(L"LARP_PIPELINE_CACHE_DIR", (L"\"" + by_env.wstring() + L"\" ").c_str());
@@ -113,6 +116,11 @@ TEST(start_menu_file_values) {
   CHECK(!settings::console_was_from_command_line());
 }
 
+static bool environment_equals(const wchar_t* key, std::wstring_view expected) {
+  const wchar_t* value = _wgetenv(key);
+  return value != nullptr && std::wstring_view(value) == expected;
+}
+
 TEST(start_menu_choices) {
   // The table: 18 variables, each value the menu writes and what it sets.
   CHECK(start::menu_vars().size() == 18);
@@ -140,13 +148,48 @@ TEST(start_menu_choices) {
   _wputenv_s(L"LARP_PROMPTS", L"xbox");
   auto budgets = start::menu_choices_at(file, std::nullopt, std::nullopt);
   CHECK(budgets.first == 6000u && !budgets.second);
-  CHECK(std::wstring_view(_wgetenv(L"LARP_CONTROLS")) == L"mnk");
-  CHECK(std::wstring_view(_wgetenv(L"LARP_PROMPTS")) == L"xbox");
+  CHECK(environment_equals(L"LARP_CONTROLS", L"mnk"));
+  CHECK(environment_equals(L"LARP_PROMPTS", L"xbox"));
   CHECK(_wgetenv(L"LARP_DS_LIGHTBAR") == nullptr);
   CHECK(settings::was_set_by_menu("LARP_CONTROLS") && !settings::was_set_by_menu("LARP_PROMPTS"));
   // The command line's budgets before the menu's.
   budgets = start::menu_choices_at(file, 2000, 8000);
   CHECK(budgets.first == 2000u && budgets.second == 8000u);
+  _wputenv_s(L"LARP_CONTROLS", L"");
+  _wputenv_s(L"LARP_PROMPTS", L"");
+
+  // A blank variable chooses nothing, as its readers take it: the menu's
+  // choice is used (upstream larp #5152).
+  for (const wchar_t* value : {static_cast<const wchar_t*>(nullptr), L"", L" ", L"\t", L" \r", L"\u3000\u00A0"})
+    CHECK(!start::env_chooses(value));
+  for (const wchar_t* value : {L"pad", L" mnk ", L"0"}) CHECK(start::env_chooses(value));
+  _wputenv_s(L"LARP_CONTROLS", L" ");
+  _wputenv_s(L"LARP_PROMPTS", L"\t");
+  budgets = start::menu_choices_at(file, std::nullopt, std::nullopt);
+  CHECK(environment_equals(L"LARP_CONTROLS", L"mnk"));
+  CHECK(environment_equals(L"LARP_PROMPTS", L"keys"));
+  CHECK(settings::was_set_by_menu("LARP_CONTROLS") && settings::was_set_by_menu("LARP_PROMPTS"));
+  _wputenv_s(L"LARP_CONTROLS", L"");
+  _wputenv_s(L"LARP_PROMPTS", L"");
+}
+
+// A blank variable with no choice saved in the F10 menu: nothing is set from the menu, the blank value stays
+// as the environment gave it, and its reader takes it as unset (the controls' default, Auto). Also with a menu
+// file that saved other choices but not these.
+TEST(start_a_blank_variable_with_no_menu_choice_keeps_the_default) {
+  const Scratch scratch("larp-unit-start-blank-no-choice");
+  const Path file = scratch.dir / "settings.ini";
+  _wputenv_s(L"LARP_CONTROLS", L" ");
+  _wputenv_s(L"LARP_PROMPTS", L"\t");
+  for (const bool has_menu_file : {false, true}) {
+    if (has_menu_file) write(scratch.dir / "menu_style.ini", "stream_budget = 6000\nds_lightbar = green\n");
+    const auto budgets = start::menu_choices_at(file, std::nullopt, std::nullopt);
+    CHECK(budgets.first == (has_menu_file ? std::optional<u64>(6000) : std::nullopt) && !budgets.second);
+    CHECK(environment_equals(L"LARP_CONTROLS", L" "));
+    CHECK(environment_equals(L"LARP_PROMPTS", L"\t"));
+  }
+  CHECK(controls::parse_mode(" ") == controls::Mode::Auto);
+  CHECK(controls::parse_mode(" ") == controls::parse_mode(""));
   _wputenv_s(L"LARP_CONTROLS", L"");
   _wputenv_s(L"LARP_PROMPTS", L"");
 }

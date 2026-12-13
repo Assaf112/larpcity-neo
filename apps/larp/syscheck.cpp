@@ -147,7 +147,7 @@ CardKind card_kind(Vendor vendor, std::string_view name) noexcept {
 
 Advice recommend(const Profile& pc, const Current& now) {
   Advice advice;
-  const CardKind kind = card_kind(pc.vendor, pc.card);
+  const CardKind kind = pc.vendor_mismatch() ? CardKind{} : card_kind(pc.vendor, pc.card);
   const u64 vram = pc.vram_mb.value_or(0);
   const bool small_card = pc.vram_mb && vram <= kEightGbCard;
 
@@ -238,7 +238,11 @@ Advice recommend(const Profile& pc, const Current& now) {
   }
   if (pc.on_battery && *pc.on_battery)
     add(Where::Fix, "", "plug the laptop in", "on battery the card and the processor run slower");
-  if (pc.vendor == Vendor::Nvidia && pc.shader_heap_mb && *pc.shader_heap_mb < 1024)
+  if (pc.vendor_mismatch())
+    add(Where::Fix, "", "check for GPU vendor overrides in graphics wrappers",
+        std::format("Windows reports {} and DXGI reports {} for the same adapter. This can affect which shader "
+                    "workarounds the renderer uses", vendor_name(pc.kernel_vendor), vendor_name(pc.vendor)));
+  if (!pc.vendor_mismatch() && pc.vendor == Vendor::Nvidia && pc.shader_heap_mb && *pc.shader_heap_mb < 1024)
     add(Where::Fix, "", "raise the driver's shader cache: larp nv-profile --mb 1024 (a regular build's larp.exe)",
         std::format("the driver's shader cache is {} MB: pipelines are loaded slowly or made again",
                     *pc.shader_heap_mb));
@@ -252,12 +256,10 @@ Advice recommend(const Profile& pc, const Current& now) {
                                        "rest (browsers, overlays, recording)",
                                        *pc.budget_mb, vram));
   if (pc.cards > 1)
-    advice.notes.push_back(std::format("{} graphics adapters: the game runs on \"{}\". If that is not the fast one, "
-                                       "set larp.exe to High performance in Windows' graphics settings",
-                                       pc.cards, pc.card));
-  if (pc.hags && !*pc.hags)
-    advice.notes.push_back("hardware-accelerated GPU scheduling is off in Windows' graphics settings: the layer's two "
-                           "queues may not overlap without it");
+    advice.notes.push_back(std::format("{} graphics adapters. This check uses the preferred adapter. "
+                                       "The log shows which adapter the renderer selected.", pc.cards));
+  if (pc.hags == Profile::Scheduling::Off)
+    advice.notes.push_back("Windows reports that hardware-accelerated GPU scheduling is off for this adapter.");
   if (pc.display_h && advice.mode == Mode::Default) {
     if (const std::string* const size = setting_of(now, "resolution")) {
       const usize x = size->find('x');
@@ -293,13 +295,17 @@ std::string mode_line(const Profile& pc, const Advice& advice) {
 std::vector<std::string> block(const Profile& pc, const Current& now, const Advice& advice) {
   std::vector<std::string> out;
   out.emplace_back("System check");
-  const CardKind kind = card_kind(pc.vendor, pc.card);
+  const bool known = !pc.vendor_mismatch() && pc.vendor != Vendor::Unknown && !pc.card.empty();
+  const CardKind kind = known ? card_kind(pc.vendor, pc.card) : CardKind{};
   out.push_back(std::format(
       "  card         {} ({}), {}, Windows gives this program {} now, driver {}, hardware ray tracing {}, {}",
-      pc.card.empty() ? "unknown" : pc.card, vendor_name(pc.vendor),
+      pc.card.empty() ? "unknown" : pc.card,
+      pc.vendor_mismatch() ? std::format("DXGI {}, Windows {}", vendor_name(pc.vendor), vendor_name(pc.kernel_vendor))
+                           : std::string(vendor_name(pc.vendor)),
       pc.vram_mb ? std::format("{} GB ({} MiB)", whole_gb(*pc.vram_mb), *pc.vram_mb) : std::string("memory unknown"),
       or_unknown(pc.budget_mb, " MiB"), pc.driver.empty() ? "unknown" : pc.driver,
-      yes_no(kind.ray_tracing, "yes", "no"), kind.dlss ? "DLSS and FSR" : "FSR (no DLSS)"));
+      yes_no(kind.ray_tracing, "yes", "no"),
+      !known ? "DLSS support unknown" : kind.dlss ? "DLSS and FSR" : "FSR (no DLSS)"));
   out.push_back(std::format("  processor    {}, {} cores, {} threads, {}{}{}", pc.cpu.empty() ? "unknown" : pc.cpu,
                             or_unknown(pc.cores), or_unknown(pc.threads), or_unknown(pc.mhz, " MHz"),
                             pc.hybrid && *pc.hybrid ? ", fast and slow cores" : "",
@@ -314,8 +320,12 @@ std::vector<std::string> block(const Profile& pc, const Current& now, const Advi
   out.push_back(std::format("  game folder  {}", yes_no(pc.game_on_hdd, "on a hard disk", "on an SSD")));
   out.push_back(std::format("  display      {}x{} at {} Hz", or_unknown(pc.display_w), or_unknown(pc.display_h),
                             or_unknown(pc.display_hz)));
+  const auto scheduling = pc.hags == Profile::Scheduling::Unsupported ? "unsupported"
+                          : pc.hags == Profile::Scheduling::Off       ? "off"
+                          : pc.hags == Profile::Scheduling::On        ? "on"
+                                                                     : "unknown";
   out.push_back(std::format("  Windows      build {}, GPU scheduling {}, Game Mode {}{}", or_unknown(pc.windows_build),
-                            yes_no(pc.hags, "on", "off"), yes_no(pc.game_mode, "on", "off"),
+                            scheduling, yes_no(pc.game_mode, "on", "off"),
                             pc.on_battery && *pc.on_battery ? ", on battery" : ""));
   std::string running = std::format("graphics_mode {}{}, Series {}", gfxmode::name(now.mode),
                                     now.mode_chosen ? "" : " (not chosen)", now.series_s ? "S" : "X");

@@ -141,8 +141,8 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
   // The heap's reference pool_buffer and slab_place hand out, let go once
   // the buffer placed in it holds the heap (or was not made), as the Rust's
   // `heap` is dropped at the end of its closure.
-  const auto let_go = [&h](void*& heap) {
-    if (heap != nullptr && h.heap_release) h.heap_release(heap);
+  const auto let_go = [](void*& heap) {
+    if (heap != nullptr && g_hooks.heap_release) g_hooks.heap_release(heap);
     heap = nullptr;
   };
   HostRef buffer;
@@ -453,6 +453,10 @@ ShadowRef lookup(u64 address, u64 len, u64 end) {
         break;
     }
     if (!copy) return nullptr;
+    // A reader can dirty the new copy as soon as the table lock is released.
+    // Join before publication, outside the table lock. A losing copy leaves
+    // a weak reference that the next card sweep prunes.
+    if (copy->card) card_joined(copy);
     bool no_memory = false;
     for (;;) {
       auto table = detail::buffers_mut();
@@ -508,7 +512,6 @@ ShadowRef lookup(u64 address, u64 len, u64 end) {
         no_upload(*copy);
       }
       if (old && g_hooks.retire) g_hooks.retire(std::move(old));
-      if (copy->card) card_joined(copy);
       note_small(*copy);
       return copy;
     }

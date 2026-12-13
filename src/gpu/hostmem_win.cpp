@@ -11,6 +11,7 @@
 
 #include "larp/core/log.h"
 #include "larp/gpu/cardmem.h"
+#include "larp/gpu/heaps.h"
 #include "larp/gpu/mips.h"
 #include "larp/gpu/ownedslab.h"
 #include "larp/gpu/resource.h"
@@ -281,6 +282,7 @@ std::string line_text(const Account& a, u64 kept, const std::optional<Groups>& g
 }  // namespace detail
 
 void second() {
+  heaps::trim_spares();
   if (log_cap() < Level::Debug) return;
   std::call_once(g_started, [] { g_start = std::chrono::steady_clock::now(); });
   const u64 now_ms = static_cast<u64>(

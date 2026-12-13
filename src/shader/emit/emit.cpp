@@ -1,3 +1,4 @@
+#include "larp/shader/emit/dense.h"
 #include "larp/shader/emit/emit.h"
 
 #include <algorithm>
@@ -102,15 +103,19 @@ bool host_uses_wave32() noexcept {
   return g_host_max_wave.load(std::memory_order_relaxed) == 32;
 }
 
-// lower.rs HOST_NVIDIA (Neo patch upstream/0105).
+// Set by the adapter callback or by the selected offline profile.
 namespace {
-std::atomic<bool> g_host_nvidia{false};
+std::atomic<HostVendor> g_host_vendor{HostVendor::Other};
 std::atomic<bool> g_host_native_f16{false};
 }
 
-void set_host_nvidia(bool nvidia) noexcept { g_host_nvidia.store(nvidia, std::memory_order_relaxed); }
+void set_host_vendor(HostVendor vendor) noexcept { g_host_vendor.store(vendor, std::memory_order_relaxed); }
 
-bool host_nvidia() noexcept { return g_host_nvidia.load(std::memory_order_relaxed); }
+HostVendor host_vendor() noexcept { return g_host_vendor.load(std::memory_order_relaxed); }
+
+void set_host_nvidia(bool nvidia) noexcept { set_host_vendor(nvidia ? HostVendor::Nvidia : HostVendor::Other); }
+
+bool host_nvidia() noexcept { return host_vendor() == HostVendor::Nvidia; }
 
 u32 parse_shader_opt(std::optional<std::string_view> value) noexcept {
   if (value == "direct") return kOptAll | kOptFuse | kOptSift | kOptDirectWords;
@@ -119,9 +124,18 @@ u32 parse_shader_opt(std::optional<std::string_view> value) noexcept {
   if (value == "address") return kOptAll | kOptFuse | kOptSift | kOptAddress;
   if (value == "combined") return kOptAll | kOptFuse | kOptSift | kOptAddress | kOptZeroPair | kOptPing;
   if (value == "looptables") return parse_shader_opt("combined") | kOptLoopTables;
+  if (value == "saturate") return parse_shader_opt("joined") | kOptSaturate;
+  if (value == "joined") return parse_shader_opt("scaled") | kOptJoined;
+  if (value == "scaled") return parse_shader_opt("spans") | kOptScaled;
+  if (value == "spans") return parse_shader_opt("dense") | kOptReadSpans;
+  if (value == "livemesh") return parse_shader_opt("dense") | kOptLiveMesh;
+  if (value == "dense") return parse_shader_opt("packedbias") | kOptDense;
+  if (value == "biasbase") return parse_shader_opt("combined") | kOptDirectWords;
+  if (value == "packedbias") return parse_shader_opt("biasbase") | kOptPackedBias;
   if (value == "dynamic") return parse_shader_opt("combined") | kOptDynamicSmem;
   if (value == "defer") return parse_shader_opt("dynamic") | kOptDefer;
   if (value == "pages") return parse_shader_opt("combined") | kOptPages;
+  if (value == "norm") return parse_shader_opt("combined") | kOptNorm;
   if (value == "waves") return parse_shader_opt("combined") | kOptWaves;
   if (value == "zeropair") return kOptAll | kOptFuse | kOptSift | kOptZeroPair;
   if (value == "guards") return kOptAll | kOptFuse | kOptGuards;

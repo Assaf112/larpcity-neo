@@ -1,7 +1,10 @@
 // watch.rs (gpu/watch.h, watch-1): the range algebra (watch.rs's own tests' cases), read_only_why with the
 // guards' lock held elsewhere, and the waits the refdiff cannot take on one thread: a read in place waits for a
 // change of mapping over its bytes, a change for the reads over its bytes, and the gap handler for the change.
+#include <array>
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <set>
 #include <thread>
 #include <vector>
@@ -109,4 +112,50 @@ TEST(watch_reads_and_changes_wait_for_each_other) {
   gw::read_done_by_range(0x8008, 1);
   gw::set_watch_calls(before);
   gw::detail::reset_for_tests();
+}
+
+TEST(watch_gap_queued_remap_does_not_block_existing_reader) {
+  using namespace std::chrono_literals;
+  gw::detail::reset_for_tests();
+  const gw::WatchCalls before = gw::watch_calls();
+  gw::WatchCalls calls{};
+  calls.virtual_query = [](usize at, gw::Region* info) -> usize {
+    *info = {};
+    if (at != 0x2020) return 0;
+    info->base = 0x2000;
+    info->size = 0x1000;
+    info->state = gw::kMemCommit;
+    info->protect = gw::kPageReadOnly;
+    return sizeof(gw::Region);
+  };
+  gw::set_watch_calls(calls);
+  const u64 read = gw::title_memory_reading(0x1000, 0x2000);
+  std::thread remapper([] {
+    const u64 change = gw::title_memory_remapping(0x2000, 0x100);
+    gw::title_memory_remapping_done(change);
+  });
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  while (!gw::detail::spans_waiting() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  const bool queued = gw::detail::spans_waiting() != 0;
+  const auto overlap = gw::title_memory_reading_now(0x2050, 1);
+  if (overlap) gw::title_memory_read_done(*overlap);
+
+  // Simulate a fault in the existing read. Keep a way to release the read if the handler waits for the remapper.
+  auto fault = std::async(std::launch::async, [] {
+    return std::array{gw::on_gap(gw::kAccessViolation, 2, 0, 0x2010),
+                      gw::on_gap(gw::kAccessViolation, 2, 0, 0x2020),
+                      gw::on_gap(gw::kAccessViolation, 2, 1, 0x2020)};
+  });
+  const bool finished = fault.wait_for(3s) == std::future_status::ready;
+  gw::title_memory_read_done(read);
+  remapper.join();
+  const auto result = fault.get();
+  const auto waited = gw::g_view_calls[6].load();
+  const auto retried = gw::g_view_calls[7].load();
+  gw::set_watch_calls(before);
+  gw::detail::reset_for_tests();
+
+  CK(queued && !overlap);
+  CK(finished && waited == 0 && retried == 1);
+  CK(result == std::array{gw::kContinueSearch, gw::kContinueExecution, gw::kContinueSearch});
 }

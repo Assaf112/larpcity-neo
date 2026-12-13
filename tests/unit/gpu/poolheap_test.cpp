@@ -394,6 +394,123 @@ Instance render_graph(u64 seed, usize n, usize passes) {
   return c;
 }
 
+// A densely overlapping frame trace: most resources span half to nearly the
+// whole frame (long-lived G-buffer, shadow and history targets with shorter
+// transient passes weaving around them), so ~75-85% of resource pairs conflict
+// simultaneously while preserving real aliasing structure.
+Instance dense_render_graph(u64 seed, usize n, usize passes) {
+  SplitMix m{seed};
+  struct Life {
+    usize first, last, pages;
+  };
+  static constexpr usize kPages[] = {1, 2, 4, 8, 16, 16, 32, 32, 64, 128, 130, 256};
+  std::vector<Life> lives(n);
+  for (Life& l : lives) {
+    const u64 bucket = m.below(20);
+    usize span = 1;
+    if (bucket < 11) {
+      // 55% long-lived: 50%..95% of the frame.
+      const usize lo = std::max<usize>(1, passes / 2);
+      const usize hi = std::max<usize>(lo + 1, passes - passes / 20);
+      span = lo + m.below(hi - lo);
+    } else if (bucket < 17) {
+      // 30% medium-lived: 25%..55% of the frame.
+      const usize lo = std::max<usize>(1, passes / 4);
+      const usize hi = std::max<usize>(lo + 1, passes / 2 + passes / 20);
+      span = lo + m.below(hi - lo);
+    } else {
+      // 15% short-lived: 1..25% of the frame.
+      span = 1 + m.below(std::max<usize>(1, passes / 4));
+    }
+    if (span >= passes) span = passes - 1;
+    l.first = m.below(passes - span);
+    l.last = l.first + span;
+    l.pages = kPages[m.below(std::size(kPages))];
+  }
+  std::vector<usize> by_first(n);
+  for (usize i = 0; i < n; ++i) by_first[i] = i;
+  std::stable_sort(by_first.begin(), by_first.end(), [&](usize a, usize b) { return lives[a].first < lives[b].first; });
+  std::vector<usize> free_after;
+  Instance c;
+  c.pages_of.resize(n);
+  for (const usize i : by_first) {
+    const Life& l = lives[i];
+    for (usize p = 0; p < free_after.size() && c.pages_of[i].size() < l.pages; ++p)
+      if (free_after[p] < l.first) {
+        free_after[p] = l.last;
+        c.pages_of[i].push_back({p, 0x77});
+      }
+    while (c.pages_of[i].size() < l.pages) {
+      c.pages_of[i].push_back({free_after.size(), 0x77});
+      free_after.push_back(l.last);
+    }
+  }
+  static constexpr u64 kScale[] = {3, 4, 4, 4, 5};  // quarters
+  for (usize i = 0; i < n; ++i) {
+    const u64 size = next_multiple_of(lives[i].pages * kPage * kScale[m.below(std::size(kScale))] / 4, kPage);
+    const u64 alignment = m.below(10) == 0 ? u64{4} << 20 : kPage;
+    c.ones.push_back(pd::One{i, size, alignment, 0, 0});
+  }
+  return c;
+}
+
+// A densely overlapping multi-wave render-target trace: large targets (1-16 MiB,
+// 10% 4 MiB MSAA alignment) spanning 25%-65% of a compact 24-pass frame, creating
+// both high simultaneous lifetime overlap AND heavy physical-page reuse across waves.
+Instance dense_wave_graph(u64 seed, usize n, usize passes) {
+  SplitMix m{seed};
+  struct Life {
+    usize first, last, pages;
+  };
+  static constexpr usize kPages[] = {16, 32, 32, 64, 64, 128, 128, 256};
+  std::vector<Life> lives(n);
+  for (Life& l : lives) {
+    const usize lo = std::max<usize>(1, passes / 4);
+    const usize hi = std::max<usize>(lo + 1, passes * 2 / 3);
+    usize span = lo + m.below(hi - lo);
+    if (span >= passes) span = passes - 1;
+    l.first = m.below(passes - span);
+    l.last = l.first + span;
+    l.pages = kPages[m.below(std::size(kPages))];
+  }
+  std::vector<usize> by_first(n);
+  for (usize i = 0; i < n; ++i) by_first[i] = i;
+  std::stable_sort(by_first.begin(), by_first.end(), [&](usize a, usize b) { return lives[a].first < lives[b].first; });
+  std::vector<usize> free_after;
+  Instance c;
+  c.pages_of.resize(n);
+  for (const usize i : by_first) {
+    const Life& l = lives[i];
+    for (usize p = 0; p < free_after.size() && c.pages_of[i].size() < l.pages; ++p)
+      if (free_after[p] < l.first) {
+        free_after[p] = l.last;
+        c.pages_of[i].push_back({p, 0x77});
+      }
+    while (c.pages_of[i].size() < l.pages) {
+      c.pages_of[i].push_back({free_after.size(), 0x77});
+      free_after.push_back(l.last);
+    }
+  }
+  static constexpr u64 kScale[] = {3, 4, 4, 4, 5};  // quarters
+  for (usize i = 0; i < n; ++i) {
+    const u64 size = next_multiple_of(lives[i].pages * kPage * kScale[m.below(std::size(kScale))] / 4, kPage);
+    const u64 alignment = m.below(10) == 0 ? u64{4} << 20 : kPage;
+    c.ones.push_back(pd::One{i, size, alignment, 0, 0});
+  }
+  return c;
+}
+
+double conflict_pct(const pd::BitMatrix& shares) {
+  const usize n = shares.size();
+  if (n < 2) return 0.0;
+  u64 conflicts = 0;
+  for (usize a = 0; a < n; ++a)
+    for (usize b = a + 1; b < n; ++b)
+      if (!shares.test(a, b)) ++conflicts;
+  const u64 pairs = static_cast<u64>(n) * static_cast<u64>(n - 1) / 2;
+  return 100.0 * static_cast<double>(conflicts) / static_cast<double>(pairs);
+}
+
 // Every member on its alignment and inside its heap, and none overlapping one
 // it shares no page with.
 bool sound(const pd::Packing& p, const pd::BitMatrix& shares) {
@@ -482,7 +599,20 @@ TEST(gpu_poolheap_reference_matches_the_old_placer_and_the_portfolio_never_packs
   }
   const Outcome big = run(render_graph(641, 641, 220));
   CHECK(big.shares_same && big.reference_same && big.min_sound && big.min_not_more && big.opt >= big.bound);
-  std::printf("  (portfolio smaller than the reference in %zu of 421 cases)\n", better);
+  better += big.opt < big.base ? 1 : 0;
+  for (u64 seed = 1; seed <= 4; ++seed) {
+    const Instance dense = dense_render_graph(0xde15e000 + seed, seed <= 2 ? 256 : 641, 100);
+    const Outcome o = run(dense);
+    CHECK(o.shares_same && o.reference_same && o.min_sound && o.min_not_more && o.opt >= o.bound);
+    better += o.opt < o.base ? 1 : 0;
+  }
+  for (u64 seed = 1; seed <= 2; ++seed) {
+    const Instance wave = dense_wave_graph(0x7a7e0000 + seed, seed == 1 ? 256 : 641, 24);
+    const Outcome o = run(wave);
+    CHECK(o.shares_same && o.reference_same && o.min_sound && o.min_not_more && o.opt >= o.bound);
+    better += o.opt < o.base ? 1 : 0;
+  }
+  std::printf("  (portfolio smaller than the reference in %zu of 427 cases)\n", better);
 }
 
 // The five members of poolheap_win.cpp's compile-time proof, through
@@ -512,17 +642,38 @@ TEST(gpu_poolheap_portfolio_reaches_the_bound_the_reference_misses) {
 }
 
 // LARP_POOLHEAP_BENCH=1: H_0, the reference placer and the portfolio timed on
-// 20 render graphs and 10 pools of 641 members (each instance A B C C B A).
+// 20 render graphs, 10 pools of 641 members, 10 densely overlapping traces
+// (5 mid-size + 5 641-member), and 5 dense multi-wave aliasing traces (each
+// instance counterbalanced A B C C B A, plus placement-only ref vs smallest).
 TEST(gpu_poolheap_bench) {
   const char* const on = std::getenv("LARP_POOLHEAP_BENCH");
   if (on == nullptr || std::strcmp(on, "1") != 0) return;
   using Clock = std::chrono::steady_clock;
   const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
-  std::printf("  case n base_MiB opt_MiB clique_LB_MiB base_ms ref_ms opt_ms ok\n");
-  for (usize k = 0; k < 30; ++k) {
-    const bool pool = k >= 20;
-    const Instance c =
-        pool ? render_graph(0x5eed0000 + k, 641, 220) : render_graph(0xbeef0000 + k, 40 + k * 10, 60 + k * 5);
+  std::printf(
+      "  case n conflict_pct base_bytes opt_bytes clique_LB_bytes base_ms ref_ms opt_ms ref_place_ms opt_place_ms ok\n");
+  for (usize k = 0; k < 45; ++k) {
+    const char* tag = "rg";
+    Instance c;
+    if (k < 20) {
+      tag = "rg";
+      c = render_graph(0xbeef0000 + k, 40 + k * 10, 60 + k * 5);
+    } else if (k < 30) {
+      tag = "pool";
+      c = render_graph(0x5eed0000 + k, 641, 220);
+    } else if (k < 35) {
+      tag = "dense";
+      c = dense_render_graph(0xde150000 + k, 160 + (k - 30) * 40, 80);
+    } else if (k < 40) {
+      tag = "densepool";
+      c = dense_render_graph(0xde150000 + k, 641, 120);
+    } else {
+      static constexpr usize kWaveN[] = {256, 384, 512, 641, 641};
+      tag = "densewave";
+      c = dense_wave_graph(0x7a7e0000 + k, kWaveN[k - 40], 24);
+    }
+    const pd::BitMatrix shares = pd::shares_of(c.pages_of);
+    const double density = conflict_pct(shares);
     const Outcome o = run(c);
     std::array<double, 5> samples[3]{};
     for (usize r = 0; r < 5; ++r) {
@@ -538,11 +689,26 @@ TEST(gpu_poolheap_bench) {
       }
       for (int w = 0; w < 3; ++w) samples[w][r] = pair[w];
     }
+    // Placement-only timing (precomputed Sharing, counterbalanced ABBA).
+    std::array<double, 5> place_samples[2]{};
+    for (usize r = 0; r < 5; ++r) {
+      double pair[2] = {0, 0};
+      for (const int which : {0, 1, 1, 0}) {
+        pd::Sharing s{c.ones, shares};
+        const Clock::time_point start = Clock::now();
+        const u64 sink = which == 0 ? total(pd::place_all(std::move(s), c.heaps_n))
+                                    : total(pd::place_min(std::move(s), c.heaps_n));
+        pair[which] += ms(Clock::now() - start) / 2;
+        CHECK(sink != 0);
+      }
+      for (int w = 0; w < 2; ++w) place_samples[w][r] = pair[w];
+    }
     for (int w = 0; w < 3; ++w) std::sort(samples[w].begin(), samples[w].end());
-    const double mib = 1.0 / (1 << 20);
-    std::printf("  %s%02zu %zu %.2f %.2f %.2f %.3f %.3f %.3f %d\n", pool ? "pool" : "rg", k, c.ones.size(),
-                static_cast<double>(o.base) * mib, static_cast<double>(o.opt) * mib, static_cast<double>(o.bound) * mib,
-                samples[0][2], samples[1][2], samples[2][2],
+    for (int w = 0; w < 2; ++w) std::sort(place_samples[w].begin(), place_samples[w].end());
+    std::printf("  %s%02zu %zu %.1f %llu %llu %llu %.3f %.3f %.3f %.3f %.3f %d\n", tag, k, c.ones.size(), density,
+                static_cast<unsigned long long>(o.base), static_cast<unsigned long long>(o.opt),
+                static_cast<unsigned long long>(o.bound), samples[0][2], samples[1][2], samples[2][2],
+                place_samples[0][2], place_samples[1][2],
                 o.shares_same && o.reference_same && o.min_sound && o.min_not_more ? 1 : 0);
     CHECK(o.shares_same && o.reference_same && o.min_sound && o.min_not_more);
   }

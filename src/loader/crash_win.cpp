@@ -507,7 +507,14 @@ DWORD64* unwind_register(CONTEXT& context, u8 n) noexcept { return &gpr(context,
 
 }  // namespace
 
-void unwind_into(const _CONTEXT& from, uptr low, uptr high, std::vector<u64>& frames) {
+void unwind_into(const _CONTEXT& from, uptr low, uptr high, std::vector<u64>& frames, u64* callers) {
+  static_assert(kMaxFrames <= 64);
+  if (callers != nullptr) *callers = 0;
+#ifdef CONTEXT_UNWOUND_TO_CALL
+  constexpr DWORD kUnwoundToCall = CONTEXT_UNWOUND_TO_CALL;
+#else
+  constexpr DWORD kUnwoundToCall = 0;  // older SDK without this indication
+#endif
   // RtlVirtualUnwind writes the context with 16-byte aligned stores: our
   // copy is aligned whatever the caller's was.
   alignas(16) CONTEXT context = from;
@@ -538,10 +545,15 @@ void unwind_into(const _CONTEXT& from, uptr low, uptr high, std::vector<u64>& fr
       }
       PVOID data = nullptr;
       DWORD64 frame = 0;
-      // `entry` belongs to `image`; the context is our copy.
+      // The system marks returns and clears the flag on trap frames. Clear
+      // any previous result first in case this runtime leaves it untouched.
+      if (callers != nullptr) context.ContextFlags &= ~kUnwoundToCall;
       RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, context.Rip, entry, &context, &data, &frame, nullptr);
     }
     if (context.Rip == 0) break;
+    if (callers != nullptr && (entry == nullptr || (context.ContextFlags & kUnwoundToCall) != 0)) {
+      *callers |= u64{1} << frames.size();
+    }
     frames.push_back(context.Rip);
   }
 }

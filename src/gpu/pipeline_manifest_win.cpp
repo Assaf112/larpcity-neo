@@ -57,10 +57,27 @@ constexpr std::array<std::string_view, 2> kRuntimeOnlyPrefixes = {"LARP_PRELOAD_
 // launchers and larp.exe's start set more LARP_ variables than the release's launchers did: the data folder, the
 // frame-rate cap, and the choices of the layer's menu put in the environment at each start. None of them reaches
 // a pipeline's description: they are input, display, logging and Neo's own runtime switches.
-constexpr std::array<std::string_view, 13> kNeoRuntimeNames = {
+constexpr std::array<std::string_view, 35> kNeoRuntimeNames = {
     "LARP_DATA_DIR",
     "LARP_FRAME_RATE",
+    "LARP_DEVICE_MEMORY_TRACE",
+    // The launcher sets different values for keyboard and controller runs.
+    // These exact names affect input only. Keep unknown switches in the hash.
     "LARP_CONTROLS",
+    "LARP_CONTROLS_INI",
+    "LARP_KEYBOARD_DRIVING",
+    "LARP_VEHICLE_AUTO_CENTER",
+    "LARP_FLIGHT_MOUSE",
+    "LARP_MOUSE_CAMERA",
+    "LARP_MOUSE_SENS",
+    "LARP_MOUSE_INVERT_Y",
+    "LARP_LMB_MELEE",
+    "LARP_MAP_MOUSE",
+    "LARP_STICK_DRAG_RANGE",
+    "LARP_WALK_KEY",
+    "LARP_WALK_SCALE",
+    "LARP_ADS_SENS",
+    "LARP_WHEEL_SCROLL_INVERT",
     "LARP_PROMPTS",
     "LARP_HAPTICS_GAIN_DB",
     "LARP_PERF_OVERLAY",
@@ -71,6 +88,14 @@ constexpr std::array<std::string_view, 13> kNeoRuntimeNames = {
     "LARP_MINIDUMP",
     "LARP_RESIDENCY_PRIORITY",
     "LARP_ASYNC_PIPELINES",
+    // Scheduling, draw history and resource placement do not change PSO descriptions.
+    "LARP_PROFILE_WARMUP",
+    "LARP_PIPELINE_NEIGHBORS",
+    "LARP_PIPELINE_SEED",
+    "LARP_TEXTURE_PACK",
+    "LARP_COMPACT_TEXHEAPS",
+    "LARP_BUFFER_HEAP_MB",
+    "LARP_COLD_SCRATCH",
 };
 // Prefixes: the pad's triggers, light bar and haptics, the panel's place and looks, and Neo's own switches.
 constexpr std::array<std::string_view, 3> kNeoRuntimePrefixes = {"LARP_DS_", "LARP_PANEL_", "LARP_NEO_"};
@@ -126,8 +151,8 @@ void append_le(std::vector<u8>& out, T v) {
 
 // The settings a translation runs with, as the shader cache's identity takes
 // them in: the loop limit, the view heap's null slot and the end of the
-// title's slots there, whether the host runs waves of 32, whether the host is
-// NVIDIA's (shader::emit::host_nvidia), the clean-up passes
+// title's slots there, whether the host runs waves of 32, the selected
+// adapter vendor (shader::emit::host_vendor), the clean-up passes
 // and every switch a translation reads, by name whatever their prefix; the
 // sources are in the executable's hash (the package version is not part of
 // the shader cache's identity since Neo patch upstream/0106). An input
@@ -142,7 +167,7 @@ std::array<u8, 32> translation_settings() {
   hash.pod(descriptor::view_title_limit());
   const auto& translator = shader_cache::translator_hooks();
   hash.pod(u8{translator.host_uses_wave32 != nullptr && translator.host_uses_wave32()});
-  hash.pod(u8{shader::emit::host_nvidia()});
+  hash.pod(static_cast<u8>(shader::emit::host_vendor()));
   hash.pod(shader::emit::shader_opt());
   if (const auto options = shader::emit::translation_options(); options.native_f16) {
     hash.pod(static_cast<u8>(options.supports_f16));

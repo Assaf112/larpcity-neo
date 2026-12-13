@@ -27,16 +27,12 @@ namespace {
 
 namespace blobs = pipeline::blobs;
 
-// NVIDIA's PCI vendor.
-constexpr u32 kNvidia = 0x10de;
-
-// host.rs's create: NVIDIA's graphics stages read user data at rows the driver cannot know (emit's USER_ZERO),
-// whichever way the device was chosen. Before the first shader is looked up (the cache's identity holds it).
+// Record the vendor before the first shader lookup. Missing descriptors
+// take the generic path, including when the callback receives no adapter.
 void adapter_found(void* adapter) {
   DXGI_ADAPTER_DESC1 desc{};
-  const bool nvidia = adapter != nullptr && SUCCEEDED(static_cast<IDXGIAdapter3*>(adapter)->GetDesc1(&desc)) &&
-                      desc.VendorId == kNvidia;
-  shader::emit::set_host_nvidia(nvidia);
+  const bool known = adapter != nullptr && SUCCEEDED(static_cast<IDXGIAdapter3*>(adapter)->GetDesc1(&desc));
+  shader::emit::set_host_vendor(shader::emit::vendor_for_pci(known ? desc.VendorId : 0));
 }
 
 // host.rs windows_pipeline_identity: native driver blob compatibility for the adapter the device was made on.

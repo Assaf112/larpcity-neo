@@ -17,8 +17,9 @@
 //
 // Heaps go back. A piece is taken from the fullest heap that has room for it,
 // so that pieces gather in few heaps and the others empty. A heap with every
-// piece free is released, but for one spare of each kind kept empty for the
-// next buffers. A heap's number stays its own while it lives (pieces name
+// piece free can be reused. LARP_BUFFER_HEAP_MB=32 or 64 splits the
+// default 128 MiB spare per kind into smaller blocks. Only one remains
+// after two idle samples. A heap's number stays its own while it lives (pieces name
 // it); a released one's number is taken by the next heap made.
 //
 // The lock protects the table of heaps and their free pieces. The driver call
@@ -118,6 +119,9 @@ class Tiles {
 // buffer is cut from) of a heap of `kind` for `pool`, with no buffer in it;
 // none where it is larger or no heap has room and none can be made.
 [[nodiscard]] std::optional<Tiles> tiles(ID3D12Device* device, Kind kind, Pool pool, u64 len);
+
+// Sample idle blocks and release cold spares outside the pool lock.
+void trim_spares();
 
 // For made's line: buffers placed and given back since the start, pieces
 // lost, heaps held, heaps released since the start.

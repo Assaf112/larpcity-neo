@@ -1,11 +1,13 @@
 // dlssfg.rs part 3b, the feature: NGX's made, evaluated and let go on a fake core; a context refused; OwnList and
 // Pictures let go in the Rust's order. The calls table saved and restored.
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <expected>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -41,10 +43,11 @@ u32 destroy(dl::Params*) {
   g_said.emplace_back("destroy");
   return 1;
 }
+u32 g_create_result = 1;
 u32 create(void*, i32 feature, dl::Params*, void** handle) {
   g_said.push_back("create " + std::to_string(feature));
-  *handle = reinterpret_cast<void*>(usize{0x77});
-  return 1;
+  *handle = g_create_result == 1 ? reinterpret_cast<void*>(usize{0x77}) : nullptr;
+  return g_create_result;
 }
 u32 evaluate(void*, const void* handle, const dl::Params*, const void*) {
   g_said.push_back("evaluate " + std::to_string(reinterpret_cast<usize>(handle)));
@@ -63,6 +66,7 @@ struct Calls {
   Calls() {
     g_said.clear();
     g_set.clear();
+    g_create_result = 1;
     const dl::Layout& layout = dl::kLayouts[1];
     g_vtable[layout.set_u32] = reinterpret_cast<usize>(&set_u32);
     g_vtable[layout.set_f32] = reinterpret_cast<usize>(&set_f32);
@@ -78,14 +82,21 @@ struct Calls {
     fg::DlssfgCalls c;
     c.log = [](int, const std::string& text) { g_said.push_back(text); };
     c.ngx = []() -> const dl::Ngx* { return &g_ngx; };
+    c.dlssg_version = [] {
+      g_said.emplace_back("version");
+      return std::string("stand-in");
+    };
     c.unlock_loaded_providers = [] { g_said.emplace_back("unlocked"); };
     c.release = [](ID3D12Resource* t) { g_said.push_back("rel " + std::to_string(reinterpret_cast<usize>(t))); };
     c.release_object = [](void* o) { g_said.push_back("obj " + std::to_string(reinterpret_cast<usize>(o))); };
     c.log_video_memory = [](const char*) { g_said.emplace_back("memory"); };
     fg::set_dlssfg_calls(c);
+    fg::detail::reset_for_tests();
     fg::detail::reset_features_for_tests();
   }
   ~Calls() {
+    g_create_result = 1;
+    fg::detail::reset_for_tests();
     fg::detail::reset_features_for_tests();
     fg::set_dlssfg_calls(before);
   }
@@ -152,6 +163,60 @@ TEST(dlssfg_feature_ngx_made_evaluated_and_let_go) {
   g_said.clear();
   feature.reset();
   CK(g_said.size() == 2 && g_said[0] == "release 119" && g_said[1] == "destroy");
+}
+
+TEST(dlssfg_feature_only_an_unsupported_creation_disables_dlss_for_the_session) {
+  Calls calls;
+  constexpr auto dlss = fg::Generator::Dlss;
+  constexpr auto fsr = fg::Generator::Fsr;
+  constexpr u32 unsupported = 0xBAD0'0001u;
+  auto& state = fg::detail::state();
+  state.offered[fg::index(dlss)].set(1u);
+  state.offered[fg::index(fsr)].set(1u);
+  REQUIRE(fg::chosen() == dlss);
+  fg::Made made;
+  made.generator = dlss;
+  made.picture = fg::PictureKey{1920, 1080, 10};
+  made.render = {1280, 720};
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(usize{0x10});
+  const auto count = [](std::string_view event) { return std::ranges::count(g_said, event); };
+
+  // Failure to allocate the map says nothing about creating the feature.
+  g_ngx.allocate = [](dl::Params** out) {
+    *out = nullptr;
+    return unsupported;
+  };
+  CK(!fg::make_feature(list, made) && fg::can(dlss));
+  CK(count("create 11") == 0 && count("destroy") == 0);
+  g_ngx.allocate = allocate;
+
+  // Missing handle, invalid parameters, unsupported formats and GPU memory
+  // pressure must leave a later picture free to succeed.
+  for (u32 result : {0xBAD0'0004u, 0xBAD0'0005u, 0xBAD0'0008u, 0xBAD0'000Du, 0xBAD0'000Eu}) {
+    g_said.clear();
+    g_create_result = result;
+    CK(!fg::make_feature(list, made) && fg::can(dlss));
+    CK(count("destroy") == 1 && count("release 119") == 0 && count("version") == 0);
+  }
+  g_said.clear();
+  g_create_result = 1;
+  made.picture = fg::PictureKey{1280, 720, 87};
+  made.render = {960, 540};
+  CK(fg::make_feature(list, made).has_value());
+  CK(count("destroy") == 1 && count("release 119") == 1);
+
+  g_said.clear();
+  g_create_result = unsupported;
+  CK(!fg::make_feature(list, made) && !fg::can(dlss));
+  CK(fg::chosen() == fsr && fg::can(fsr));
+  const auto off = fg::offered_by(dlss);
+  REQUIRE(!off);
+  CK(off.error().find("FeatureNotSupported") != std::string::npos);
+  // A second refusal still frees its map but only reports once.
+  CK(!fg::make_feature(list, made));
+  CK(count("version") == 1 && count("destroy") == 2 && count("release 119") == 0);
+  fg::ask_generator(1);
+  CK(fg::chosen() == dlss && !fg::offered());
 }
 
 TEST(dlssfg_feature_a_context_without_its_runtime_is_not_made) {

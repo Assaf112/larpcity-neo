@@ -151,12 +151,15 @@ enum class FormatCount : u8 { OtherFamily, Views, LeftShape, LeftNotCastable };
 class Shifts {
  public:
   // Over the table mapped at `card`: kSlotStridesCount dwords of zero.
-  explicit Shifts(u32* card);
+  Shifts(u32* card, Kept buffer);
   Shifts(const Shifts&) = delete;
   Shifts& operator=(const Shifts&) = delete;
 
  private:
+  friend class HostHeap;
   friend void write_shift(const Shifts* shifts, u32 index, u32 shift) noexcept;
+  // A stage region may retain this mapping after the host heap is gone.
+  Kept buffer_;
   u32* card_;
   // The shift each dword holds (0, 4, 8 or 12).
   std::unique_ptr<std::atomic<u8>[]> held_;
@@ -642,10 +645,16 @@ class HostHeap {
   [[nodiscard]] std::optional<u64> strides_gpu() const noexcept;
   [[nodiscard]] std::optional<u64> shifts_gpu() const noexcept;
   [[nodiscard]] ID3D12Resource* strides_buffer() const noexcept { return strides_.get(); }
-  [[nodiscard]] ID3D12Resource* shifts_buffer() const noexcept { return shifts_buffer_.get(); }
+  [[nodiscard]] ID3D12Resource* shifts_buffer() const noexcept { return shifts_ ? shifts_->buffer_.get() : nullptr; }
   // Host slot `index` now holds a view that begins `shift` bytes before the
   // console's view it was made from.
   void set_shift(u32 index, u32 shift) const noexcept;
+  // Only for the final slot of a list entry held through submission.
+  // Read its CPU mirror, never the write-combined upload allocation.
+  [[nodiscard]] u8 held_shift(u32 index) const noexcept {
+    if (!shifts_ || index >= kSlotStridesCount) return 0;
+    return shifts_->held_[index].load(std::memory_order_relaxed);
+  }
   // Makes host slot `index` (title slot `handle`) null again if it shows
   // `texture`, at the end of its linger. True if it did.
   bool unmake_shown(u32 index, u64 handle, ID3D12Resource* texture) const;
@@ -760,7 +769,6 @@ class HostHeap {
   u32 strides_held_count_ = 0;
   // View heaps: the bytes by which the raw buffer view at each host slot
   // begins before the console's view it was made from.
-  Kept shifts_buffer_;
   u64 shifts_gpu_ = 0;
   std::shared_ptr<Shifts> shifts_;
   // Title slots holding buffer views, and of those and of the slots that

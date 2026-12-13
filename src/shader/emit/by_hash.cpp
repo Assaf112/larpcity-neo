@@ -39,8 +39,7 @@ std::vector<const Code*> code_rules(std::span<const u8> code) {
   const u64 fnv = code_key(code);
   std::vector<const Code*> out;
   for (const Code& r : kCode) {
-    if (!(r.every_host || host_uses_wave32())) continue;
-    if (r.len == len && r.fnv == fnv) out.push_back(&r);
+    if (r.len == len && r.fnv == fnv && r.enabled_on(host_uses_wave32(), host_amd())) out.push_back(&r);
   }
   return out;
 }

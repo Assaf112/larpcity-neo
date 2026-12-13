@@ -93,6 +93,26 @@ TEST(gpu_cardmem_target_and_reserve_follow_the_budget) {
   CHECK(cm::detail::figures_of(8 * kGib, 1, 6 * kGib).system == 8 * kGib);
 }
 
+TEST(gpu_cardmem_growth_and_placement_never_wrap_the_budget) {
+  const cm::Figures f{8 * kGib, 8 * kGib, 5 * kGib};
+  const u64 pending = kGib;
+  const u64 growth = f.target() - f.used - pending;
+  const u64 placement = f.budget / 10 * 8 - f.used - pending;
+  CHECK(cm::detail::may_grow_by(f, pending, growth));
+  CHECK(!cm::detail::may_grow_by(f, pending, growth + 1));
+  CHECK(cm::detail::may_place_by(f, pending, placement));
+  CHECK(!cm::detail::may_place_by(f, pending, placement + 1));
+  for (const u64 large : {~u64{0}, ~u64{0} - f.used + 1}) {
+    CHECK(!cm::detail::may_grow_by(f, large, 1));
+    CHECK(!cm::detail::may_grow_by(f, pending, large));
+    CHECK(!cm::detail::may_place_by(f, large, 1));
+    CHECK(!cm::detail::may_place_by(f, pending, large));
+    const cm::Figures over{f.budget, f.system, large};
+    CHECK(!cm::detail::may_grow_by(over, f.used, 1));
+    CHECK(!cm::detail::may_place_by(over, f.used, 1));
+  }
+}
+
 TEST(gpu_cardmem_every_pool_has_a_class) {
   CHECK(cm::class_of(Pool::Streamed) == cm::Class::TitleDemand);
   CHECK(cm::class_of(Pool::Geometry) == cm::Class::TitleDemand);

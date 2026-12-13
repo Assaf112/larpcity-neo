@@ -71,8 +71,10 @@ void report_unhandled(const _EXCEPTION_POINTERS* info);
 
 // unwind() for any thread of the process, its stack being low..high; pushes
 // no more than kMaxFrames, so it does not allocate when `frames` has that
-// capacity (another thread may be suspended holding the heap).
-void unwind_into(const _CONTEXT& context, uptr low, uptr high, std::vector<u64>& frames);
+// capacity (another thread may be suspended holding the heap). Optional
+// output `callers` has bit i set for each known return address. The context
+// itself, interrupted instructions and uncertain frames keep their exact PC.
+void unwind_into(const _CONTEXT& context, uptr low, uptr high, std::vector<u64>& frames, u64* callers = nullptr);
 
 // unwind_into() over a copy of a thread's stack: `copy` holds the bytes from
 // `context.Rsp` up (`len` of them, then zeros), taken while the thread was

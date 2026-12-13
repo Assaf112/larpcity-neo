@@ -62,8 +62,12 @@ struct DrawSeed {
 class SeedOverlap {
  public:
   bool observe(const DrawSeed& seed, const std::string& key) {
-    if (!seed.bases.contains(key)) return false;
-    if (seed.bases.size() >= DrawSeed::min_profile && !ready()) {
+    return observe(seed.bases, key);
+  }
+
+  bool observe(const DrawSeed::Keys& keys, const std::string& key) {
+    if (!keys.contains(key)) return false;
+    if (keys.size() >= DrawSeed::min_profile && !ready()) {
       std::lock_guard lock(mu_);
       if (seen_.size() < DrawSeed::min_matches && seen_.emplace(key).second &&
           seen_.size() == DrawSeed::min_matches)
@@ -78,6 +82,20 @@ class SeedOverlap {
   std::atomic<bool> ready_{false};
   std::mutex mu_;
   DrawSeed::Keys seen_;
+};
+
+// Validate the two histories independently. Repeated keys, or a handful
+// of hits split across unrelated profiles, cannot enable deferral.
+class FamilyHistory {
+  SeedOverlap local_, imported_;
+
+ public:
+  bool observe(const DrawSeed::Keys& local, const DrawSeed& seed, const std::string& key) {
+    const bool local_hit = local_.observe(local, key);
+    return imported_.observe(seed, key) || local_hit;
+  }
+
+  bool ready() const { return local_.ready() || imported_.ready(); }
 };
 
 }  // namespace larp::gpu::pipeline

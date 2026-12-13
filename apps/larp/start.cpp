@@ -1,6 +1,7 @@
 #include "start.h"
 
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -154,6 +155,18 @@ Result<Path> pipelines_dir(const Config& cfg, const Path& settings) {
 
 std::span<const MenuVar> menu_vars() noexcept { return kMenuVars; }
 
+bool env_chooses(const wchar_t* value) noexcept {
+  if (value == nullptr) return false;
+  // Unicode's White_Space, every one of them in UTF-16's first plane.
+  const auto space = [](wchar_t c) {
+    return c == L' ' || (c >= 0x09 && c <= 0x0D) || c == 0x85 || c == 0xA0 || c == 0x1680 ||
+           (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+  };
+  for (const wchar_t* at = value; *at != L'\0'; ++at)
+    if (!space(*at)) return true;
+  return false;
+}
+
 std::optional<std::string_view> menu_var_value(const MenuVar& option, std::string_view value) noexcept {
   for (const auto& [from, to] : option.values)
     if (from == value) return to;
@@ -164,7 +177,7 @@ std::pair<std::optional<u64>, std::optional<u64>> menu_choices_at(const Path& se
                                                                   std::optional<u64> card) {
   for (const MenuVar& option : kMenuVars) {
     const std::wstring var(option.var.begin(), option.var.end());
-    if (_wgetenv(var.c_str()) != nullptr) continue;
+    if (env_chooses(_wgetenv(var.c_str()))) continue;
     const std::optional<std::string> value = hle::settings::menu_value(settings, option.key);
     if (!value) continue;
     const std::optional<std::string_view> to = menu_var_value(option, *value);
@@ -197,8 +210,7 @@ std::optional<Card> first_card() {
   IDXGIFactory1* factory = nullptr;
   if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || factory == nullptr)
     return std::nullopt;
-  // The card the layer takes: the high-performance one first (a laptop's
-  // own graphics come first in the plain order, with next to no memory).
+  // Prefer the high-performance adapter. The renderer may skip it if device creation fails.
   IDXGIFactory6* by_preference = nullptr;
   if (FAILED(factory->QueryInterface(__uuidof(IDXGIFactory6), reinterpret_cast<void**>(&by_preference))))
     by_preference = nullptr;
@@ -217,6 +229,7 @@ std::optional<Card> first_card() {
       Card card;
       card.name = utf8(std::wstring_view(desc.Description, wcsnlen(desc.Description, std::size(desc.Description))));
       card.vendor = desc.VendorId;
+      card.luid = std::bit_cast<u64>(desc.AdapterLuid);
       card.dedicated_bytes = desc.DedicatedVideoMemory;
       // What the host lets this process use of it now, for the log: an 8 GiB
       // card can have less than 7 GiB of budget (why upstream closed #3764).

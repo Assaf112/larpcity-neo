@@ -240,12 +240,16 @@ ControlInfo control_row_info(ControlRow which) {
   switch (which) {
     case ControlRow::Profile: {
       const gameinput::controls::Controls* const c = gameinput::controls::active();
+      if (c->neo_default) {
+        return {"Controls profile", "Neo (built-in)",
+                "Shift runs, Ctrl crouches, Space jumps and M opens the map. To change bindings, place "
+                "controls.ini next to options.ini and restart."};
+      }
       std::string_view label = "Custom";
       if (c->profile == gameinput::controls::Profile::Modern) label = "Modern PC";
-      if (c->profile == gameinput::controls::Profile::Classic) label = "Classic PC (default)";
+      if (c->profile == gameinput::controls::Profile::Classic) label = "Classic PC";
       return {"Controls profile", std::string(label),
-              "Classic PC is the default. Shift runs, Ctrl crouches, and middle click switches panels while Tab is "
-              "held. Picking a preset replaces every binding."};
+              "Neo loaded your controls.ini. Edit that file and restart to change the bindings."};
     }
     case ControlRow::Enabled:
       return {"Mouse & keyboard", on_off(mouse::live_enabled()),
@@ -308,7 +312,9 @@ void show_controls(const State& s) {
   const usize top = s.menu.top[TAB_CONTROLS];
   std::vector<Row> rows;
   rows.push_back(title_row(TAB_CONTROLS));
-  rows.push_back(row(Band::Plain, {span(1, "Mouse & Keyboard settings, as controls.ini gave them.", Tone::Dim),
+  const bool builtin = gameinput::controls::active()->neo_default;
+  const std::string_view source = builtin ? "Built-in keyboard and mouse settings." : "Keyboard and mouse settings from controls.ini.";
+  rows.push_back(row(Band::Plain, {span(1, source, Tone::Dim),
                                    span(WHEN_AT + 6, std::format("{}/{}", at + 1, count), Tone::Dim)}));
   rows.push_back(rule());
   for (usize slot = 0; slot < VISIBLE; ++slot) {
@@ -320,7 +326,8 @@ void show_controls(const State& s) {
     const ControlInfo info = control_row_info(kControlRows[top + slot]);
     rows.push_back(row(selected ? Band::Selected : Band::Plain,
                        {span(LABEL_AT, info.label, selected ? Tone::Heading : Tone::Text),
-                        span(VALUE_AT, info.value, Tone::Value), span(WHEN_AT, "controls.ini", Tone::Later)}));
+                        span(VALUE_AT, info.value, Tone::Value),
+                        span(WHEN_AT, builtin ? "built-in" : "controls.ini", Tone::Later)}));
   }
   rows.push_back(rule());
   push_lines(rows, detail::wrap(control_row_info(kControlRows[at]).about, COLUMNS - 2), ABOUT_ROWS, Tone::Text);

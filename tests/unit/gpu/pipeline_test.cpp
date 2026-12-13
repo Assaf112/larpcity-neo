@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <barrier>
+#include <bit>
 #include <thread>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,7 @@
 #include "larp/gpu/pipeline_seed.h"
 #include "larp/gpu/live_pipeline.h"
 #include "larp/core/hash.h"
+#include "larp/core/pipeline_note.h"
 #include "larp/gpu/mesh_pair.h"
 #include "larp/gpu/device.h"
 #include "larp/gpu/pipeline_parts.h"
@@ -42,7 +44,7 @@ namespace {
 
 template <class F>
 F at(ob::This o, usize slot) {
-  return reinterpret_cast<F>(o->table()[slot]);
+  return std::bit_cast<F>(o->table()[slot]);
 }
 u32 let_go(ob::This o) { return at<u32 (*)(ob::This)>(o, 2)(o); }
 
@@ -856,6 +858,46 @@ TEST(gpu_pipeline_title_samplers_are_distinct) {
   CHECK(sm::identity() == "unordered" && sm::places(nullptr, std::span(&s, 1)).empty() && !sm::take_run_own());
 }
 
+// As in pipeline_host, the sampler places extend the root bytes only for
+// naming a cached blob. The same serialized signature must skip a pre-generation
+// entry, while pipelines without static samplers keep their existing key.
+TEST(gpu_pipeline_sampler_generation_separates_blob_names) {
+  namespace sm = pl::samplers::detail;
+  namespace mf = pl::manifest;
+  constexpr std::array<u8, 3> signature{1, 2, 3};
+  constexpr std::array<u8, 2> code{4, 5};
+  const std::span<const u8> stages[] = {code};
+  const auto named = [&](std::span<const u8> places) {
+    std::vector<u8> root(signature.begin(), signature.end());
+    root.insert(root.end(), places.begin(), places.end());
+    return pl::blobs::name("compute", root, stages, "");
+  };
+  CHECK(named(sm::encode({})) == pl::blobs::name("compute", signature, stages, ""));
+
+  constexpr std::string_view tag = "sampler places";
+  constexpr std::string_view key = "0123456789abcdef0123456789abcdef";
+  for (const u32 place : {0u, 1u, 7u, 24u}) {
+    std::vector<u8> legacy(tag.begin(), tag.end());
+    legacy.insert(legacy.end(), {static_cast<u8>(place), 0, 0, 0});
+    std::vector<u8> generation_one(tag.begin(), tag.end());
+    generation_one.insert(generation_one.end(), {1, 0, 0, 0, static_cast<u8>(place), 0, 0, 0});
+    const sm::Place fixed[] = {{place, std::nullopt}};
+    const auto previous = named(legacy);
+    const auto current = named(sm::encode(fixed));
+    CHECK(current == named(generation_one) && current != previous);
+
+    mf::Entries entries;
+    CHECK(mf::detail::described_into(entries, key, previous, false));
+    CHECK(mf::detail::described_into(entries, key, current, false));
+    REQUIRE(entries.size() == 1);
+    CHECK(pl::detail::hex(entries.begin()->second) == current);
+    const sm::Place local[] = {{place, sm::RunNumber{9, 0}}};
+    const auto run_only = named(sm::encode(local));
+    CHECK(run_only != current);
+    CHECK(mf::detail::described_into(entries, key, run_only, true) && entries.empty());
+  }
+}
+
 // ---- pipeline/manifest.rs ----
 
 TEST(gpu_pipeline_warm_manifest) {
@@ -1043,10 +1085,14 @@ struct Driver {
   // Whether the creation was passed over.
   bool request(const bl::detail::Store& store, std::string_view own, bool warmup) {
     void* out = nullptr;
+    const crash::PipelineScope parent("pipeline setup", "test");
+    bl::label("test");
     const auto [hr, skipped] = bl::unless_on_disk(warmup, [&] {
       return bl::detail::pipeline_in(
           &store, kPso, "graphics",
           [&](const std::vector<u8>* cached, void** pso) -> ob::Hresult {
+            CHECK(std::string_view(crash::pipeline_note.data()) ==
+                  (cached ? "graphics cached test" : "graphics fresh test"));
             if (cached == nullptr) {
               calls.emplace_back("compiled");
             } else if (const std::string had(cached->begin(), cached->end()); had == own) {
@@ -1065,6 +1111,8 @@ struct Driver {
           },
           &out);
     });
+    CHECK(std::string_view(crash::pipeline_note.data()) == "pipeline setup test");
+    bl::label("");
     std::string* const made = static_cast<std::string*>(out);
     if (skipped)
       CHECK(hr == bl::kAbort && made == nullptr);
@@ -1801,6 +1849,58 @@ TEST(gpu_pipeline_make_queue_lanes_and_makers) {
     CHECK(!d::boost_maker_in(*p, locks, marks, raise) && raised.size() == 1);
   }
   {
+    using larp::gpu::pipeline::neighbors::MeshAlternates;
+    MeshAlternates a;
+    int state[10]{};
+    a.note("m", "p", state, 0, false);
+    a.note("m", "p", state, 1, false);
+    a.note("n", "p", state, 2, true);
+    a.note("n", "p", state + 1, 3, false);
+    a.note("n", "p", state + 2, 4, true);
+    CHECK(a.select().empty());
+    a.note("m", "p", state + 3, 5, false);
+    a.note("n", "other", state + 3, 6, true);
+    CHECK(a.select().empty());
+    a.note("n", "p", state + 3, 7, false);
+    const auto hits = a.select();
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].shaders == 0 && hits[0].graphics == 4);
+    auto wide = a;
+    for (unsigned i = 4; i < 10; ++i) wide.note("n", "p", state + i, i, true);
+    CHECK(wide.select().empty());
+    auto known = a;
+    known.note("m", "p", state + 2, 8, false);
+    CHECK(known.select().empty());
+    a.note("z", "p", state, 9, true);
+    CHECK(a.select().empty());
+    MeshAlternates bounded;
+    for (unsigned i = 0; i < 100; ++i) {
+      const auto pixel = std::to_string(i);
+      for (unsigned j = 0; j < 2; ++j) {
+        bounded.note("x", pixel, state + j, 1, false);
+        bounded.note("y", pixel, state + j, 2, false);
+      }
+      bounded.note("x", pixel, state + 2, 3, true);
+    }
+    CHECK(bounded.select().size() == 64);
+  }
+  {
+    using larp::gpu::pipeline::neighbors::Families;
+    Families families(2);
+    families.note("mesh:a;pixel:b;", false);
+    families.note("mesh:a;pixel:b;", true);
+    families.note("mesh:a;pixel:c;", false);
+    for (int i = 0; i < 33; ++i) families.note("wide", i == 0);
+    for (int i = 0; i < 32; ++i) families.note("edge", i == 0);
+    CHECK(!families.select("wide", false));
+    CHECK(!families.select("mesh:a;pixel:c;", false));
+    CHECK(!families.select("vertex:a;pixel:b;", false));
+    CHECK(!families.select("mesh:a;pixel:b;", true));
+    CHECK(families.select("mesh:a;pixel:b;", false));
+    CHECK(families.select("edge", false));
+    CHECK(!families.select("edge", false));
+  }
+  {
     using larp::gpu::pipeline::neighbors::Ranked;
     const std::string id(32, 'a');
     const auto line = "B " + id + "\n";
@@ -1981,6 +2081,95 @@ TEST(gpu_pipeline_seed) {
   for (usize i = 1; i < DrawSeed::min_matches; ++i) CHECK(overlap.observe(seed, key(i)));
   CHECK(overlap.ready());
   CHECK(!overlap.observe(seed, id));
+}
+
+TEST(gpu_pipeline_sibling_prediction_survives_a_shared_pipeline) {
+  namespace nb = pl::neighbors;
+  auto state = std::make_shared<pl::GraphicsState>();
+  const auto shared = std::make_shared<pl::GraphicsState>();
+  const auto second = std::make_shared<pl::GraphicsState>();
+  const auto missing = std::make_shared<pl::GraphicsState>();
+  second->sample_mask = 1;
+  missing->sample_mask = 2;
+  CHECK(state->describe() == shared->describe() && state.get() != shared.get());
+  const std::weak_ptr<const pl::GraphicsState> interned = state;
+  {
+    nb::ListedStates ids;
+    // The first row came from the title. Its pipeline key matches but its
+    // state lives outside the list's intern table.
+    ids.note(0, state, shared.get());
+    ids.note(1, second, second.get());
+    ids.note(2, state, state.get());
+    CHECK(ids.get(0, shared.get()) == ids.get(2, state.get()));
+    CHECK(ids.get(1, second.get()) == second.get());
+    nb::MeshAlternates plan;
+    plan.note("m", "p", ids.get(0, shared.get()), 0, false);
+    plan.note("m", "p", second.get(), 1, false);
+    plan.note("n", "p", state.get(), 2, false);
+    plan.note("n", "p", second.get(), 3, false);
+    plan.note("n", "p", missing.get(), 4, true);
+    state.reset();
+    CHECK(!interned.expired());
+    const auto selected = plan.select();
+    REQUIRE(selected.size() == 1);
+    CHECK(selected.front().shaders == 0 && selected.front().graphics == 4);
+  }
+  CHECK(interned.expired());
+}
+
+TEST(gpu_pipeline_drawn_family_index_keeps_order_and_limits) {
+  using pl::neighbors::Families;
+  std::vector<std::pair<std::string, bool>> rows{
+      {"unused", false}, {"first", false}, {"second", false}, {"third", false},
+      {"third", true}, {"second", true}, {"first", true}, {"", true}, {"", false}};
+  // A hit at the end of the list still enables the earlier members. Count
+  // every row, including multiple draws and the first undrawn member.
+  for (int i = 0; i < 31; ++i) {
+    rows.emplace_back("edge", false);
+    rows.emplace_back("wide", false);
+  }
+  rows.emplace_back("wide", true);
+  rows.emplace_back("edge", true);
+  rows.emplace_back("wide", true);
+
+  for (usize cap : {0u, 1u, 2u, 4096u}) {
+    Families complete(cap), sparse(cap);
+    std::vector<pl::neighbors::PriorDraw> history;
+    for (const auto& [key, drawn] : rows) {
+      complete.note(key, drawn);
+      history.push_back({drawn, false});
+    }
+    sparse.note_history(history, [&](usize i) -> const std::string& { return rows[i].first; });
+    usize selected = 0;
+    for (const auto& [key, drawn] : rows) {
+      const bool expected = complete.select(key, drawn);
+      CHECK((!drawn && sparse.select(key, false)) == expected);
+      if (expected) ++selected;
+    }
+    CHECK(selected == std::min<usize>(cap, 34));
+  }
+}
+
+TEST(gpu_pipeline_family_profile_overlap) {
+  pl::DrawSeed seed;
+  pl::DrawSeed::Keys local;
+  for (usize i = 0; i < pl::DrawSeed::min_profile; ++i) {
+    local.insert("a" + std::to_string(i));
+    seed.bases.insert("b" + std::to_string(i));
+  }
+  pl::FamilyHistory imported, both, sparse;
+  for (usize i = 0; i < pl::DrawSeed::min_matches; ++i) {
+    CHECK(imported.observe({}, seed, "b" + std::to_string(i)));
+    CHECK(both.observe(local, seed, (i % 2 ? "a" : "b") + std::to_string(i)));
+    CHECK(sparse.observe({"one"}, seed, "one"));
+    CHECK(!sparse.observe(local, seed, "missing"));
+  }
+  CHECK(imported.ready());
+  CHECK(!both.ready());
+  CHECK(!sparse.ready());
+  for (usize i = 0; i < pl::DrawSeed::min_matches; ++i)
+    CHECK(both.observe(local, seed, "a" + std::to_string(i)));
+  CHECK(both.ready());
 }
 
 TEST(gpu_pipeline_store_access) {

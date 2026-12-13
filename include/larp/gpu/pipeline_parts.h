@@ -1089,6 +1089,13 @@ const HostPipeline* ready_with(const std::shared_ptr<Pending>& p, C&& c) {
   }
   if (p->made.get() == nullptr) {
     c.start(p);
+    // Deferring unused graphics at startup must not lose the first draw.
+    // This takes precedence over budgeted misses and quad fallback.
+    if (!p->computes() && c.profile_wait()) {
+      c.wait_for(p, frame);
+      const auto* completed = p->made.get();
+      return completed ? completed->get() : nullptr;
+    }
     // (In the Rust's order of the arguments: the two switches are read, and said, once.)
     const bool lasting = p->lasting();
     const bool dropped_once = p->dropped_once.load(relaxed);

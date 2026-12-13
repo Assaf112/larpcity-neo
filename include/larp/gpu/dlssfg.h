@@ -391,6 +391,9 @@ using Instant = std::chrono::steady_clock::time_point;
 
 // Why a generation failed where NGX's evaluation returned `result`.
 [[nodiscard]] std::string evaluation_failure(u32 result);
+// Only CreateFeature's FeatureNotSupported is a refusal of this NGX session.
+// FeatureNotFound describes a handle. Other sizes or formats may still work.
+[[nodiscard]] constexpr bool unsupported_creation(u32 result) noexcept { return result == 0xBAD0'0001u; }
 // `generator` goes off at the next present and stays off; `to_try` is asked only by the call that gives it up.
 void give_up(Generator generator, std::string why, const std::function<std::optional<std::string>()>& to_try);
 [[nodiscard]] std::string give_up_line(Generator generator, std::string_view why, bool named,

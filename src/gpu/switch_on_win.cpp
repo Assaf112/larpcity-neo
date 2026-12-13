@@ -225,7 +225,7 @@ std::array<u8, 32> switch_on_detail::build_digest() {
     hash.pod(em::shader::view_heap_limit());
     hash.pod(em::shader::view_title_limit());
     hash.pod(static_cast<u8>(em::host_uses_wave32()));
-    hash.pod(static_cast<u8>(em::host_nvidia()));
+    hash.pod(static_cast<u8>(em::host_vendor()));
     for (const std::string_view name : shader::kSwitches) {
       hash.update(name.data(), name.size());
       hash.update("=", 1);

@@ -3,6 +3,7 @@
 // the exact text the Rust harness printed (see design/PROGRESS.md row 9).
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -197,4 +198,121 @@ TEST(texture_planes_and_formats) {
   REQUIRE(chain.has_value());
   CHECK(chain->planes.size() == 1 && chain->planes[0].layout.mips.size() == 11);
   CHECK(chain->planes[0].layout.mips[0].width == 480 && chain->planes[0].layout.mips[0].height == 270);
+}
+
+// Compare both copy directions to scalar offsets. A round trip alone
+// would miss a permutation used by both copies. Check padding and guards
+// on both buffers, including the bytes immediately outside the spans.
+TEST(texture_swizzle_matches_scalar_offsets) {
+  using tex::Dimension;
+  using tex::Swizzle;
+  u64 seed = 0xC0457E7AULL;
+  const auto verify = [&](const tex::Desc& d, usize extra) {
+    const auto made = tex::Layout::make(d);
+    REQUIRE(made.has_value());
+    const tex::Layout& l = *made;
+    REQUIRE(l.addressable());
+    REQUIRE(l.mips.size() == d.mips);
+    const bool volume = d.dimension == Dimension::Tex3d;
+    const usize eb = d.element_bytes;
+    std::vector<u8> source(static_cast<usize>(l.size) + 2);
+    for (u8& b : source) b = static_cast<u8>(mix64(seed += 0x9e3779b97f4a7c15ULL));
+    for (u32 mip = 0; mip < d.mips; ++mip) {
+      const tex::Mip& m = l.mips[mip];
+      const usize resident = static_cast<usize>(l.bytes_from(mip));
+      REQUIRE(resident <= l.size);
+      const auto tiled = std::span<const u8>(source).subspan(1, resident);
+      const usize row_pitch = usize{m.width} * eb + extra;
+      const usize depth_pitch = row_pitch * m.height + 7;
+      for (u32 slice = 0; slice < (volume ? 1u : d.depth); ++slice) {
+        std::vector<u8> linear(depth_pitch * m.depth + 2, 0xA5);
+        std::vector<u8> retiled(resident + 2, 0x5A);
+        auto expected_linear = linear;
+        auto expected_tiled = retiled;
+        for (u32 z = 0; z < m.depth; ++z) {
+          for (u32 y = 0; y < m.height; ++y) {
+            const usize row = 1 + usize{z} * depth_pitch + usize{y} * row_pitch;
+            for (u32 x = 0; x < m.width; ++x) {
+              const auto off = l.offset(mip, x, y, volume ? z : slice);
+              REQUIRE(off.has_value() && *off <= resident && eb <= resident - *off);
+              const usize at = static_cast<usize>(*off);
+              std::memcpy(expected_linear.data() + row + usize{x} * eb, tiled.data() + at, eb);
+              std::memcpy(expected_tiled.data() + 1 + at, tiled.data() + at, eb);
+            }
+          }
+        }
+        const auto rows = std::span<u8>(linear).subspan(1, linear.size() - 2);
+        const auto out = std::span<u8>(retiled).subspan(1, resident);
+        const auto read = l.detile(tiled, mip, slice, rows, row_pitch, depth_pitch);
+        REQUIRE(read.has_value());
+        CHECK(linear == expected_linear);
+        const auto write = l.tile(out, mip, slice, rows, row_pitch, depth_pitch);
+        REQUIRE(write.has_value());
+        CHECK(retiled == expected_tiled);
+      }
+    }
+  };
+
+  for (u32 eb : {1u, 2u, 4u, 8u, 16u}) {
+    for (const auto sw : {Swizzle::k256bS, Swizzle::k256bD, Swizzle::k4kbS, Swizzle::k4kbD,
+                          Swizzle::k64kbS, Swizzle::k64kbD}) {
+      verify(desc_of(Dimension::Tex2d, 128, 64, 1, 1, eb, sw), 0);
+      verify(desc_of(Dimension::Tex2d, 73, 39, 1, 1, eb, sw), 11);
+    }
+    for (const auto sw : {Swizzle::k4kbS, Swizzle::k64kbS})
+      verify(desc_of(Dimension::Tex3d, 35, 19, 19, 4, eb, sw), 3);
+  }
+  auto bc = desc_of(Dimension::Tex2d, 260 * 4, 132 * 4, 1, 5, 16, Swizzle::k64kbD);
+  bc.block = 4;
+  verify(bc, 512);
+  verify(desc_of(Dimension::Tex1d, 137, 1, 3, 3, 4, Swizzle::k4kbS), 3);
+}
+
+TEST(texture_swizzle_rejects_inconsistent_block_geometry_before_copy) {
+  const auto made = tex::Layout::make(desc_of(tex::Dimension::Tex2d, 32, 32, 1, 1, 4, tex::Swizzle::k4kbS));
+  REQUIRE(made.has_value());
+  std::vector<u8> tiled(static_cast<usize>(made->size), 0x55);
+  std::vector<u8> linear(32 * 32 * 4, 0xAA);
+  for (u32 field = 0; field < 3; ++field) {
+    auto layout = *made;
+    if (field == 0) layout.alignment /= 2;
+    if (field == 1) layout.block[1] *= 2;
+    if (field == 2) layout.desc.element_bytes /= 2;
+    const auto r = layout.detile(tiled, 0, 0, linear, 128, 0);
+    CHECK(!r && r.error().site == tex::kSiteInternal);
+    const auto w = layout.tile(tiled, 0, 0, linear, 128, 0);
+    CHECK(!w && w.error().site == tex::kSiteInternal);
+    CHECK(std::all_of(tiled.begin(), tiled.end(), [](u8 b) { return b == 0x55; }));
+    CHECK(std::all_of(linear.begin(), linear.end(), [](u8 b) { return b == 0xAA; }));
+  }
+}
+
+TEST(texture_volume_depth_pitch_must_cover_the_last_active_row) {
+  using tex::Swizzle;
+  const auto site_of = [](const Result<void>& r) { return r.has_value() ? u16{99} : r.error().site; };
+  const u8 pixels[12] = {1, 2, 0xcc, 0xcc, 3, 4, 5, 6, 0xcc, 0xcc, 7, 8};
+  for (const Swizzle swizzle : {Swizzle::kLinear, Swizzle::k4kbS}) {
+    const auto made = tex::Layout::make(desc_of(tex::Dimension::Tex3d, 2, 2, 2, 2, 1, swizzle));
+    REQUIRE(made.has_value());
+    const tex::Layout& layout = *made;
+    std::vector<u8> tiled(static_cast<usize>(layout.size), 0xaa);
+    u8 back[12];
+    std::memset(back, 0xcc, sizeof back);
+    for (const usize pitch : {usize{0}, usize{5}}) {
+      CHECK(site_of(layout.tile(tiled, 0, 0, pixels, 4, pitch)) == 2);
+      CHECK(std::all_of(tiled.begin(), tiled.end(), [](u8 b) { return b == 0xaa; }));
+      CHECK(site_of(layout.detile(tiled, 0, 0, back, 4, pitch)) == 2);
+      CHECK(std::all_of(std::begin(back), std::end(back), [](u8 b) { return b == 0xcc; }));
+    }
+    // The next slice may start right after the last active pixel.
+    CHECK(layout.tile(tiled, 0, 0, pixels, 4, 6).has_value());
+    CHECK(layout.detile(tiled, 0, 0, back, 4, 6).has_value());
+    CHECK(std::memcmp(back, pixels, 12) == 0);
+    // Mip 1 has one slice and needs no depth pitch.
+    const u8 one[1] = {42};
+    CHECK(layout.tile(tiled, 1, 0, one, 1, 0).has_value());
+    u8 mip[1] = {0};
+    CHECK(layout.detile(tiled, 1, 0, mip, 1, 0).has_value());
+    CHECK(mip[0] == 42);
+  }
 }

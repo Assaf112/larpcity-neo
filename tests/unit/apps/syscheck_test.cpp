@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "check.h"
+#include "../../../apps/larp/start.h"
 #include "../../../apps/larp/syscheck.h"
 
 using namespace larp;
@@ -45,7 +46,7 @@ Profile pc_with(std::string_view card, Vendor vendor, u64 vram_mb, u64 ram_mb = 
   pc.display_h = 1440;
   pc.display_hz = 144;
   pc.windows_build = 26100;
-  pc.hags = true;
+  pc.hags = Profile::Scheduling::On;
   pc.game_mode = true;
   return pc;
 }
@@ -84,6 +85,78 @@ TEST(syscheck_knows_cards_by_their_names) {
   // A name the rules do not know is unknown, not a guess.
   CHECK(!syscheck::card_kind(Vendor::Amd, "AMD Radeon(TM) Graphics").ray_tracing.has_value());
   CHECK(!syscheck::card_kind(Vendor::Unknown, "").ray_tracing.has_value());
+}
+
+TEST(syscheck_identifies_the_preferred_adapter_by_its_full_luid) {
+  app::start::Card first;
+  CHECK(!first.matches_luid(0));
+  first.luid = 0x8000'0000'feed'face;
+  CHECK(first.matches_luid(first.luid));
+  CHECK(!first.matches_luid(0x0000'0000'feed'face));
+  CHECK(!first.matches_luid(first.luid + 1));
+}
+
+TEST(syscheck_driver_profile_advice_needs_one_confirmed_adapter) {
+  Profile pc = pc_with("NVIDIA GeForce RTX 4070", Vendor::Nvidia, 12288);
+  pc.kernel_vendor = Vendor::Nvidia;
+  CHECK(pc.confirmed_vendor() == Vendor::Unknown);  // failed or incomplete enumeration
+  pc.preferred_confirmed = true;
+  CHECK(pc.confirmed_vendor() == Vendor::Nvidia);
+  for (u32 count : {0u, 2u, 3u}) {
+    pc.cards = count;
+    CHECK(pc.confirmed_vendor() == Vendor::Unknown);
+  }
+  pc.cards = 1;
+  pc.kernel_vendor = Vendor::Unknown;
+  CHECK(pc.confirmed_vendor() == Vendor::Unknown);
+  pc.kernel_vendor = Vendor::Amd;
+  CHECK(pc.confirmed_vendor() == Vendor::Unknown);
+  pc.vendor = Vendor::Amd;
+  CHECK(pc.confirmed_vendor() == Vendor::Amd);
+}
+
+TEST(syscheck_scheduling_advice_requires_support_and_an_explicit_off_state) {
+  Profile pc = pc_with("AMD Radeon RX 6800 XT", Vendor::Amd, 16368);
+  const auto check = [&](std::string_view state, bool note) {
+    const Advice advice = syscheck::recommend(pc, Current{});
+    CHECK(note_with(advice, "hardware-accelerated GPU scheduling is off") == note);
+    CHECK(syscheck::file_text(pc, Current{}, advice).find(state) != std::string::npos);
+  };
+  pc.hags = Profile::Scheduling::Unknown;
+  check("GPU scheduling unknown", false);
+  pc.set_scheduling(false, false);
+  check("GPU scheduling unsupported", false);
+  pc.set_scheduling(true, false);
+  check("GPU scheduling off", true);
+  pc.set_scheduling(true, true);
+  check("GPU scheduling on", false);
+  pc = pc_with("NVIDIA GeForce RTX 4070", Vendor::Nvidia, 12288);
+  pc.set_scheduling(false, true);  // Ignore the enabled bit if support is absent.
+  check("GPU scheduling unsupported", false);
+}
+
+TEST(syscheck_flags_a_confirmed_vendor_mismatch_without_guessing_features) {
+  Profile pc = pc_with("NVIDIA GeForce RTX 4090", Vendor::Nvidia, 8192);
+  pc.shader_heap_mb = 512;
+  Current now;
+  now.amd_flavor = true;
+  CHECK(!pc.vendor_mismatch());  // No kernel answer.
+  pc.kernel_vendor = Vendor::Nvidia;
+  CHECK(!pc.vendor_mismatch() && fix_with(syscheck::recommend(pc, now), "vendor overrides") == nullptr);
+  pc.kernel_vendor = Vendor::Amd;
+  const Advice advice = syscheck::recommend(pc, now);
+  CHECK(pc.vendor_mismatch() && fix_with(advice, "vendor overrides") != nullptr);
+  CHECK(fix_with(advice, "nv-profile") == nullptr);
+  const Item* const upscaler = item_of(advice, "upscaler");
+  CHECK(upscaler && upscaler->value == "fsr");
+  const auto text = syscheck::file_text(pc, now, advice);
+  CHECK(text.find("DXGI NVIDIA, Windows AMD") != std::string::npos);
+  CHECK(text.find("hardware ray tracing unknown") != std::string::npos);
+  CHECK(text.find("DLSS support unknown") != std::string::npos);
+  now.advisor_off = true;
+  CHECK(syscheck::advisor_lines(pc, now, advice).empty());
+  pc.vendor = Vendor::Unknown;
+  CHECK(!pc.vendor_mismatch() && fix_with(syscheck::recommend(pc, now), "vendor overrides") == nullptr);
 }
 
 TEST(syscheck_recommends_lowest_for_a_4_gb_gtx) {

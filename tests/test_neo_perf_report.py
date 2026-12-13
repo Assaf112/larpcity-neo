@@ -49,6 +49,67 @@ def codes(report):
 
 
 class NeoPerfReportTests(unittest.TestCase):
+    def test_device_startup_counters_are_separate_from_frame_and_card_memory(self):
+        trace = (
+            "INFO host: device memory: phase=begin adapter=0 interval_us=0 working_set_mib=-1 private_mib=-1 "
+            "private_ws_mib=-1 shared_commit_mib=-1 available_mib=-1 system_commit_mib=-1 "
+            "system_limit_mib=-1 headroom_mib=-1\n"
+            "INFO host: device memory: phase=create adapter=1 interval_us=234567 working_set_mib=23 private_mib=19 "
+            "private_ws_mib=8 shared_commit_mib=0 available_mib=258 system_commit_mib=600 system_limit_mib=700 "
+            "headroom_mib=99\n"
+            "INFO host: device memory: phase=default_create adapter=0 interval_us=1000 working_set_mib=14\n"
+        )
+        data = analyze(trace)
+        self.assertEqual(data["windows"], 0)
+        self.assertIsNone(data["use_high_mb"])
+        first, second, tail = data["device_memory"]
+        self.assertIsNone(first["working_set_mib"])
+        self.assertEqual((second["shared_commit_mib"], second["headroom_mib"]), (0, 99))
+        self.assertEqual((tail["phase"], tail["working_set_mib"]), ("default_create", 14))
+        self.assertIsNone(tail["available_mib"])
+        self.assertIn("create adapter 1 after 234.567 ms   available 258   commit headroom 99", render_text(data))
+        self.assertNotIn("device_memory", analyze("No tracing"))
+
+    def test_host_samples_match_the_interval_and_keep_memory_categories_separate(self):
+        # 136 * 25 ms is 3.4 s ending at 34.9. Ignore the sample at 31.5
+        # and one after the end. The second row has the original CSV layout.
+        samples = [dict(utc=f"2026-12-09T03:39:{time}000000Z", available_mb=str(available),
+                        neo_instances="1", build_pct=build, outside_neo_pct="13")
+                   for time, available, build in [("31.5", 1, "90"), ("32.0", 640, "0"),
+                                                  ("33.0", 258, "1.5"), ("34.9", 400, "0"), ("35.0", 0, "99")]]
+        samples[2]["utc"] = "2026-12-09T09:09:33.1000000+05:30"
+        samples[1].update(committed_bytes=str(41 << 30), commit_limit_bytes=str(48 << 30),
+                          neo_private_bytes=str(18 << 30), neo_working_set_bytes=str(24 << 30))
+        samples[3].update(committed_bytes=str(45 << 30), commit_limit_bytes=str(48 << 30))
+        frame = window(40, 25, 2, 4, 5500)
+        data = analyze(frame * 2, load=list(reversed(samples)))
+        load = data["host_load"]
+        self.assertEqual((load["covered_windows"], load["samples"], load["commit_samples"]), (2, 3, 2))
+        self.assertEqual((load["available_min_mib"], load["below_512_mib"]), (258, 2))
+        self.assertEqual((load["build_peak_pct"], load["commit_headroom_min_mib"]), (1.5, 3072))
+        self.assertEqual((load["neo_private_peak_mib"], load["neo_working_set_peak_mib"]), (18432, 24576))
+        self.assertIn("minimum commit headroom 3072 MiB", render_text(data))
+
+    def test_legacy_csv_missing_process_multiple_instances_and_sampling_gaps(self):
+        frame = window(40, 25, 2, 4, 5500)
+        rows = [dict(utc=f"2026-12-09T03:39:{s}Z", available_mb="280", neo_instances="1", build_pct="0")
+                for s in (32, 33, 34)]
+        legacy = analyze(frame, load=rows)["host_load"]
+        self.assertIsNone(legacy["commit_headroom_min_mib"])
+        self.assertEqual((legacy["available_min_mib"], legacy["build_peak_pct"]), (280, 0))
+        for selected in [rows[::2], [rows[0], dict(rows[1], neo_instances="2"), rows[2]],
+                         [dict(row, neo_pid=str(i)) for i, row in enumerate(rows)]]:
+            load = analyze(frame, load=selected)["host_load"]
+            self.assertEqual((load["covered_windows"], load["excluded_windows"]), (0, 1))
+            self.assertIsNone(load["build_peak_pct"])
+            self.assertIsNone(load["available_min_mib"])
+        self.assertEqual(analyze(frame, draws=6000, load=rows)["host_load"]["samples"], 0)
+        self.assertNotIn("host_load", analyze(frame))
+        for bad in [[], rows * 2, [dict(rows[0], utc="2026-12-09T03:39:31")],
+                    [dict(rows[0], available_mb="nan"), *rows[1:]]]:
+            with self.assertRaises(ValueError):
+                analyze(frame, load=bad)
+
     def test_menu_windows_are_left_out(self):
         report = analyze(window(60.0, 16.6, 0.1, 0.0, 12) * 5)
         self.assertEqual(report["windows"], 5)

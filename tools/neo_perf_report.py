@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """What a play.log says about where the frame time goes (design/PERF-RESEARCH.md, section 1).
 
-Usage: neo_perf_report.py <play.log> [...] [--json] [--draws N]
+Usage: neo_perf_report.py <play.log> [...] [--json] [--draws N] [--load cpu.csv]
 
 Reads the GPU layer's periodic lines of one run, in the world only (5 s windows with N draws a frame or
 more, 1500 unless --draws says otherwise), from a Neo or a regular build's log:
   the frame line        fps, ms a frame, "ms preparing" (the one submitting thread), "ms on the GPU" (that
                         thread standing, waiting for the card), draws a frame, the card's busy share
   times between presents  99th percentile and the change from one to the next
+  device memory         optional LARP_DEVICE_MEMORY_TRACE=1 startup intervals and host memory counters
   card memory           the system's budget and the use of the card's own memory, the PC's shared memory
   Reflex                how long the title's update thread was held before a tick
   streamed memory       the pager's refusals a minute
@@ -20,9 +21,13 @@ a high share alone decides nothing; the verdict says so instead of guessing.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
+import math
 import re
 import sys
+from bisect import bisect_right
+from datetime import datetime
 from pathlib import Path
 from typing import Sequence
 
@@ -33,12 +38,15 @@ FRAME = re.compile(
 )
 BUSY = re.compile(r"the card about (\d+)% busy")
 PRESENTS = re.compile(
-    r"times between presents over \d+ frames: shortest [\d.]+ ms, median ([\d.]+), 95th percentile [\d.]+, "
+    r"times between presents over (\d+) frames: shortest [\d.]+ ms, median ([\d.]+), 95th percentile [\d.]+, "
     r"99th ([\d.]+), longest ([\d.]+)(?:; change from one to the next: median [\d.]+ ms, 95th percentile ([\d.]+))?"
 )
 MEMORY = re.compile(
     r"card's own in use (\d+) MB of a budget of (\d+) MB, the PC's shared with the card in use (\d+) MB"
 )
+DEVICE_SAMPLE = re.compile(r"\bdevice memory: phase=(\w+) adapter=(\d+) interval_us=(\d+) (.*)")
+DEVICE_COUNTERS = ("working_set_mib", "private_mib", "private_ws_mib", "shared_commit_mib",
+                   "available_mib", "system_commit_mib", "system_limit_mib", "headroom_mib")
 REFLEX = re.compile(r"Reflex: \d+ sleeps before a game tick since the last line, ([\d.]+) ms on average")
 PAGER = re.compile(r"streamed memory: (\d+) refusals of [\d.]+ MB in all .*? in the last 60 s")
 WAIT = re.compile(r"waited for its pipeline in play ms=(\d+)")
@@ -68,9 +76,74 @@ def seconds(stamp: str) -> float | None:
     return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else None
 
 
-def analyze(log_text: str, draws: int = 1500) -> dict:
+def utc_micros(stamp: str) -> int:
+    # Get-Counter emits seven fractional digits and an explicit UTC offset.
+    raw = re.sub(r"(\.\d{6})\d+", r"\1", stamp)
+    time = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if time.tzinfo is None:
+        raise ValueError("load matching needs timestamps with a UTC offset")
+    return round(time.timestamp() * 1_000_000)
+
+
+def host_load(windows: list[dict], rows: list[dict]) -> dict:
+    """Join one-second samples to (start, end] of the matching frame windows."""
+    samples = sorted(rows, key=lambda r: utc_micros(r["utc"]))
+    stamps = [utc_micros(r["utc"]) for r in samples]
+    if not stamps or len(stamps) != len(set(stamps)):
+        raise ValueError("expected distinct timestamps in a nonempty load CSV")
+    matched = set()
+    complete = 0
+    for window in windows:
+        if not window["frames"]:
+            continue
+        end = utc_micros(window["utc"])
+        start = end - round(window["frames"] * window["ms"] * 1000)
+        lo, hi = bisect_right(stamps, start), bisect_right(stamps, end)
+        times = [start, *stamps[lo:hi], end]
+        # Allow the original sampler 0.8 seconds of scheduling jitter. Use
+        # integer microseconds so a gap of exactly 1.8 seconds is accepted.
+        if lo == hi or any(b - a > 1_800_000 for a, b in zip(times, times[1:])):
+            continue
+        selected = samples[lo:hi]
+        if any(int(s["neo_instances"]) != 1 for s in selected):
+            continue
+        if len({s["neo_pid"] for s in selected if s.get("neo_pid")}) > 1:
+            continue
+        complete += 1
+        # The reported frame durations are rounded. Avoid counting a sample
+        # twice when the reconstructed intervals overlap slightly.
+        matched.update(range(lo, hi))
+
+    def number(value: str) -> float:
+        v = float(value)
+        if not math.isfinite(v) or v < 0:
+            raise ValueError("load counters must be finite and nonnegative")
+        return v
+
+    valid = [samples[i] for i in sorted(matched)]
+    available = [number(r["available_mb"]) for r in valid]
+    commit = [max(0, number(r["commit_limit_bytes"]) - number(r["committed_bytes"])) / 2**20
+              for r in valid if r.get("committed_bytes") and r.get("commit_limit_bytes")
+              and number(r["commit_limit_bytes"]) > 0]
+
+    def peak(name: str, scale: int = 1) -> float | None:
+        return max((number(r[name]) / scale for r in valid if r.get(name)), default=None)
+
+    return {
+        "covered_windows": complete, "excluded_windows": len(windows) - complete, "samples": len(valid),
+        "available_min_mib": min(available, default=None), "below_512_mib": sum(v < 512 for v in available),
+        "commit_samples": len(commit), "commit_headroom_min_mib": min(commit, default=None),
+        "neo_working_set_peak_mib": peak("neo_working_set_bytes", 2**20),
+        "neo_private_peak_mib": peak("neo_private_bytes", 2**20),
+        "pages_input_peak_per_sec": peak("pages_input_per_sec"),
+        "build_peak_pct": peak("build_pct"), "other_peak_pct": peak("outside_neo_pct"),
+    }
+
+
+def analyze(log_text: str, draws: int = 1500, load: list[dict] | None = None) -> dict:
     """A JSON-serializable summary of one log's in-world windows, with its findings."""
     windows: list[dict] = []
+    device: list[dict] = []
     pending = None  # the presents line comes before the frame line it belongs to
     refusals: list[int] = []
     waits: list[int] = []
@@ -87,13 +160,24 @@ def analyze(log_text: str, draws: int = 1500) -> dict:
             heap_line += 1
         if "larp::perf" in line:
             perf_lines += 1
+        if m := DEVICE_SAMPLE.search(line):
+            phase, adapter, elapsed, tail = m.groups()
+            values = dict(re.findall(r"\b(\w+_mib)=(-?\d+)\b", tail))
+            row = {"phase": phase, "adapter": int(adapter), "interval_us": int(elapsed)}
+            for key in DEVICE_COUNTERS:
+                value = int(values.get(key, "-1"))
+                row[key] = value if value >= 0 else None
+            device.append(row)
+            continue
         if m := PRESENTS.search(line):
-            pending = (float(m.group(2)), float(m.group(4)) if m.group(4) else None, float(m.group(1)))
+            pending = (float(m.group(3)), float(m.group(5)) if m.group(5) else None, int(m.group(1)))
             continue
         if m := FRAME.search(line):
             busy = BUSY.search(m.group(6))
             windows.append(
                 {
+                    "utc": line.split(maxsplit=1)[0],
+                    "frames": pending[2] if pending else None,
                     "fps": float(m.group(1)),
                     "ms": float(m.group(2)),
                     "preparing": float(m.group(3)),
@@ -189,6 +273,11 @@ def analyze(log_text: str, draws: int = 1500) -> dict:
         "findings": [],
     }
 
+    if device:
+        result["device_memory"] = device
+    if load is not None:
+        result["host_load"] = host_load(world, load)
+
     def finding(code: str, message: str) -> None:
         result["findings"].append({"code": code, "message": message})
 
@@ -271,6 +360,25 @@ def render_text(report: dict) -> str:
             f"{n(report['use_high_mb'], ' MB')}, over in {n(report['over_budget_pct'], '%')} of the windows; "
             f"shared up to {n(report['shared_high_mb'], ' MB')}",
         ]
+    if report.get("device_memory"):
+        lines.append("  device startup intervals, including setup and logging (MiB, - means unavailable)")
+        for phase in report["device_memory"]:
+            lines.append(
+                f"    {phase['phase']} adapter {phase['adapter']} after {phase['interval_us'] / 1000:.3f} ms"
+                f"   available {n(phase['available_mib'])}   commit headroom {n(phase['headroom_mib'])}"
+                f"   working set {n(phase['working_set_mib'])}   private bytes {n(phase['private_mib'])}"
+                f"   private working set {n(phase['private_ws_mib'])}   shared commit {n(phase['shared_commit_mib'])}"
+            )
+    if load := report.get("host_load"):
+        lines += [
+            f"  host load: {load['samples']} samples in {load['covered_windows']} windows, "
+            f"{load['excluded_windows']} excluded, compiler peak {n(load['build_peak_pct'], '%')}",
+            f"  minimum available RAM {n(load['available_min_mib'], ' MiB')}, "
+            f"minimum commit headroom {n(load['commit_headroom_min_mib'], ' MiB')} "
+            f"({load['commit_samples']} commit samples)",
+            f"  Neo peaks: working set {n(load['neo_working_set_peak_mib'], ' MiB')}, "
+            f"private bytes {n(load['neo_private_peak_mib'], ' MiB')}",
+        ]
     start = report["start"]
     if start:
         summary = f"  start: {n(start['seconds'], ' s')} for the queued pipelines, {start['loaded_with_blob']} from blobs"
@@ -292,10 +400,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--json", action="store_true", help="one JSON list instead of text")
     parser.add_argument("--draws", type=int, default=1500, help="draws a frame from which a window is in the world")
+    parser.add_argument("--load", type=Path, help="one matching measure-neo-load.ps1 CSV, for a single log")
     args = parser.parse_args(argv)
+    load = None
+    if args.load:
+        if len(args.logs) != 1:
+            parser.error("--load needs exactly one play log")
+        try:
+            with args.load.open(encoding="utf-8-sig", newline="") as source:
+                load = list(csv.DictReader(source))
+        except (OSError, csv.Error, ValueError) as exc:
+            parser.error(str(exc))
     reports = []
     for path in args.logs:
-        report = analyze(path.read_text(encoding="utf-8", errors="replace"), args.draws)
+        try:
+            report = analyze(path.read_text(encoding="utf-8", errors="replace"), args.draws, load)
+        except (OSError, KeyError, TypeError, ValueError, OverflowError) as exc:
+            parser.error(f"cannot read the log or load samples ({exc})")
         report["log"] = path.name
         reports.append(report)
     if args.json:

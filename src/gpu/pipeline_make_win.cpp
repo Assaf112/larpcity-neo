@@ -418,6 +418,24 @@ bool quad_variant_waits() {
   return on;
 }
 
+bool profile_requested() {
+  static const bool profile = view(env("LARP_PROFILE_WARMUP")) == "1" &&
+                              !detail::preload_asked(view(env("LARP_PRELOAD")));
+  return profile;
+}
+
+// Family predictions populate driver blobs without retaining extra PSOs.
+bool family_profile() {
+  static const bool on = profile_requested() && (view(env("LARP_PIPELINE_NEIGHBORS")) == "family" ||
+                                                 view(env("LARP_PIPELINE_NEIGHBORS")) == "siblings");
+  return on;
+}
+
+FamilyHistory& family_history() {
+  static auto* history = new FamilyHistory;
+  return *history;
+}
+
 // Opt-in per-frame wait budget (LARP_PIPELINE_WAIT_MS=<ms>) for non-lasting
 // graphics pipelines. Unset or 0 keeps the default wait path.
 std::optional<milliseconds> pipeline_wait_budget() {
@@ -740,6 +758,9 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
     const u64 nth = said.fetch_add(1, kRelaxed) + 1;
     if (nth <= 16 || (nth & (nth - 1)) == 0) {
       const auto [from_blob, compiled] = blobs::in_play_counts();
+      // Long shader lists can truncate the end of a log record. Keep
+      // the exact state key and frame visible for offline history checks.
+      LARP_LOG(Info, "gpu", "pipeline wait identity", log_arg("pso", p->key()), log_arg("frame", frame));
       LARP_LOG(Info, "gpu", "pipeline: a draw or dispatch waited for its pipeline in play",
                log_arg("ms", millis(waited)), log_arg("made_by_this_thread", here), log_arg("compute", p->computes()),
                log_arg("lasting", p->lasting()), log_arg("shaders", named(p->shaders)), log_arg("nth", nth),
@@ -1032,7 +1053,7 @@ void enqueue(const std::shared_ptr<Pending>& p) {
   // unless the title created it during its world's load: a blob on disk is
   // not a live pipeline, so that one is made and kept now.
   if (detail::queue_skips_warmed(p->warmed.load(kRelaxed),
-                                 p->world.load(kRelaxed) || p->predicted.load(kRelaxed))) return;
+                                 p->world.load(kRelaxed) || (p->predicted.load(kRelaxed) && !family_profile()))) return;
   if (!pipeline::detail::skipped(p->shaders) && !p->shaders.empty()) start(p, kQueued);
 }
 
@@ -1067,6 +1088,24 @@ void progress() {
     std::optional<Clock::time_point> empty_since;
     std::optional<std::tuple<u64, u64, bool>> shown;
     auto last_commit_sample = Clock::now();
+    std::optional<Clock::time_point> warm_start;
+    auto last_warm_report = last_commit_sample;
+    const auto report_warmup = [&](u64 queued, bool complete) {
+      const auto now = Clock::now();
+      if (!warm_start) {
+        if (!queued) return;
+        warm_start = last_warm_report = now;
+      }
+      if (!complete && now - last_warm_report < seconds(30)) return;
+      last_warm_report = now;
+      const auto [hits, misses] = shader_cache::counts();
+      // Separate short line so the crash ring retains both shader counters.
+      LARP_LOG(Info, "gpu", "pipeline warmup", log_arg("complete", complete),
+               log_arg("elapsed_ms", std::chrono::duration_cast<milliseconds>(now - *warm_start).count()),
+               log_arg("pending", queued), log_arg("shader_hits", hits), log_arg("shader_misses", misses),
+               log_arg("cached_psos", blobs::loaded()), log_arg("new_psos", blobs::made()),
+               log_arg("deferred", g_profile_deferred.load(kRelaxed)));
+    };
     bool commit_warning_active = false;
     for (;;) {
       Sleep(250);
@@ -1090,12 +1129,14 @@ void progress() {
       const u64 loaded = less(blobs::loaded(), batch_loaded_from);
       const bool loading_cache = loaded > 0 && loaded >= compiled;
       const bool hold = g_hold.load(kRelaxed);
+      if (hold && queued) report_warmup(queued, false);
       if (queued == 0) {
         if (!empty_since) empty_since = Clock::now();
         if (hold && g_listed_queued.load(kRelaxed) &&
             Clock::now() - *empty_since >= milliseconds(g_hold_empty_ms.load(kRelaxed))) {
           note_hold_ended();
           g_hold.store(false, kRelaxed);
+          report_warmup(0, true);
           if (const auto n = g_profile_deferred.load(kRelaxed); n != 0)
             LARP_LOG(Info, "gpu", "profile warmup: deferred unused graphics pipelines", log_arg("count", n));
           const auto [hits, misses] = shader_cache::counts();
@@ -1174,8 +1215,12 @@ void listed() {
       const auto mode = env("LARP_PIPELINE_NEIGHBORS");
       const bool by_state = view(mode) == "state";
       const bool ranked = view(mode) == "ranked";
-      const bool predict = (by_state || ranked || view(mode) == "1") && keep_drawn_pipelines_enabled() &&
-                           !quad_prewarm() && !async_pipelines_opt_in() && !drawn_keys().empty();
+      const bool predict = (by_state || ranked || family_profile() || view(mode) == "1") && keep_drawn_pipelines_enabled() &&
+                           !quad_prewarm() && !async_pipelines_opt_in() &&
+                           (!drawn_keys().empty() || (family_profile() && !draw_seed().bases.empty()));
+      const bool siblings = predict && family_profile() && view(mode) == "siblings";
+      const bool match_states = siblings || (predict && by_state);
+      neighbors::ListedStates listed_states;
       std::vector<std::shared_ptr<Pending>> graphics;
       std::vector<neighbors::PriorDraw> history;
       auto queue_one = [&](const std::shared_ptr<Pending>& p, bool quad) {
@@ -1196,6 +1241,7 @@ void listed() {
       }
       const usize planned_bases = plan.bases.size(), planned_variants = plan.variants.size();
       auto read = created::read_listed(*dir, [&](std::shared_ptr<Pending> pending) {
+        const auto listed_state = match_states ? pending->graphics : nullptr;
         auto p = shared(std::move(pending));
         const bool quad = p->graphics != nullptr && (with_variant.contains(p->key()) || seeded_quad(p));
         if (ranked && predict && p->graphics != nullptr && !g_drawn_commit_low.load(kRelaxed)) {
@@ -1203,24 +1249,74 @@ void listed() {
           if (extra.drawn) p->predicted.store(true, kRelaxed);
           queue_one(p, quad || extra.quad);
         } else if (predict && !ranked && p->graphics != nullptr) {
+          if (match_states) listed_states.note(graphics.size(), listed_state, p->graphics.get());
           graphics.push_back(p);
-          history.push_back({drawn_keys().contains(p->key()), quad});
+          const bool hit = family_profile() ? family_history().observe(drawn_keys(), draw_seed(), p->key())
+                                            : drawn_keys().contains(p->key());
+          history.push_back({hit, quad});
         } else {
           queue_one(p, quad || (p->graphics != nullptr && quad_prewarm() && p->graphics->takes_quad_mask()));
         }
         return p;
       });
+      const auto state_of = [&](usize i) { return listed_states.get(i, graphics[i]->graphics.get()); };
       if (predict && ranked) {
         LARP_LOG(Info, "gpu", "pipelines: extra ranked warmup requests",
                  log_arg("bases", planned_bases - plan.bases.size()),
                  log_arg("variants", planned_variants - plan.variants.size()));
+      } else if (predict && family_profile()) {
+        neighbors::Families families;
+        std::string id;
+        const auto family = [&](usize i) -> const std::string& {
+          id.clear();
+          for (const auto& shader : graphics[i]->shaders) {
+            id.append(shader->stage).push_back(':');
+            id.append(shader->hash).push_back(';');
+          }
+          return id;
+        };
+        const bool matched = family_history().ready();
+        if (matched) {
+          families.note_history(history, family);
+        } else {
+          LARP_LOG(Info, "gpu", "profile warmup: insufficient matching graphics history, preparing full cache");
+        }
+        if (matched && read && read->without_shader == 0 && siblings) {
+          neighbors::MeshAlternates alternates;
+          for (usize i = 0; i < graphics.size(); ++i) {
+            const auto& stages = graphics[i]->shaders;
+            if (stages.size() == 2 && stages[0]->stage == "mesh" && stages[1]->stage == "pixel")
+              alternates.note(stages[0]->hash, stages[1]->hash, state_of(i), i, history[i].drawn);
+          }
+          u64 extras = 0;
+          for (const auto choice : alternates.select()) {
+            if (g_drawn_commit_low.load(kRelaxed)) break;
+            // Only warm the driver blob. Do not register a speculative
+            // pipeline in the shared table or in the creation history.
+            auto candidate = std::make_shared<Pending>(graphics[choice.shaders]->shaders,
+                                                        graphics[choice.graphics]->graphics);
+            candidate->predicted.store(true, kRelaxed);
+            enqueue(candidate);
+            ++extras;
+          }
+          LARP_LOG(Info, "gpu", "profile warmup: mesh state alternatives", log_arg("count", extras));
+        }
+        u64 selected = 0;
+        for (usize i = 0; i < graphics.size(); ++i) {
+          const auto& p = graphics[i];
+          if (matched && !history[i].drawn && !g_drawn_commit_low.load(kRelaxed) && families.select(family(i), false)) {
+            p->predicted.store(true, kRelaxed);
+            ++selected;
+          }
+          queue_one(p, history[i].quad);
+        }
+        LARP_LOG(Info, "gpu", "profile warmup: additional shader family blobs selected",
+                 log_arg("count", selected));
       } else if (predict) {
-        // read_listed interns matching graphics states. All pointers stay
-        // alive in graphics until the history scan and selection finish.
         std::unordered_map<const GraphicsState*, neighbors::StateUse> states;
         if (by_state) {
           for (usize i = 0; i < graphics.size(); ++i)
-            states[graphics[i]->graphics.get()].note(history[i].drawn);
+            states[state_of(i)].note(history[i].drawn);
         }
         neighbors::NeighborBudget budget;
         const auto initial = budget;
@@ -1229,7 +1325,7 @@ void listed() {
           neighbors::PriorDraw extra{};
           if (!g_drawn_commit_low.load(kRelaxed))
             extra = budget.select(history, i, p->graphics->takes_quad_mask(),
-                                  !by_state || states.at(p->graphics.get()).frequent());
+                                  !by_state || states.at(state_of(i)).frequent());
           if (extra.drawn) p->predicted.store(true, kRelaxed);
           queue_one(p, history[i].quad || extra.quad);
         }
@@ -1266,6 +1362,7 @@ struct ReadyCalls {
   std::optional<milliseconds> wait_budget() const { return pipeline_wait_budget(); }
   bool quad_variant_waits() const { return make::quad_variant_waits(); }
   bool async_pipelines_opt_in() const { return make::async_pipelines_opt_in(); }
+  bool profile_wait() const { return profile_requested() && !make::async_pipelines_opt_in(); }
   bool waits_for_all() const { return make::waits_for_all(); }
   void wait_budgeted(const std::shared_ptr<Pending>& p, u64 frame, milliseconds budget) const {
     make::wait_budgeted(*p, frame, budget);
@@ -1612,20 +1709,27 @@ void Pending::make() {
   // made and kept too, under the same commit guard.
   // Neo common/0001: one made ahead by ahead's own threads is kept as one of the world's load is.
   const bool made_ahead = ahead::keeps(compute, g_drawn_commit_low.load(kRelaxed));
+  const bool selected = predicted.load(kRelaxed);
+  const bool resident_prediction = selected && !family_profile();
   const bool in_world =
       made_ahead ||
-      (!compute && detail::kept_under_commit_guard(world.load(kRelaxed) || predicted.load(kRelaxed),
+      (!compute && detail::kept_under_commit_guard(world.load(kRelaxed) || resident_prediction,
                                                     g_drawn_commit_low.load(kRelaxed)));
   const bool keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn || in_world;
   const bool warming = needs_blob_only(keep_resident);
   // Avoid producing disk blobs for unseen permutations on a translator change.
   // Use the same locked handoff as a manifest hit. A concurrent first draw wins,
   // and a later first draw takes the normal synchronous creation path.
-  static const bool profile = view(env("LARP_PROFILE_WARMUP")) == "1";
-  if (profile && warming && g_hold.load(kRelaxed) && keep_drawn_pipelines_enabled() &&
-      !async_pipelines_opt_in() && !g_drawn_commit_low.load(kRelaxed) &&
-      detail::can_defer_warmup(compute, base != nullptr, keep_resident,
-                               drawn_keys().empty() && seed_overlap().ready() ? draw_seed().bases.size() : drawn_keys().size(),
+  const auto eligible_history = []() -> usize {
+    // The family scan sees the entire list before scheduling graphics.
+    // Worker order must not decide how many leading entries are deferred.
+    if (family_profile()) return family_history().ready() ? DrawSeed::min_matches : 0;
+    if (!drawn_keys().empty()) return drawn_keys().size();
+    return seed_overlap().ready() ? draw_seed().bases.size() : 0;
+  };
+  if (profile_requested() && !selected && warming && g_hold.load(kRelaxed) &&
+      keep_drawn_pipelines_enabled() && !async_pipelines_opt_in() && !g_drawn_commit_low.load(kRelaxed) &&
+      detail::can_defer_warmup(compute, base != nullptr, keep_resident, eligible_history(),
                                drawn_keys().contains(key_)) && release_if_unasked(keep_resident)) {
     g_profile_deferred.fetch_add(1, kRelaxed);
     notify_done();

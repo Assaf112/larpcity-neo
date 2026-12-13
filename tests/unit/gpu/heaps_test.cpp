@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdio>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "check.h"
@@ -59,7 +60,33 @@ int g_made_calls;
 
 constexpr u64 kTile = hp::kStep;
 
+u64 expected_block() {
+  char env[16]{};
+  const DWORD n = GetEnvironmentVariableA("LARP_BUFFER_HEAP_MB", env, sizeof env);
+  if (n == 2 && std::string_view(env, n) == "32") return 32ull << 20;
+  if (n == 2 && std::string_view(env, n) == "64") return 64ull << 20;
+  return hp::kHeap;
+}
+
 }  // namespace
+
+TEST(gpu_heaps_buffer_rejects_oversize_before_rounding) {
+  hp::detail::reset();
+  hp::detail::set_make_heap(&make_fake);
+  g_made = 0;
+  g_refuse = true;  // Never reach a device, even if a wrapped request gets through.
+  constexpr u64 last = ~u64{0};
+  for (u64 size : {hp::kMost + 1, last - kTile + 1, last - kTile + 2, last}) {
+    CHECK(hp::buffer(nullptr, hp::Kind::Card, 1, size, D3D12_RESOURCE_STATE_COMMON, 0) == nullptr);
+    CHECK(g_made == 0);
+  }
+  // A legal maximum must still reach the heap maker. Rejection above must leave the kind usable.
+  CHECK(hp::buffer(nullptr, hp::Kind::Card, 1, hp::kMost, D3D12_RESOURCE_STATE_COMMON, 0) == nullptr);
+  CHECK(g_made == 1);
+  g_refuse = false;
+  hp::detail::set_make_heap(nullptr);
+  hp::detail::reset();
+}
 
 TEST(gpu_heaps_pieces_gather_and_heaps_go_back) {
   hp::detail::reset();
@@ -94,7 +121,7 @@ TEST(gpu_heaps_pieces_gather_and_heaps_go_back) {
   REQUIRE(t1 && t2 && t3);
   CHECK(t1->at() == 0 && t2->at() == kTile && t3->at() == 3 * kTile && g_made == 1 && g_alive == 1);
   CHECK(t1->heap() == t2->heap() && t1->heap() != nullptr);
-  CHECK(g_made_calls == 1 && g_made_bytes == hp::kHeap && g_heap_bytes[0] == hp::kHeap && g_pool_seen == 5);
+  CHECK(g_made_calls == 1 && g_made_bytes == expected_block() && g_heap_bytes[0] == expected_block() && g_pool_seen == 5);
   CHECK(g_piece_bytes[0] == 4 * kTile && g_piece_bytes[1] == 0);
   t2.reset();
   auto t4 = card(kTile);
@@ -120,43 +147,65 @@ TEST(gpu_heaps_pieces_gather_and_heaps_go_back) {
   CHECK(g_piece_bytes[0] == 0 && hp::counts()[3] == 1 && g_alive == 1);  // the one heap stays, as the spare
 
   // A heap is made when none has room; the fullest with room is cut from.
+  const u64 quarter = expected_block() / 4;
   std::vector<hp::Tiles> first;
   for (int i = 0; i < 4; ++i) {
-    auto t = card(hp::kMost);
+    auto t = card(quarter);
     REQUIRE(t.has_value());
     first.push_back(std::move(*t));
   }
   CHECK(g_made == 1);
   ID3D12Heap* const heap0 = first[0].heap();
-  auto second = card(hp::kMost);
+  auto second = card(quarter);
   REQUIRE(second.has_value());
   CHECK(g_made == 2 && second->heap() != heap0 && second->at() == 0 && hp::counts()[3] == 2);
-  first.pop_back();  // heap 0: 32 MiB free; heap 1: 96 MiB free
+  first.pop_back();  // one quarter free in heap 0, three in heap 1
   auto little = card(kTile);
   REQUIRE(little.has_value());
-  CHECK(little->heap() == heap0 && little->at() == 3 * hp::kMost);
+  CHECK(little->heap() == heap0 && little->at() == 3 * quarter);
   // Heap 1 empties: no other is empty, so it stays, the spare.
   second.reset();
   CHECK(hp::counts()[3] == 2 && hp::counts()[4] == 0 && g_alive == 2);
-  // Heap 0 empties with the spare there: released, after its last piece's own hold.
+  // Extra blocks in the smaller layouts survive a short burst.
   little.reset();
   first.clear();
-  CHECK(hp::counts()[3] == 1 && hp::counts()[4] == 1 && g_alive == 1 && g_heap_bytes[0] == hp::kHeap);
+  const bool split = expected_block() < hp::kHeap;
+  CHECK(hp::counts()[3] == (split ? 2u : 1u));
+  hp::trim_spares();
+  CHECK(hp::counts()[3] == (split ? 2u : 1u));
+  if (split) {
+    // Touch both blocks between samples. Neither may be removed while
+    // in use, or on the first sample following the release.
+    for (int n = 0; n < 5; ++n) {
+      auto piece = card(quarter);
+      REQUIRE(piece.has_value());
+      first.push_back(std::move(*piece));
+    }
+    hp::trim_spares();
+    CHECK(g_made == 2 && hp::counts()[3] == 2);
+    first.clear();
+    hp::trim_spares();
+    CHECK(hp::counts()[3] == 2);
+  }
+  hp::trim_spares();
+  CHECK(hp::counts()[3] == 1 && hp::counts()[4] == 1 && g_alive == 1 && g_heap_bytes[0] == expected_block());
   // The next heaps: the spare first, then one in the number that was freed.
   for (int i = 0; i < 5; ++i) {
-    auto t = card(hp::kMost);
+    auto t = card(quarter);
     REQUIRE(t.has_value());
     first.push_back(std::move(*t));
   }
   CHECK(g_made == 3 && hp::counts()[3] == 2 && first[0].heap() != first[4].heap());
   first.clear();
+  hp::trim_spares();
+  hp::trim_spares();
   CHECK(hp::counts()[3] == 1 && hp::counts()[4] == 2);
 
   // Kinds have heaps of their own, counted where they lie; a kind refused
   // once is not asked for again, and the others go on.
   auto up = hp::tiles(nullptr, hp::Kind::Upload, 9, kTile);
   REQUIRE(up.has_value());
-  CHECK(up->at() == 0 && g_made == 4 && g_heap_bytes[1] == hp::kHeap && g_piece_bytes[1] == kTile);
+  CHECK(up->at() == 0 && g_made == 4 && g_heap_bytes[1] == expected_block() && g_piece_bytes[1] == kTile);
   g_refuse = true;
   CHECK(!hp::tiles(nullptr, hp::Kind::ReadBack, 9, kTile) && g_made == 5);
   CHECK(!hp::tiles(nullptr, hp::Kind::ReadBack, 9, kTile) && g_made == 5);
@@ -213,7 +262,7 @@ TEST(gpu_heaps_buffers_placed_by_the_host) {
   {
     const auto t = hp::tiles(device, hp::Kind::Card, 1, hp::kStep);
     REQUIRE(t.has_value());
-    CHECK(t->at() == 3 * hp::kStep && t->heap()->GetDesc().SizeInBytes == hp::kHeap &&
+    CHECK(t->at() == 3 * hp::kStep && t->heap()->GetDesc().SizeInBytes == expected_block() &&
           (t->heap()->GetDesc().Flags & D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS) != 0);
   }
   // The host destroys a buffer: its piece comes back, and is the next one taken.

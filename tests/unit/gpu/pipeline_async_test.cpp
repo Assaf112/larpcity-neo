@@ -31,6 +31,8 @@ struct Fresh {
 struct Calls {
   bool opt_in = false;
   int* waited = nullptr;
+  bool profile = false;
+  bool profile_wait() const { return profile; }
   u64 frame() const { return 7; }
   void note_quad(const std::string&) const {}
   void note_drawn(const std::string&) const {}
@@ -93,6 +95,19 @@ TEST(gpu_pipeline_async_switch_words) {
   for (const char* v : {"1", " 1 ", "true", "TRUE", "Yes", "on", " On\t", "1\r\n"}) CHECK(async_pipelines_asked(v));
   CHECK(!async_pipelines_asked(std::nullopt));
   for (const char* v : {"", "0", "off", "no", "2", "yes!", "y"}) CHECK(!async_pipelines_asked(v));
+}
+
+TEST(gpu_profile_warmup_waits_on_first_graphics_miss_in_play) {
+  const Fresh fresh;
+  load_world();
+  int waited = 0;
+  const auto p = graphics("3333333333333333");
+  const Calls calls{false, &waited, true};
+  CHECK(make::detail::ready_with(p, calls) == nullptr);
+  CHECK(waited == 1 && !p->dropped_once.load());
+  const auto quad = make::Pending::quad_of(p);
+  CHECK(make::detail::ready_with(quad, calls) == nullptr);
+  CHECK(waited == 2 && !quad->dropped_once.load());
 }
 
 TEST(gpu_pipeline_async_ready_drops_the_first_miss_in_play_by_default) {

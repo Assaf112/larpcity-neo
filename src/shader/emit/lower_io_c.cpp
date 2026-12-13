@@ -727,7 +727,10 @@ void Lower::fill_round(std::vector<std::tuple<ir::Value, usize, Why>>& zeroed, s
   {
     auto data_phis = std::move(data_phis_);
     data_phis_.clear();
-    for (const auto& [v, b, i] : data_phis) {
+    // Resolve independent failures together. Dependent joins can still
+    // trigger a later pass. Never finish a module with an incomplete phi.
+    JoinRetries retries;
+    for (const auto& [v, b, i] : data_phis) try {
       const ir::Phi& phi = p.blocks[b].phis[i];
       const bool bit = phi.reg.is_scc();
       // A join of numbers with dead registers (`dead`): the paths that bring those
@@ -830,7 +833,15 @@ void Lower::fill_round(std::vector<std::tuple<ir::Value, usize, Why>>& zeroed, s
         incoming.emplace_back(x, qb);
       }
       s_.m.set_phi(v, std::move(incoming));
+    } catch (const Stop& stop) {
+      if (!(emit::shader_opt() & kOptJoined)) throw;
+      if (stop.kind != Stop::Retry) {
+        if (retries.entries.empty()) throw;
+        break;
+      }
+      retries.entries.emplace_back(stop.v, stop.why);
     }
+    if (!retries.entries.empty()) throw retries;
   }
   {
     auto free_phis = std::move(free_phis_);

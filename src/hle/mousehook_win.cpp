@@ -188,6 +188,9 @@ void look_returned(u64, u64* slot) {
   }
   if (cached_radial_wheel_active() || mouse::right_stick_mouse_active()) {
     clear_motion();
+    // The title still calls the hook. Keep camera_live() current so a
+    // stick or wheel release can return directly to camera look.
+    g_last_look_us.store(now_us(), std::memory_order_relaxed);
     return;
   }
   const auto [dx, dy] = take_motion(static_cast<uptr>(block));

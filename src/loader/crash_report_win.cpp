@@ -348,10 +348,13 @@ std::string_view export_named(uptr base, u32 start) noexcept {
 // executable the game tables' entry (the function it is in, else an
 // instruction of that function the tables name, else the nearest entry
 // below); for any other module the export its function starts at.
-void put_name(Text& t, const Where& w, uptr address) noexcept {
+// Use the instruction for the name and the saved address for the offsets,
+// even when it is just past the end of the function.
+void put_name(Text& t, const Where& w, uptr address, uptr instruction) noexcept {
   if (w.base == 0) return;
   const u32 rva = static_cast<u32>(address - w.base);
-  const std::optional<u32> start = function_start(address);
+  const u32 at = static_cast<u32>(instruction - w.base);
+  const std::optional<u32> start = function_start(instruction);
   if (w.owner != Owner::Title) {
     if (!start) return;
     const std::string_view name = export_named(w.base, *start);
@@ -360,11 +363,11 @@ void put_name(Text& t, const Where& w, uptr address) noexcept {
   }
   const std::vector<Site>* sites = g_sites.load(std::memory_order_acquire);
   if (sites == nullptr || sites->empty()) return;
-  // The last entry at or below the address.
-  auto after = std::upper_bound(sites->begin(), sites->end(), rva, [](u32 v, const Site& s) { return v < s.rva; });
+  // The last entry at or below the instruction.
+  auto after = std::upper_bound(sites->begin(), sites->end(), at, [](u32 v, const Site& s) { return v < s.rva; });
   if (after == sites->begin()) return;
-  // A trap names its own address and no other.
-  if ((after - 1)->kind == SiteKind::Trap && (after - 1)->rva == rva) {
+  // A trap names only its own instruction. A caller has yet to reach it.
+  if (instruction == address && (after - 1)->kind == SiteKind::Trap && (after - 1)->rva == rva) {
     t.s("  ").s((after - 1)->name);
     return;
   }
@@ -683,19 +686,23 @@ void write_title_said(const Sink& sink, u32 to) noexcept {
 
 void write_frames(const Sink& sink, u32 to, const CONTEXT& context, uptr low, uptr high) noexcept {
   g_frames.clear();
+  u64 callers = 0;
   if (low < high) {
-    unwind_into(context, low, high, g_frames);
+    unwind_into(context, low, high, g_frames, &callers);
   } else {
     g_frames.push_back(context.Rip);
   }
   Text t;
   for (usize i = 0; i < g_frames.size(); ++i) {
     const uptr address = static_cast<uptr>(g_frames[i]);
-    const Where w = where(address);
+    // A return address can be the next function or a known trap. The
+    // preceding byte belongs to the call, even at a module boundary.
+    const uptr instruction = (callers & (u64{1} << i)) != 0 ? address - 1 : address;
+    const Where w = where(instruction);
     t.s("  #").d(i).s(i < 10 ? "  " : " ");
     put_location(t, w, address);
     t.s(owner_tag(w.owner));
-    put_name(t, w, address);
+    put_name(t, w, address, instruction);
     sink.line(to, t);
   }
 }

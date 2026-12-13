@@ -374,6 +374,31 @@ TEST(crash_report_names_from_the_tables) {
   const uptr here = known_function();
   const std::optional<u32> start = start_of(here);
   REQUIRE(start.has_value());
+  REQUIRE(*start != 0);
+  REQUIRE(start_of(here - 1) == start);
+  const uptr thunk = reinterpret_cast<uptr>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "BaseThreadInitThunk"));
+  REQUIRE(thunk != 0);
+
+  // The image header stands in for a leaf without unwind data. A single
+  // saved address bounds the walk to #0 and #1, independent of the test's
+  // real stack and the compiler's placement of locals.
+  REQUIRE(!start_of(base).has_value());
+  const auto caller_report = [base](u64 saved) {
+    Fake leaf(0x80000003, base);
+    leaf.context.Rsp = reinterpret_cast<uptr>(&saved);
+    cd::Job job;
+    job.what = "first-chance exception";
+    job.info = &leaf.pointers;
+    job.thread = GetCurrentThreadId();
+    job.stack_low = leaf.context.Rsp;
+    job.stack_high = job.stack_low + sizeof(saved);
+    std::string report;
+    cd::capture_reports(&report);
+    cd::report(job);
+    cd::capture_reports(nullptr);
+    return report;
+  };
+
   crash::set_title_image(base);
   crash::set_known_sites({
       {*start, crash::SiteKind::Function, "tests.known_function"},
@@ -382,8 +407,7 @@ TEST(crash_report_names_from_the_tables) {
   });
   Fake fake(0x80000003, here);
   const std::string out = handled(fake);
-  Fake elsewhere(0x80000003,
-                 reinterpret_cast<uptr>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "BaseThreadInitThunk")));
+  Fake elsewhere(0x80000003, thunk);
   const std::string system = handled(elsewhere);
   // A trap names its own address, and no address after it.
   crash::set_known_sites({
@@ -392,7 +416,19 @@ TEST(crash_report_names_from_the_tables) {
   });
   const std::string at_trap = handled(fake);
   Fake past(0x80000003, here + 1);
+  // This check is for #0. Do not unwind the synthetic context through
+  // unrelated locals (including `here` itself in a debug build).
+  past.context.Rsp = 0;
   const std::string past_trap = handled(past);
+  const std::string to_trap = caller_report(here);
+  // The last instruction of a function can be a call. A saved address
+  // exactly at the next function belongs to the caller immediately below.
+  crash::set_known_sites({
+      {*start - 1, crash::SiteKind::Site, "tests.before_known_function"},
+      {*start, crash::SiteKind::Function, "tests.known_function"},
+  });
+  const std::string to_next = caller_report(base + *start);
+  const std::string to_export = caller_report(thunk);
   crash::set_known_sites({});
   crash::set_title_image(0);
   CHECK(has(at_trap, "  [title]  known cause: tests.trap\n"));
@@ -402,6 +438,18 @@ TEST(crash_report_names_from_the_tables) {
   CHECK(!has(out, "tests.not_a_function"));
   // A system DLL's frame gets the export its function starts at.
   CHECK(has(system, "  [system]  BaseThreadInitThunk+0x0\n"));
+
+  // Only the name lookup steps back. Both displayed offsets still refer
+  // to the address that was saved on the stack.
+  const std::string caller = "  #1  " + rva_text(exe_name(), here - base) + "  [title]  ";
+  CHECK(has(to_trap, caller + rva_text("tests.known_function", here - base - *start) + "\n"));
+  CHECK(!has(to_trap, "tests.trap"));
+  CHECK(!has(to_trap, "  #2  "));
+  CHECK(has(to_next, "  #1  " + rva_text(exe_name(), *start) + "  [title]  "));
+  CHECK(has(to_next, "tests.before_known_function+0x1"));
+  CHECK(!has(to_next, "tests.known_function"));
+  CHECK(has(to_export, "  #1  " + crash::locate(thunk) + "  [system]"));
+  CHECK(!has(to_export, "BaseThreadInitThunk+0x0"));
 }
 
 TEST(crash_report_title_reporter_lines) {

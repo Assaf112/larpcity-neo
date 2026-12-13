@@ -2,6 +2,8 @@
 // that fail where the Rust panics, a sampler's words, an empty container. The
 // modules as a whole are checked against the Rust by `refdiff emit`.
 #include <array>
+#include <bit>
+#include <cmath>
 #include <limits>
 #include <optional>
 #include <span>
@@ -15,6 +17,7 @@
 #include "larp/shader/emit/emit.h"
 #include "larp/shader/emit/exchange.h"
 #include "larp/shader/emit/sampler.h"
+#include "larp/shader/emit/shader.h"
 #include "larp/shader/emit/mesh_link.h"
 
 using namespace larp;
@@ -27,6 +30,46 @@ std::string_view hash_of(std::span<const u8> b, std::array<char, 32>& hex) {
   return {hex.data(), hex.size()};
 }
 }  // namespace
+
+TEST(emit_sdk_buffer_feature_flags) {
+  using namespace larp::shader::emit::shader::flags;
+  constexpr u64 base = kResourceHeap | kRaytracingTier11;
+  constexpr u64 both = base | kRawBuffers;
+  constexpr ct::Binding ray{4, 0, 0, 16};
+  constexpr ct::Binding cbv{2, 0, 0, 13};
+  constexpr ct::Binding raw{7, 0, 1, 11};
+  constexpr ct::Binding structured{5, 0, 2, 12};
+  CHECK(sdk_resource_flags(both, {}) == base);
+  CHECK(sdk_resource_flags(both, std::array{ray, cbv}) == base);
+  CHECK(sdk_resource_flags(both, std::array{ray, raw}) == both);
+  CHECK(sdk_resource_flags(both, std::array{structured}) == both);
+  CHECK(sdk_resource_flags(base, std::array{ray}) == base);
+}
+
+TEST(emit_norm_exact_all_codes) {
+  namespace em = shader::emit;
+  CHECK(em::parse_shader_opt("norm") == (em::parse_shader_opt("combined") | em::kOptNorm));
+  CHECK(!(em::parse_shader_opt("combined") & em::kOptNorm));
+  for (u32 w = 1; w <= 16; ++w) {
+    const auto [scale, correction] = em::norm_factors(w);
+    const u32 top = (1u << w) - 1;
+    for (u32 code = 0; code <= top; ++code) {
+      const f32 x = static_cast<f32>(code) * scale;
+      const double exact = static_cast<double>(x) * correction;
+      const f32 rounded = static_cast<f32>(exact);
+      const auto expected = std::bit_cast<u32>(static_cast<f32>(static_cast<double>(code) / top));
+      const auto matches = [&](double sum) { return std::bit_cast<u32>(static_cast<f32>(sum)) == expected; };
+      REQUIRE(matches(x + exact));
+      REQUIRE(matches(static_cast<double>(x) + rounded));
+      // On a midpoint either rounding of the intermediate must work.
+      if (exact != rounded) {
+        const f32 other = std::nextafter(rounded, exact > rounded ? 1.0f : 0.0f);
+        if (static_cast<double>(other) + rounded == 2.0 * exact)
+          REQUIRE(matches(static_cast<double>(x) + other));
+      }
+    }
+  }
+}
 
 // Independent forward propagation of all banks that could be live on
 // entry. Include cycles, diamonds and paths through empty blocks.
@@ -265,6 +308,71 @@ TEST(emit_bitcode_existing_dx_op) {
   CHECK(m.existing_dx_op(name, f32t, i32t, args) == std::optional<bc::V>(far));
 }
 
+TEST(emit_repeated_declaration_compaction) {
+  for (bool table : {false, true}) {
+    bc::Module m;
+    const auto w = m.int_ty(32), empty = m.void_ty();
+    m.function("main", m.func_ty(empty, {}), std::nullopt, true);
+    const auto output = m.function("dx.op.storeVertexOutput.i32", m.func_ty(empty, {w, w, w}),
+                                   bc::Attr::NoUnwind, false);
+    m.new_block();
+    const auto read = [&](const char* name) {
+      if (table) return m.load(0, m.constant_global(name, m.i32_const(9)));
+      return m.call(0, m.function(name, m.func_ty(w, {}), bc::Attr::ReadNone, false), {});
+    };
+    const auto value = read("used");
+    (void)read("unused");
+    m.call(0, output, {m.i32_const(171), m.i32_const(0), value});
+    m.terminate(0, bc::Term::ret());
+    m.optimise(bc::opt::kDead);
+    CHECK(!m.failed());
+    CHECK(bc::remap_signature(m, std::array{bc::kOmitted}, false));
+    m.optimise(bc::opt::kDead);
+    CHECK(!m.failed());
+    CHECK(m.write().has_value());
+  }
+}
+
+TEST(emit_live_mesh_requires_a_uniform_bounded_prefix) {
+  namespace em = larp::shader::emit;
+  CHECK(em::parse_shader_opt("livemesh") == (em::parse_shader_opt("dense") | em::kOptLiveMesh));
+  CHECK(!(em::parse_shader_opt("dense") & em::kOptLiveMesh));
+  for (int mode = 0; mode <= 7; ++mode) {
+    bc::Module m;
+    const auto w = m.int_ty(32);
+    const auto empty = m.void_ty();
+    m.function("main", m.func_ty(empty, {}), std::nullopt, true);
+    const auto tid = m.function("dx.op.flattenedThreadIdInGroup.i32", m.func_ty(w, {w}), bc::Attr::ReadNone, false);
+    const auto group = m.function("dx.op.groupId.i32", m.func_ty(w, {w, w}), bc::Attr::ReadNone, false);
+    const auto set = m.function("dx.op.setMeshOutputCounts", m.func_ty(empty, {w, w, w}), bc::Attr::NoUnwind, false);
+    const auto emit = m.function("dx.op.emitIndices", m.func_ty(empty, {w, w, w, w, w}), bc::Attr::NoUnwind, false);
+    for (int j = 0; j < 6; ++j) m.new_block();
+    const auto zero = m.i32_const(0), one = m.i32_const(1), cap = m.i32_const(128);
+    const auto flat = m.call(0, tid, {m.i32_const(96)});
+    const auto gid = m.call(0, group, {m.i32_const(94), zero});
+    m.call(0, set, {m.i32_const(168), cap, cap});
+    m.call(0, emit, {m.i32_const(169), flat, zero, zero, zero});
+    const auto packed = m.bin(0, bc::Bin::And, mode == 1 ? flat : gid, m.i32_const(mode == 2 ? 255 : 127));
+    m.terminate(0, bc::Term::br(1));
+    const auto count = m.bin(1, bc::Bin::Add, packed, one);
+    const auto lane = mode == 3 ? m.bin(1, bc::Bin::And, flat, m.i32_const(63)) : flat;
+    const auto active = m.cmp(1, bc::pred::kIugt, count, lane);
+    const auto invalid = m.cmp(1, bc::pred::kEq, count, mode == 4 ? one : zero);
+    m.terminate(1, bc::Term::cond_br(invalid, 2, 3));
+    m.call(2, emit, {m.i32_const(169), flat, zero, zero, zero});
+    m.terminate(2, bc::Term::br(3));
+    const auto skip = m.select(3, active, invalid, m.bool_const(true));
+    m.terminate(3, bc::Term::cond_br(skip, mode == 5 ? 4 : 5, 4));
+    m.call(4, emit, {m.i32_const(169), mode == 6 ? zero : flat, zero, one, one});
+    m.terminate(4, bc::Term::br(5));
+    m.terminate(5, bc::Term::ret());
+    m.optimise(bc::opt::kDead | (mode == 7 ? 0u : em::kOptLiveMesh));
+    CHECK(!m.failed());
+    CHECK(m.term(1) == (mode == 0 ? bc::Term::br(3) : bc::Term::cond_br(invalid, 2, 3)));
+    CHECK(m.write().has_value());
+  }
+}
+
 TEST(emit_fuse_consecutive_branches) {
   for (int mode = 0; mode < 5; ++mode) {
     bc::Module m;
@@ -369,6 +477,70 @@ TEST(emit_defer_values) {
     CHECK(actual == build(mode, false, mode == 0));
     if (mode == 0) CHECK(actual != build(mode, false, false));
   }
+}
+
+TEST(emit_raw_srv_spans) {
+  namespace em = larp::shader::emit;
+  CHECK(em::parse_shader_opt("spans") == (em::parse_shader_opt("dense") | em::kOptReadSpans));
+  CHECK(!(em::parse_shader_opt("dense") & em::kOptReadSpans));
+  const auto build = [](unsigned mode, bool enable) {
+    bc::Module m;
+    const auto w = m.int_ty(32), empty = m.void_ty();
+    const auto result = m.named_struct("words", {w, w, w, w});
+    const auto props = m.named_struct("properties", {w, w});
+    m.function("main", m.func_ty(empty, {}), std::nullopt, true);
+    const auto input = m.function("input", m.func_ty(w, {}), bc::Attr::ReadNone, false);
+    const auto annotate = m.function("dx.op.annotateHandle", m.func_ty(w, {w, w, props}), bc::Attr::ReadNone, false);
+    const auto clamp = m.function("dx.op.binary.i32", m.func_ty(w, {w, w, w}), bc::Attr::ReadNone, false);
+    const auto read = m.function("dx.op.rawBufferLoad.f32",
+        m.func_ty(result, {w, w, w, w, m.int_ty(8), w}), bc::Attr::ReadOnly, false);
+    const auto output = m.function("output", m.func_ty(empty, {w}), bc::Attr::NoUnwind, false);
+    m.new_block();
+    const auto x = m.call(0, input, {});
+    const auto k = [&](u32 n) { return m.i32_const(n); };
+    const auto flags = m.aggregate(props, std::array{k(mode == 1 ? 4107 : 11), k(0)});
+    const auto handle = m.call(0, annotate, {k(216), x, flags});
+    const bool loop = mode >= 9;
+    const usize block = loop ? m.new_block() : 0;
+    if (loop) m.terminate(0, bc::Term::br(block));
+    const auto index = loop ? m.phi(block, w) : mode == 2 ? x : m.bin(block, bc::Bin::LShr, x, k(16));
+    const auto trip = loop ? m.phi(block, w) : x;
+    const auto base = m.bin(block, bc::Bin::Mul, index, k(mode == 3 ? 1581 : 1580));
+    bc::V words[4]{};
+    for (u32 i = 0; i < 4; ++i) {
+      const auto off = m.bin(block, bc::Bin::Add, base, k(392 + (mode == 4 ? 8 : 4) * i));
+      const auto bias = k(mode == 5 ? i * 4 + 4 : 4);
+      const auto sum = m.bin(block, bc::Bin::Add, off, bias);
+      const auto addr = m.call(block, clamp, {k(39), off, sum});
+      if (enable && mode != 6) m.note_view_address(addr, off, bias);
+      const auto bounded = m.call(block, clamp, {k(40), addr, k(0x7fffffc0)});
+      const auto r = m.call(block, read, {k(139), handle, bounded, m.undef(w), m.i8_const(1), k(4)});
+      words[i] = m.extract(block, r, 0);
+      if (mode == 7) m.call(block, output, {words[i]});
+      if (mode == 8) m.call(block, output, {m.extract(block, r, 1)});
+    }
+    for (auto v : words) m.call(block, output, {v});
+    if (loop) {
+      const auto next = m.bin(block, bc::Bin::Add, index, k(mode == 10 ? 2 : 1));
+      const auto tick = m.bin(block, bc::Bin::Add, trip, k(1));
+      m.set_phi(index, {{k(mode == 11 ? 1 : 0), 0}, {next, block}});
+      m.set_phi(trip, {{k(0), 0}, {tick, block}});
+      const auto limit = m.cmp(block, bc::pred::kIuge, tick, mode == 12 ? x : k(256));
+      const auto other = m.cmp(block, bc::pred::kEq, x, next);
+      const auto stop = m.bin(block, mode == 13 ? bc::Bin::And : bc::Bin::Or, limit, other);
+      const usize end = m.new_block();
+      m.terminate(block, bc::Term::cond_br(stop, end, block));
+      m.terminate(end, bc::Term::ret());
+    } else {
+      m.terminate(0, bc::Term::ret());
+    }
+    m.optimise(bc::opt::kModule | (enable ? em::kOptReadSpans : 0u));
+    return m.write().value();
+  };
+  CHECK(build(0, true).size() < build(0, false).size());
+  CHECK(build(9, true).size() < build(9, false).size());
+  for (unsigned mode = 1; mode <= 13; ++mode)
+    if (mode != 9) CHECK(build(mode, true) == build(mode, false));
 }
 
 TEST(emit_dynamic_smem_ranges) {
@@ -489,6 +661,80 @@ TEST(emit_share_masked_guards) {
       CHECK(make(false, true, true) == make(false, false, true));
     }
   }
+}
+
+TEST(emit_saturate_zero_guards) {
+  namespace em = shader::emit;
+  CHECK(em::parse_shader_opt("saturate") == (em::parse_shader_opt("joined") | em::kOptSaturate));
+  CHECK(!(em::parse_shader_opt("joined") & em::kOptSaturate));
+  const auto build = [](u32 opcode, bool both, bool extra, bool enabled, bool omit) {
+    bc::Module m;
+    const auto fp = m.float_ty(), word = m.int_ty(32), empty = m.void_ty();
+    m.function("main", m.func_ty(empty, {}), std::nullopt, true);
+    const auto input = m.function("input", m.func_ty(fp, {}), bc::Attr::NoUnwind, false);
+    const auto output = m.function("output", m.func_ty(empty, {fp}), bc::Attr::NoUnwind, false);
+    const auto unary = m.function("dx.op.unary.f32", m.func_ty(fp, {word, fp}), bc::Attr::ReadNone, false);
+    const auto b = m.new_block();
+    const auto x = m.call(b, input, {}), y = m.call(b, input, {}), z = m.f32_const(0);
+    const auto a = m.cmp(b, bc::pred::kOeq, x, z), c = m.cmp(b, bc::pred::kOeq, z, y);
+    const auto guard = both ? m.bin(b, bc::Bin::Or, c, a) : a;
+    const auto product = m.bin(b, bc::Bin::Mul, x, y);
+    const auto selected = m.select(b, guard, z, product);
+    if (extra) m.call(b, output, {selected});
+    const auto result = m.call(b, unary, {m.i32_const(opcode), omit ? product : selected});
+    m.call(b, output, {result});
+    m.terminate(b, bc::Term::ret());
+    m.optimise(bc::opt::kModule | em::kOptZeroPair | (enabled ? em::kOptSaturate : 0u));
+    return m.write();
+  };
+  for (bool extra : {false, true}) {
+    const auto actual = build(7, true, extra, true, false);
+    REQUIRE(actual.has_value());
+    CHECK(actual == build(7, true, extra, false, true));
+    CHECK(actual != build(7, true, extra, false, false));
+    CHECK(build(7, false, extra, true, false) == build(7, false, extra, false, false));
+    CHECK(build(6, true, extra, true, false) == build(6, true, extra, false, false));
+  }
+}
+
+TEST(emit_scaled_zero_guards) {
+  namespace em = shader::emit;
+  CHECK(em::parse_shader_opt("joined") == (em::parse_shader_opt("scaled") | em::kOptJoined));
+  CHECK(!(em::parse_shader_opt("scaled") & em::kOptJoined));
+  CHECK(em::parse_shader_opt("scaled") == (em::parse_shader_opt("spans") | em::kOptScaled));
+  CHECK(!(em::parse_shader_opt("spans") & em::kOptScaled));
+  const auto build = [](u32 bits, bool sign, int mode, bool enabled, bool omit) {
+    bc::Module m;
+    const auto fp = m.float_ty(), word = m.int_ty(32), empty = m.void_ty();
+    m.function("main", m.func_ty(empty, {}), std::nullopt, true);
+    const auto input = m.function("input", m.func_ty(word, {}), bc::Attr::NoUnwind, false);
+    const auto output = m.function("output", m.func_ty(empty, {fp}), bc::Attr::NoUnwind, false);
+    const auto b = m.new_block();
+    const auto x = m.cast(b, sign ? bc::Cast::SiToFp : bc::Cast::UiToFp, m.call(b, input, {}), fp);
+    const auto y = m.cast(b, bc::Cast::UiToFp, m.call(b, input, {}), fp);
+    const auto zero = m.f32_const(0), k = m.f32_const(bits);
+    const auto eq = [&](bc::V v) { return m.cmp(b, bc::pred::kOeq, v, zero); };
+    const auto factor = mode == 0 ? k : m.bin(b, bc::Bin::Mul, k, y);
+    const auto product = m.bin(b, bc::Bin::Mul, x, factor);
+    auto guard = eq(mode == 2 ? y : x);
+    if (mode != 0) guard = m.bin(b, bc::Bin::Or, eq(factor), guard);
+    m.call(b, output, {omit ? product : m.select(b, guard, zero, product)});
+    m.terminate(b, bc::Term::ret());
+    m.optimise(bc::opt::kModule | em::kOptZeroPair | (enabled ? em::kOptScaled : 0u));
+    return m.write();
+  };
+  for (bool sign : {false, true}) {
+    for (int mode : {0, 1, 2}) {
+      const auto result = build(0x3b808081u, sign, mode, true, false);
+      REQUIRE(result.has_value());
+      const bool removed = mode == 0 || (mode == 1 && !sign);
+      CHECK(result == build(0x3b808081u, sign, mode, false, removed));
+      CHECK(result != build(0x3b808081u, sign, mode, false, !removed));
+    }
+  }
+  for (u32 k : {0x80000000u, 1u, 0xbf800000u, 0x7f800000u, 0x7fc00000u})
+    CHECK(build(k, false, 0, true, false) == build(k, false, 0, false, false));
+  CHECK(build(0x7f7fffffu, false, 1, true, false) == build(0x7f7fffffu, false, 1, false, false));
 }
 
 TEST(emit_legacy_zero_pairs) {

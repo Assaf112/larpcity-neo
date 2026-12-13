@@ -527,9 +527,11 @@ larp_library(larp_hle
   src/hle/modules/gameinput/stats.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/gameinput/mouse_win.cpp>
   src/hle/modules/gameinput/controls.cpp
+  src/hle/modules/gameinput/actions.cpp
   src/hle/modules/gameinput/bound_keys.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/mapmouse_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/mousehook_win.cpp>
+  $<$<PLATFORM_ID:Windows>:src/hle/vehicle_win.cpp>
   src/hle/inputnames.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/media_win.cpp>
   src/hle/rainrange.cpp
@@ -559,6 +561,13 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/settings_win.cpp>
 )
 target_link_libraries(larp_hle PUBLIC larp_loader larp_pe larp_core larp_game larp_formats)
+
+# Keep the editable profile and the fallback embedded in the binary identical.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/config/controls.ini")
+file(READ "${PROJECT_SOURCE_DIR}/config/controls.ini" LARP_NEO_CONTROLS)
+file(CONFIGURE OUTPUT "${PROJECT_BINARY_DIR}/generated/neo_controls.inc"
+     CONTENT [=[R"NEO_INI(@LARP_NEO_CONTROLS@)NEO_INI"]=] @ONLY)
+target_include_directories(larp_hle PRIVATE "${PROJECT_BINARY_DIR}/generated")
 
 # larp: the command-line front end (`run`, `config`). apps/larp/gpu.cpp is the
 # one place the GPU layer behind the runtime is chosen.
@@ -696,6 +705,7 @@ if(LARP_TESTS)
     tests/unit/hle/hle6a_test.cpp
     tests/unit/hle/hle6b_test.cpp
     tests/unit/hle/input_release_test.cpp
+    tests/unit/hle/vehicle_test.cpp
     tests/unit/hle/hle7_test.cpp
     tests/unit/hle/hle8_test.cpp
     tests/unit/hle/xmem_release_test.cpp
@@ -730,6 +740,7 @@ if(LARP_TESTS)
     tests/unit/shader/structure_test.cpp
     tests/unit/shader/resource_test.cpp
     tests/unit/shader/emit_test.cpp
+    tests/unit/shader/opt_soundness_test.cpp
     tests/unit/shader/translation_options_test.cpp
     tests/unit/pe/image_test.cpp
     tests/unit/formats/bcpack_test.cpp
@@ -820,6 +831,7 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_memory_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_ready_test.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/gpu/rt_decode_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_map_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_show_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_jobs_test.cpp)
@@ -856,6 +868,7 @@ if(LARP_TESTS)
     tests/unit/gpu/ffx_test.cpp
     )  # larp_unit: presentation
   target_sources(larp_unit PRIVATE tests/unit/gpu/finals_test.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/gpu/streamed_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/pager_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/poolheap_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/heapfeed_test.cpp)
@@ -2024,6 +2037,13 @@ if(LARP_TESTS)
   add_test(NAME refdiff_crash_pure COMMAND ${CMAKE_COMMAND}
     -DREFDIFF=$<TARGET_FILE:refdiff> -DMODE=crash-pure "-DARGS=\"${PROJECT_SOURCE_DIR}/tests/unit/loader_clwb_corpus.bin\""
     -DOUT=${PROJECT_BINARY_DIR}/clwb_out.txt -DGOLDEN=${PROJECT_SOURCE_DIR}/tests/unit/loader_clwb_golden.txt
+    -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffGolden.cmake)
+  # larp-hle vehicle.rs (the seat, the cinematic camera, the weapon, the auto-centre's hold on built memory) vs
+  # the Rust: 2,000 of 40,000 cases (tools/refdiff_input.cpp, refdiff-rs src/input_vehicle.rs).
+  target_sources(refdiff PRIVATE tools/refdiff_input.cpp)
+  add_test(NAME refdiff_input_vehicle COMMAND ${CMAKE_COMMAND}
+    -DREFDIFF=$<TARGET_FILE:refdiff> -DMODE=input-vehicle -DARGS=2000
+    -DOUT=${PROJECT_BINARY_DIR}/input_vehicle_out.txt -DGOLDEN=${PROJECT_SOURCE_DIR}/tests/unit/input_vehicle_golden.txt
     -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffGolden.cmake)
   # Every larp-game table and lookup, printed as Rust's {:?} (refdiff-rs game-dump).
   add_test(NAME refdiff_game_dump COMMAND ${CMAKE_COMMAND}

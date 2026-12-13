@@ -486,12 +486,10 @@ void Shader::kill_by_quad_mask(usize block, usize position, V mask) {
 }
 
 std::vector<u8> Shader::finish() {
-  if (link_request != nullptr) {
-    if (link_request->pixel ? !pixel : !mesh.has_value()) return {};
-    if (!specialize(*link_request, m, pixel ? inputs : outputs)) return {};
-    if (mesh && container::mesh_output_bytes(outputs, prims, mesh->max_vertices, mesh->max_primitives) >
-                    container::kMeshOutputLimit) return {};
-  }
+  // Pixel reads must still be checked before dead code elimination.
+  const bool link_mesh_outputs = link_request && !link_request->pixel;
+  if (link_request && link_request->pixel && (!pixel || !specialize(*link_request, m, inputs))) return {};
+  if (link_mesh_outputs && !mesh) return {};
   const bool sdk = translation_options().sdk_layout;
   if (sdk && pixel) {
     // A packed row must have a single interpolation mode. Unread
@@ -511,9 +509,20 @@ std::vector<u8> Shader::finish() {
   // The clean-up, before anything is declared about the code: a feature whose
   // last use it removed must not be declared (the validator compares the
   // flags with what the code uses).
-  const u32 passes = shader_opt() & (kOptModule | kOptFuse | kOptGuards | kOptZeroPair | kOptLoopTables | kOptDynamicSmem | kOptDefer);
+  u32 passes = shader_opt() & (kOptModule | kOptFuse | kOptGuards | kOptZeroPair | kOptLoopTables | kOptDynamicSmem | kOptDefer | kOptReadSpans | kOptScaled);
+  if (host_nvidia()) passes |= shader_opt() & kOptSaturate;
+  if (mesh && threads && product(*threads) == 128 && mesh->max_vertices == 128 &&
+      mesh->max_primitives == 128 && prims.empty()) passes |= shader_opt() & kOptLiveMesh;
+  if (passes != 0) m.optimise(passes);
+  if (link_mesh_outputs) {
+    // Keep the original uses through arithmetic optimization. Removing a
+    // store earlier can change signed-zero decisions for surviving outputs.
+    if (!specialize(*link_request, m, outputs)) return {};
+    if (container::mesh_output_bytes(outputs, prims, mesh->max_vertices, mesh->max_primitives) >
+        container::kMeshOutputLimit) return {};
+    if (passes & kOptDead) m.optimise(kOptDead);
+  }
   if (passes != 0) {
-    m.optimise(passes);
     const auto used = m.usage();
     const std::pair<u64, bool> table[] = {
         {flags::kWaveOps, used.wave_ops},
@@ -723,6 +732,7 @@ std::vector<u8> Shader::finish() {
   if (pixel && std::any_of(outputs.begin(), outputs.end(), [](const SigElement& o) { return o.kind == 20; })) {
     flags |= flags::kStencilRef;
   }
+  if (sdk) flags = flags::sdk_resource_flags(flags, bindings);
   // Entry properties: shader flags (tag 0), geometry state (1), thread-group
   // size (4), wave size (11).
   std::vector<Md> props;

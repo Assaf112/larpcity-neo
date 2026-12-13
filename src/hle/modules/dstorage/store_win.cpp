@@ -264,13 +264,13 @@ std::optional<Files> load(Store& store, const Path& dir) {
   return files;
 }
 
-enum class WriteOutcome : u8 { Stored, Duplicate, OverCap, Oversized, Failed };
+enum class WriteOutcome : u8 { Stored, Duplicate, OverCap, LowSpace, Oversized, Failed };
 
 // Appends one entry to `files` and publishes it into the store's index;
 // `write_buf` is reused across calls (no allocation per entry, and a small
 // payload goes out in one write with its record's head).
 WriteOutcome append_entry(Store& store, Files& files, const Key& key, std::string_view path, std::span<const u8> bytes,
-                          std::vector<u8>& write_buf) {
+                          std::vector<u8>& write_buf, detail::Room* room = nullptr) {
   {
     std::shared_lock lock(store.index_mu);
     if (store.index.contains(key)) return WriteOutcome::Duplicate;
@@ -280,6 +280,17 @@ WriteOutcome append_entry(Store& store, Files& files, const Key& key, std::strin
   const Loc loc{files.data_end, static_cast<u32>(path.size()), static_cast<u32>(bytes.size()), crc32(0, bytes)};
   const u64 end = files.data_end + loc.record_len();
   if (end < files.data_end || end > store.cap) return WriteOutcome::OverCap;
+  // Check after the duplicate and size filters. A cache hit needs no disk space.
+  if (room != nullptr) {
+    const auto available = [&]() -> std::optional<u64> {
+      ULARGE_INTEGER free{};
+      if (!::GetDiskFreeSpaceExW(store.data.parent_path().c_str(), &free, nullptr, nullptr)) return std::nullopt;
+      return free.QuadPart;
+    };
+    if (files.index_end > ~u64{0} - files.data_end ||
+        !room->allows(files.data_end + files.index_end, loc.record_len() + kIndexRecord, available))
+      return WriteOutcome::LowSpace;
+  }
   const usize head_len = kRecordHead + path.size();
   const bool merge = bytes.size() <= kWriteMergeMax;
   write_buf.clear();
@@ -320,6 +331,14 @@ WriteOutcome append_entry(Store& store, Files& files, const Key& key, std::strin
 // first, then its index record, then makes it visible. Stops after a write
 // error, so entries enqueued late neither overwrite anything nor fill the log.
 void write(Store& store, Files files) {
+  detail::Room room;
+  const auto stop_writing = [&store] {
+    std::lock_guard lock(store.queue_mu);
+    g_writing.store(false, std::memory_order_release);
+    store.queue.clear();
+    store.writing_one = false;
+    store.idle.notify_all();
+  };
   std::vector<u8> write_buf;
   for (;;) {
     std::optional<Entry> taken;
@@ -341,12 +360,20 @@ void write(Store& store, Files files) {
       store.writing_one = true;
     }
     const Entry& entry = *taken;
-    switch (append_entry(store, files, entry.key, entry.path, entry.bytes.bytes(), write_buf)) {
+    switch (append_entry(store, files, entry.key, entry.path, entry.bytes.bytes(), write_buf, &room)) {
       case WriteOutcome::Stored:
         break;
       case WriteOutcome::Duplicate:
         g_duplicates.fetch_add(1, std::memory_order_relaxed);
         break;
+      case WriteOutcome::LowSpace:
+        if (!g_full.exchange(true, std::memory_order_relaxed))
+          LARP_LOG(Warn, "dstorage", "cache writes stopped because free disk space is low or unknown",
+                   log_arg("keep_free_gib", detail::kKeepFree >> 30));
+        g_over_cap.fetch_add(1, std::memory_order_relaxed);
+        taken.reset();
+        stop_writing();
+        return;
       case WriteOutcome::OverCap:
         if (!g_full.exchange(true, std::memory_order_relaxed))
           LARP_LOG(Debug, "dstorage",
@@ -361,11 +388,7 @@ void write(Store& store, Files files) {
         LARP_LOG(Warn, "dstorage", "dstorage store: a write failed; nothing more is stored in this run",
                  log_arg("os", static_cast<u32>(GetLastError())));
         taken.reset();
-        std::lock_guard lock(store.queue_mu);
-        g_writing.store(false, std::memory_order_release);
-        store.queue.clear();
-        store.writing_one = false;
-        store.idle.notify_all();
+        stop_writing();
         return;
       }
     }
@@ -513,6 +536,7 @@ Private::Outcome Private::append(const FileId& file, const Request& request, std
   switch (append_entry(impl_->store, *impl_->files, key_of(file, request), file.path, payload, impl_->write_buf)) {
     case WriteOutcome::Stored: return Outcome::Stored;
     case WriteOutcome::Duplicate: return Outcome::Duplicate;
+    case WriteOutcome::LowSpace:
     case WriteOutcome::OverCap: return Outcome::OverCap;
     case WriteOutcome::Oversized: return Outcome::Oversized;
     case WriteOutcome::Failed: break;
@@ -623,6 +647,20 @@ bool check() noexcept {
 #endif
 }
 
+// No writer will consume the queue after a failed open. Close the gate
+// under the same lock as put(), then release the pending bytes outside it.
+static void fail_open() {
+  if (g_store != nullptr) {
+    std::deque<Entry> dropped;
+    std::lock_guard lock(g_store->queue_mu);
+    g_writing.store(false, std::memory_order_release);
+    dropped.swap(g_store->queue);
+  } else {
+    g_writing.store(false, std::memory_order_release);
+  }
+  g_state.store(kFailed, std::memory_order_release);
+}
+
 void open(const Path& dir) {
   bool first = false;
   std::call_once(g_once, [&] { first = true; });
@@ -643,16 +681,18 @@ void open(const Path& dir) {
       g_state.store(kReady, std::memory_order_release);
       write(*g_store, std::move(*files));
     } else {
-      g_state.store(kFailed, std::memory_order_release);
+      // The error of the failed open, before fail_open() takes a lock and may change it.
+      const DWORD os = GetLastError();
+      fail_open();
       LARP_LOG(Warn, "dstorage", "dstorage store: cannot be opened; nothing is stored or served",
-               log_arg("dir", start->dir.string()), log_arg("os", static_cast<u32>(GetLastError())));
+               log_arg("dir", start->dir.string()), log_arg("os", static_cast<u32>(os)));
     }
     return 0;
   };
   const HANDLE t = CreateThread(nullptr, 0, static_cast<LPTHREAD_START_ROUTINE>(body), start, 0, nullptr);
   if (t == nullptr) {
     delete start;
-    g_state.store(kFailed, std::memory_order_release);
+    fail_open();
     return;
   }
   CloseHandle(t);

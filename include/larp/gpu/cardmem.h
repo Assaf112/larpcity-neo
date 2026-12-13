@@ -164,11 +164,15 @@ inline constexpr u64 kShareUnder = u64{10} << 30;
   return Figures{asked == 0 ? system : (system < asked ? system : asked), system, used};
 }
 // may_grow's and may_place's rules on figures.
+// Check remaining headroom one term at a time. Summing unsigned byte counts can wrap before the comparison.
+[[nodiscard]] constexpr bool within_limit(u64 used, u64 pending, u64 bytes, u64 limit) noexcept {
+  return used <= limit && pending <= limit - used && bytes <= limit - used - pending;
+}
 [[nodiscard]] constexpr bool may_grow_by(const Figures& f, u64 grown, u64 bytes) noexcept {
-  return f.used + grown + bytes <= f.target();
+  return within_limit(f.used, grown, bytes, f.target());
 }
 [[nodiscard]] constexpr bool may_place_by(const Figures& f, u64 placed_since, u64 bytes) noexcept {
-  return f.used + placed_since + bytes <= f.budget / 10 * 8;
+  return within_limit(f.used, placed_since, bytes, f.budget / 10 * 8);
 }
 // line()'s text: `blocks` is texheap::blocks(), `c` the counts taken.
 [[nodiscard]] std::string line_text(const std::optional<Figures>& figures, const hostmem::Account& a, u64 kept,

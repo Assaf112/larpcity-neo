@@ -31,6 +31,7 @@
 
 #include "larp/core/hash.h"
 #include "larp/core/log.h"
+#include "larp/core/pipeline_note.h"
 #include "larp/core/prof.h"
 #include "larp/gpu/neo_blobs.h"
 #include "larp/gpu/pipeline_parts.h"
@@ -787,6 +788,8 @@ Hresult detail::pipeline_in(const Store* run, std::string_view entry, std::strin
       {
         const Call call("load", entry);
         LARP_ZONE("pipeline: load");
+        const crash::PipelineScope scope(kind_name == "compute" ? "compute cached" :
+                                         kind_name == "mesh" ? "mesh cached" : "graphics cached", t_label);
         hr = create(on_file.blob.get(), out);
       }
       if (hr >= 0 && *out != nullptr) {
@@ -834,6 +837,8 @@ Hresult detail::pipeline_in(const Store* run, std::string_view entry, std::strin
   {
     const Call call("make", entry);
     LARP_ZONE("pipeline: create");
+    const crash::PipelineScope scope(kind_name == "compute" ? "compute fresh" :
+                                     kind_name == "mesh" ? "mesh fresh" : "graphics fresh", t_label);
     hr = create(nullptr, out);
   }
   if (hr < 0 || *out == nullptr) {

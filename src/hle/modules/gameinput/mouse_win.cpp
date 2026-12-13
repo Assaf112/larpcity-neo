@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -27,6 +28,7 @@
 #include "larp/core/platform.h"
 #include "larp/hle/mapmouse.h"
 #include "larp/hle/modules/gameinput.h"
+#include "larp/hle/modules/gameinput/actions.h"
 #include "larp/hle/modules/gameinput/controls.h"
 #include "larp/hle/mousehook.h"
 #include "larp/hle/runtime.h"
@@ -105,6 +107,10 @@ constexpr u64 sat_sub(u64 a, u64 b) noexcept { return a > b ? a - b : 0; }
 std::atomic<i32> g_raw_dx{0};
 std::atomic<i32> g_raw_dy{0};
 std::atomic<i32> g_wheel_accum{0};
+// Low bits are held, high bits were pressed since the last poll. A down
+// and up delivered in one window-message burst still reach one poll.
+constexpr u32 kPressedShift = 16;
+constexpr u32 kHeld = (1u << kPressedShift) - 1;
 std::atomic<u32> g_mouse_buttons{0};
 std::atomic<bool> g_captured{false};
 std::mutex g_raw_input_mutex;
@@ -116,6 +122,8 @@ std::atomic<bool> g_live_enabled{true};
 std::atomic<bool> g_rebind_capturing{false};
 std::atomic<u8> g_rebind_mouse_vk{0};
 std::atomic<u64> g_config_rev{0};
+/// The window and poll threads invalidate pending shortcuts without sharing their state.
+std::atomic<u64> g_action_epoch{0};
 std::atomic<u32> g_sens_bits{0};
 std::atomic<bool> g_invert_y{false};
 std::atomic<bool> g_wheel_invert{false};
@@ -152,12 +160,8 @@ std::atomic<bool> g_flight_mouse{false};
 /// F5: on-foot bindings in a vehicle's seat too.
 std::atomic<bool> g_force_on_foot{false};
 
-struct DragSticks {
-  std::optional<std::pair<float, float>> left;
-  std::optional<std::pair<float, float>> right;
-};
 std::mutex g_drag_mutex;
-DragSticks g_drag;
+detail::DragSticks g_drag;
 
 std::mutex g_look_mutex;
 detail::LookFilter g_look_filter;
@@ -192,6 +196,7 @@ void sync_atomics(const LiveStore& s) {
   g_lmb_melee.store(c.lmb_melee, std::memory_order_relaxed);
   g_ads_sens_bits.store(std::bit_cast<u32>(c.ads_sensitivity), std::memory_order_relaxed);
   g_walk_scale_bits.store(std::bit_cast<u32>(c.walk_scale), std::memory_order_relaxed);
+  g_action_epoch.fetch_add(1, std::memory_order_relaxed);
   g_config_rev.fetch_add(1, std::memory_order_release);
   g_store_init.store(true, std::memory_order_release);
 }
@@ -227,9 +232,8 @@ controls::Controls read_controls() {
     if (!t.empty()) asked = Path(std::u8string(t.begin(), t.end()));
   }
   const std::vector<Path> places = controls::candidates(asked, exe, cwd, runtime::title().settings_file());
-  controls::Entries entries;
+  std::optional<controls::Entries> entries;
   std::string tried;
-  bool found = false;
   for (const Path& place : places) {
     if (!tried.empty()) tried += "; ";
     tried += path_text(place);
@@ -237,17 +241,14 @@ controls::Controls read_controls() {
     if (const auto bytes = read_bytes(place)) {
       entries = controls::parse_ini(controls::decode(*bytes));
       log_text(Level::Info, kModule,
-               std::format("loaded custom controls.ini path={} entries={}", path_text(place), entries.size()));
-      found = true;
+               std::format("loaded custom controls.ini path={} entries={}", path_text(place), entries->size()));
       break;
     }
   }
-  if (!found) {
-    log_text(Level::Warn, kModule,
-             std::format("no controls.ini found (default keybinds in use). To customise keys, copy "
-                         "controls.example.ini to controls.ini in your Larp folder (next to options.ini), or set "
-                         "LARP_CONTROLS_INI to its full path searched={}",
-                         tried));
+  if (!entries) {
+    log_text(Level::Info, kModule,
+             std::format("using the built-in Neo keyboard and mouse layout. To override it, put controls.ini "
+                         "next to options.ini or set LARP_CONTROLS_INI. searched={}", tried));
   }
   controls::Env env;
   env.controls = env_either(L"LARP_CONTROLS", L"DARNER_CONTROLS");
@@ -262,7 +263,8 @@ controls::Controls read_controls() {
   env.walk_scale = env_text(L"LARP_WALK_SCALE");
   env.flight_mouse = env_text(L"LARP_FLIGHT_MOUSE");
   env.stick_drag_range = env_text(L"LARP_STICK_DRAG_RANGE");
-  controls::Controls c = controls::resolve(std::move(entries), env);
+  controls::Controls c = controls::resolve_startup(std::move(entries), env);
+  for (const auto& warning : c.warnings) log_text(Level::Warn, kModule, "controls.ini: " + warning);
   const Bindings& b = c.keys;
   if (c.lmb_melee || c.ads_sensitivity != 1.0f || !b.walk.empty()) {
     log_text(Level::Info, kModule,
@@ -275,17 +277,6 @@ controls::Controls read_controls() {
                          "right_stick_drag={} stick_drag_range={} flight_keys={} flight_mouse={}",
                          names_of(b.left_drag), names_of(b.right_drag), c.drag_range, b.flight.any(),
                          c.flight_mouse));
-  }
-  if (!c.not_applied.empty()) {
-    std::string what;
-    for (const std::string& name : c.not_applied) {
-      if (!what.empty()) what += "; ";
-      what += name;
-    }
-    log_text(Level::Warn, kModule,
-             std::format("controls.ini: read but without effect in this build (the seat and weapon reads of the "
-                         "released build are not ported): {}",
-                         what));
   }
   log_text(Level::Info, kModule,
            std::format("mouse & keyboard config ready sensitivity={} invert_y={} wheel_invert={} binds={} "
@@ -529,6 +520,8 @@ bool set_capture_of(uptr target, bool capture) {
       log_text(Level::Debug, kModule,
                std::format("mouse: captured for camera look (centre-locked) hwnd={:#x}", target));
     } else if (prev_hwnd != target) {
+      g_mouse_buttons.store(0, std::memory_order_relaxed);
+      discard_motion();
       os_clip_center(target);
       // `ShowCursor` keeps a display count per thread: hide once on this
       // thread (or hand the ownership over on the same thread without a
@@ -592,7 +585,31 @@ bool key_held(std::span<const KeyState> keys, u8 vk) noexcept {
   }
 }
 
+bool is_alt_system_chord(std::span<const KeyState> keys) noexcept {
+  return keys.size() >= 2 && key_held(keys, 0x12) &&
+         (key_held(keys, 0x0D) || key_held(keys, 0x09) || key_held(keys, 0x73));
+}
+
+static constexpr u8 chord_bit(u8 vk) noexcept {
+  constexpr u8 keys[] = {0x12, 0xA4, 0xA5, 0x0D, 0x09, 0x73};
+  for (usize i = 0; i < std::size(keys); ++i) {
+    if (vk == keys[i]) return static_cast<u8>(1u << i);
+  }
+  return 0;
+}
+
+bool AltChords::filter(std::vector<KeyState>& keys) noexcept {
+  const bool chord = is_alt_system_chord(keys);
+  if (!chord && !held) return false;
+  u8 down = 0;
+  for (const KeyState& k : keys) down |= chord_bit(k.virtual_key);
+  held = chord ? down : static_cast<u8>(held & down);
+  std::erase_if(keys, [&](const KeyState& k) { return (held & chord_bit(k.virtual_key)) != 0; });
+  return chord;
+}
+
 bool bound_vk_held(std::span<const KeyState> keys, u32 mb, u8 vk) noexcept {
+  if (keys.size() >= 2 && chord_bit(vk) && is_alt_system_chord(keys)) return false;
   switch (vk) {
     case 0x01: return (mb & BUTTON_LEFT) != 0;
     case 0x02: return (mb & BUTTON_RIGHT) != 0;
@@ -601,6 +618,20 @@ bool bound_vk_held(std::span<const KeyState> keys, u32 mb, u8 vk) noexcept {
     case 0x06: return (mb & BUTTON_X2) != 0;
     default: return key_held(keys, vk);
   }
+}
+
+StickHolds mouse_stick_holds(const Bindings& cfg, std::span<const KeyState> keys, u32 mb, bool direct_active,
+                             bool captured, bool map_open) noexcept {
+  const bool alt_chord = is_alt_system_chord(keys);
+  StickHolds h;
+  h.right_stick_mouse = direct_active && captured && !alt_chord && cfg.right_stick_mouse != 0 &&
+                        bound_vk_held(keys, mb, cfg.right_stick_mouse);
+  // Puzzle drag: while held the mouse places that stick, and it stays where
+  // the mouse leaves it.
+  const bool drag_ok = captured && !map_open && !alt_chord;
+  h.left_drag = drag_ok && any_bound_vk_held(keys, mb, cfg.left_drag);
+  h.right_drag = drag_ok && any_bound_vk_held(keys, mb, cfg.right_drag);
+  return h;
 }
 
 bool any_bound_vk_held(std::span<const KeyState> keys, u32 mb, std::span<const u8> vks) noexcept {
@@ -698,7 +729,12 @@ bool contains(const std::vector<u8>& vks, u8 vk) noexcept { return std::find(vks
 }  // namespace
 
 u32 eval_buttons(const Bindings& cfg, std::span<const KeyState> keys, u32 mb, bool driving, bool cinematic,
-                 bool direct_active) noexcept {
+                 bool direct_active, bool flying) noexcept {
+  // A pilot's bindings take priority. Check only held keys, without copying
+  // and filtering all the profile's vectors on every input poll.
+  const auto pressed = [&](u8 vk) {
+    return bound_vk_held(keys, mb, vk) && !(flying && cfg.flight.claims(vk));
+  };
   // Horn / radio / headlights keys act only at the wheel; their on-foot
   // action stays on foot.
   const bool in_vehicle = driving;
@@ -713,7 +749,7 @@ u32 eval_buttons(const Bindings& cfg, std::span<const KeyState> keys, u32 mb, bo
   u32 buttons = 0;
   for (const auto& [vk, bit] : cfg.buttons) {
     if (!(driving && lean_key(vk)) && !(handbrake_active && vk == cfg.handbrake) &&
-        !(in_vehicle && vehicle_key(vk)) && bound_vk_held(keys, mb, vk)) {
+        !(in_vehicle && vehicle_key(vk)) && pressed(vk)) {
       buttons |= bit;
     }
   }
@@ -724,16 +760,17 @@ u32 eval_buttons(const Bindings& cfg, std::span<const KeyState> keys, u32 mb, bo
     if (any_bound_vk_held(keys, mb, cfg.headlights)) buttons |= X;
   }
   if (handbrake_active && bound_vk_held(keys, mb, cfg.handbrake)) buttons |= A;
-  if (any_bound_vk_held(keys, mb, cfg.focus)) buttons |= LEFT_STICK | RIGHT_STICK;
+  if (std::ranges::any_of(cfg.focus, pressed)) buttons |= LEFT_STICK | RIGHT_STICK;
   const auto mouse_claimed = [&](u8 vk) {
+    if (flying && cfg.flight.claims(vk)) return true;
     for (const auto& [k, bit] : cfg.buttons) {
       (void)bit;
       if (k == vk) return true;
     }
     return contains(cfg.focus, vk) || (handbrake_active && cfg.handbrake == vk) ||
            (direct_active && cfg.right_stick_mouse == vk) || cfg.left_trigger == vk || cfg.right_trigger == vk ||
-           contains(cfg.walk, vk) || contains(cfg.left_drag, vk) || contains(cfg.right_drag, vk) ||
-           (in_vehicle && vehicle_key(vk));
+           (!flying && contains(cfg.walk, vk)) || contains(cfg.left_drag, vk) || contains(cfg.right_drag, vk) ||
+           cfg.claims_direction(vk) || (in_vehicle && vehicle_key(vk));
   };
   if ((mb & BUTTON_MIDDLE) != 0 && !mouse_claimed(0x04)) buttons |= RIGHT_STICK;
   if ((mb & BUTTON_X1) != 0 && !mouse_claimed(0x05)) buttons |= LEFT_SHOULDER;
@@ -750,13 +787,18 @@ void apply_driving_overrides(const Bindings& cfg, std::span<const KeyState> keys
   // sends A (in eval_buttons). In normal driving the left button fires (RB)
   // without the right one strobing the LB wheel; with the cinematic camera
   // the buttons stay the triggers, as its speed prompts name them.
-  if (cinematic) {
-    left_trigger = std::max(left_trigger, on_any(cfg.move_down));
-    right_trigger = std::max(right_trigger, on_any(cfg.move_up));
-  } else {
-    left_trigger = std::max(on(cfg.left_trigger), on_any(cfg.move_down));
-    right_trigger = std::max(on(cfg.right_trigger), on_any(cfg.move_up));
-    if (!radial_wheel_active && (mb & BUTTON_LEFT) != 0) buttons |= RIGHT_SHOULDER;
+  // While the radial wheel is open, the on-foot LT / RT (RMB / LMB) are left
+  // as they are, for cycling the items of a slot: W / S do not latch the
+  // triggers and LMB does not fire RB (upstream #5524).
+  if (!radial_wheel_active) {
+    if (cinematic) {
+      left_trigger = std::max(left_trigger, on_any(cfg.move_down));
+      right_trigger = std::max(right_trigger, on_any(cfg.move_up));
+    } else {
+      left_trigger = std::max(on(cfg.left_trigger), on_any(cfg.move_down));
+      right_trigger = std::max(on(cfg.right_trigger), on_any(cfg.move_up));
+      if ((mb & BUTTON_LEFT) != 0) buttons |= RIGHT_SHOULDER;
+    }
   }
   left_y = on(0x10) - on(0x11);
 }
@@ -786,18 +828,24 @@ std::optional<std::pair<float, float>> advance_drag(std::optional<std::pair<floa
   return drag_output(pos);
 }
 
-u32 eval_flight_buttons(const Bindings& cfg, std::span<const KeyState> keys, u32 mb, bool direct_active) {
-  Bindings rest = cfg;
-  std::erase_if(rest.buttons, [&](const std::pair<u8, u32>& b) { return cfg.flight.claims(b.first); });
-  std::erase_if(rest.focus, [&](u8 vk) { return cfg.flight.claims(vk); });
-  // A mouse button bound to flying does not also press its stand-in pad
-  // button.
-  u32 mb_free = mb;
-  if (cfg.flight.claims(0x04)) mb_free &= ~BUTTON_MIDDLE;
-  if (cfg.flight.claims(0x05)) mb_free &= ~BUTTON_X1;
-  if (cfg.flight.claims(0x06)) mb_free &= ~BUTTON_X2;
-  rest.walk.clear();
-  return eval_buttons(rest, keys, mb_free, false, false, direct_active);
+std::pair<DragPosition, DragPosition> advance_drags(DragSticks& d, bool left_held, bool right_held, float dx,
+                                                    float dy, float range, bool invert_y) noexcept {
+  // If both first appear in the same poll, give the left drag priority.
+  if (right_held && !d.right) d.right_newest = true;
+  if (left_held && !d.left) d.right_newest = false;
+  const auto step = [&](DragPosition& slot, bool held, bool newest) -> DragPosition {
+    if (left_held && right_held && !newest) {
+      // Keep the parked raw position bit-for-bit, even at the unit circle.
+      if (!slot) slot.emplace(0.0f, 0.0f);
+      return drag_output(*slot);
+    }
+    return advance_drag(slot, held, dx, dy, range, invert_y);
+  };
+  return {step(d.left, left_held, !d.right_newest), step(d.right, right_held, d.right_newest)};
+}
+
+u32 eval_flight_buttons(const Bindings& cfg, std::span<const KeyState> keys, u32 mb, bool direct_active) noexcept {
+  return eval_buttons(cfg, keys, mb, false, false, direct_active, true);
 }
 
 void apply_flight_overrides(const Bindings& cfg, std::span<const KeyState> keys, u32 mb, u32& buttons,
@@ -831,10 +879,18 @@ float trigger_for_seat(std::span<const KeyState> keys, u32 mb, u8 vk, u32 hard_b
   return 0.0f;
 }
 
-std::pair<float, float> ijkl_right_stick(std::span<const KeyState> keys, bool flying,
-                                         const FlightBinds& flight) noexcept {
-  const auto axis = [&](u8 vk) { return !(flying && flight.claims(vk)) && key_held(keys, vk) ? 1.0f : 0.0f; };
-  return normalize_unit_circle(axis('L') - axis('J'), axis('I') - axis('K'));
+std::pair<float, float> keyboard_right_stick(const Bindings& cfg, std::span<const KeyState> keys, u32 mb,
+                                               bool driving, bool flying) noexcept {
+  const auto axis = [&](const std::vector<u8>& bindings) {
+    for (const u8 vk : bindings) {
+      if (flying && cfg.flight.claims(vk)) continue;
+      if (driving && (contains(cfg.horn, vk) || contains(cfg.radio, vk) || contains(cfg.headlights, vk))) continue;
+      if (bound_vk_held(keys, mb, vk)) return 1.0f;
+    }
+    return 0.0f;
+  };
+  return normalize_unit_circle(axis(cfg.right_stick_right) - axis(cfg.right_stick_left),
+                               axis(cfg.right_stick_up) - axis(cfg.right_stick_down));
 }
 
 void mock_os(bool on, bool register_result, std::optional<std::pair<i32, i32>> raw_delta) {
@@ -879,7 +935,7 @@ void reset_for_test(const controls::Controls& controls) {
   g_force_on_foot.store(false);
   {
     const std::lock_guard lock(g_drag_mutex);
-    g_drag = DragSticks{};
+    g_drag = {};
   }
   {
     const std::lock_guard lock(g_look_mutex);
@@ -949,13 +1005,21 @@ float adjust_sensitivity(float factor) {
 bool mouse_captured() noexcept { return g_captured.load(std::memory_order_relaxed); }
 
 void discard_motion() {
+  g_action_epoch.fetch_add(1, std::memory_order_relaxed);
   g_raw_dx.store(0, std::memory_order_relaxed);
   g_raw_dy.store(0, std::memory_order_relaxed);
   g_wheel_accum.store(0, std::memory_order_relaxed);
+  g_mouse_buttons.fetch_and(kHeld, std::memory_order_relaxed);
   // F10 and other blocked input stop the calls of mnk_pad, which otherwise
   // clears this; left set, the sensitivity shown and adjusted would be the
   // aiming one.
   g_armed_aiming.store(false, std::memory_order_relaxed);
+  // A drag that survives F10 would resume at the old puzzle position.
+  g_right_stick_mouse_active.store(false, std::memory_order_relaxed);
+  {
+    const std::lock_guard drag_lock(g_drag_mutex);
+    g_drag = {};
+  }
   mousehook::clear_motion();
   const std::lock_guard lock(g_look_mutex);
   g_look_filter.rest();
@@ -972,8 +1036,10 @@ float camera_look_sensitivity() {
 }
 
 bool weapon_read_wanted() {
-  (void)load_config();
-  return g_lmb_melee.load(std::memory_order_relaxed) || ads_multiplier() != 1.0f;
+  const auto cfg = load_config();
+  const auto& actions = cfg->actions;
+  return g_lmb_melee.load(std::memory_order_relaxed) || ads_multiplier() != 1.0f ||
+         actions.reload_key || !actions.wheel_zoom_weapons.empty();
 }
 
 AutoCenterMode vehicle_auto_center_mode() {
@@ -1061,10 +1127,13 @@ bool handle_window_message(void* hwnd, u32 message, uptr wparam, iptr lparam) {
              detail::owns_window_focus(capture_hwnd(), raw_input_hwnd(), target) && set_capture_of(target, true)) {
     idle();
   }
-  const auto buttons_or = [](u32 bit) { g_mouse_buttons.fetch_or(bit, std::memory_order_relaxed); };
+  const auto buttons_or = [](u32 bit) {
+    g_mouse_buttons.fetch_or(bit | (bit << kPressedShift), std::memory_order_relaxed);
+  };
   const auto buttons_clear = [](u32 bit) { g_mouse_buttons.fetch_and(~bit, std::memory_order_relaxed); };
   const auto focus_lost = [&] {
     idle();
+    g_action_epoch.fetch_add(1, std::memory_order_relaxed);
     mapmouse::on_focus_lost();
     set_capture_of(target, false);
   };
@@ -1236,7 +1305,7 @@ bool handle_window_message(void* hwnd, u32 message, uptr wparam, iptr lparam) {
   }
 }
 
-PadState mnk_pad(std::span<const KeyState> keys) {
+PadState mnk_pad(std::span<const KeyState> keys, taps::Sample* sample, bool system_chord) {
   using namespace detail;
   const std::shared_ptr<const Bindings> config = load_config();
   const Bindings& cfg = *config;
@@ -1244,37 +1313,54 @@ PadState mnk_pad(std::span<const KeyState> keys) {
   const bool captured = g_captured.load(std::memory_order_relaxed);
   const bool map_open = mapmouse::is_map_active();
   g_map_open_hint.store(map_open, std::memory_order_relaxed);
-  g_last_map_poll_us.store(now(), std::memory_order_release);
+  const u64 now_us = now();
+  g_last_map_poll_us.store(now_us, std::memory_order_release);
+  thread_local detail::ActionState actions;
+  thread_local u64 previous_epoch = 0;
+  const u64 epoch = g_action_epoch.load(std::memory_order_relaxed);
+  if (std::exchange(previous_epoch, epoch) != epoch) actions = {};
   const bool wheel_open = mousehook::refresh_radial_wheel_cache();
-  const u32 mb = captured ? g_mouse_buttons.load(std::memory_order_relaxed) : 0;
+  // Observe held and consume pressed bits atomically. A down already
+  // observed while held must not generate a second press after release.
+  const u32 state = g_mouse_buttons.fetch_and(kHeld, std::memory_order_relaxed);
+  const u32 mb = captured ? (state | (state >> kPressedShift)) & kHeld : 0;
   const auto on_any = [&](const std::vector<u8>& vks) { return any_bound_vk_held(keys, mb, vks) ? 1.0f : 0.0f; };
-  // Where the player sits, read only when a seat feature is on.
+  // Read the seat once. Keep the ordinary menu and map actions even
+  // when the player opened them while driving.
+  const auto& a = cfg.actions;
+  const bool menu = (a.menu_back || a.map_open) && vehicle::pause_menu_active();
+  const bool lmb_melee = g_lmb_melee.load(std::memory_order_relaxed);
+  const bool weapon_extras = lmb_melee || ads_multiplier() != 1.0f || a.reload_key || !a.wheel_zoom_weapons.empty();
   const bool force_foot = g_force_on_foot.load(std::memory_order_relaxed);
-  const vehicle::Seat seat =
-      !force_foot && (vehicle::keyboard_driving() || cfg.flight.any()) ? vehicle::seat() : vehicle::Seat::None;
+  const auto actual_seat = !menu && !map_open && (vehicle::keyboard_driving() || cfg.flight.any() || weapon_extras)
+                               ? vehicle::seat()
+                               : vehicle::Seat::None;
+  const auto seat = force_foot ? vehicle::Seat::None : actual_seat;
   const bool driving = vehicle::keyboard_driving() && seat == vehicle::Seat::Driver;
   const bool flying = cfg.flight.any() && seat == vehicle::Seat::AircraftPilot;
   const bool flight_mouse = flying && captured && !map_open && g_flight_mouse.load(std::memory_order_relaxed);
-  // The right-stick mouse hold (Alt by default) under the direct camera: the
-  // camera look pauses and the mouse steers the right stick.
-  const bool rs_mouse_held = direct_active && captured && cfg.right_stick_mouse != 0 &&
-                             bound_vk_held(keys, mb, cfg.right_stick_mouse) && !key_held(keys, 0x0D) &&  // Alt+Enter
-                             !key_held(keys, 0x09);                                                       // Alt+Tab
-  // Puzzle drag: while held the mouse places that stick, and it stays where
-  // the mouse leaves it.
-  const bool drag_ok = captured && !map_open;
-  const bool left_drag_held = drag_ok && any_bound_vk_held(keys, mb, cfg.left_drag);
-  const bool right_drag_held = drag_ok && any_bound_vk_held(keys, mb, cfg.right_drag);
+  // Both the direct camera's stick hold and the puzzle drags yield to
+  // Alt+Enter, Alt+Tab and Alt+F4, even when bound to another key.
+  const auto holds = system_chord ? StickHolds{} : mouse_stick_holds(cfg, keys, mb, direct_active, captured, map_open);
+  const bool rs_mouse_held = holds.right_stick_mouse;
+  const bool left_drag_held = holds.left_drag;
+  const bool right_drag_held = holds.right_drag;
   // The mouse is on a stick now, not the direct camera.
   const bool mouse_on_pad = rs_mouse_held || left_drag_held || right_drag_held || flight_mouse;
   const bool was_on_pad = g_right_stick_mouse_active.exchange(mouse_on_pad, std::memory_order_relaxed);
-  if (mouse_on_pad && !was_on_pad) mousehook::clear_motion();
+  // Do not carry motion or filter speed across stick and radial wheel
+  // transitions in either direction (upstream 9112afa7).
+  static std::atomic<bool> s_was_wheel_open{false};
+  const bool was_wheel = s_was_wheel_open.exchange(wheel_open, std::memory_order_relaxed);
+  if (mouse_on_pad != was_on_pad || wheel_open != was_wheel) {
+    mousehook::clear_motion();
+    const std::lock_guard lock(g_look_mutex);
+    g_look_filter.rest();
+  }
   const bool cinematic = driving && vehicle::is_cinematic_camera_active();
   u32 buttons = flying ? eval_flight_buttons(cfg, keys, mb, direct_active)
                        : eval_buttons(cfg, keys, mb, driving, cinematic, direct_active);
   const i32 wheel = g_wheel_accum.exchange(0, std::memory_order_relaxed);
-  if (wheel > 0) buttons |= LEFT;
-  else if (wheel < 0) buttons |= RIGHT;
   // Triggers: a mouse-button bind is read from the mouse buttons; the hard
   // left / right button claims stand only while that trigger is not itself
   // bound to a mouse button and, in the pilot's seat, while no flight binding
@@ -1297,13 +1383,11 @@ PadState mnk_pad(std::span<const KeyState> keys) {
   if (map.right_shoulder) buttons |= RIGHT_SHOULDER;
   if (map.left_trigger) left_trigger = 1.0f;
   if (map.right_trigger) right_trigger = 1.0f;
-  // Weapon-aware extras (off unless asked): unarmed left-button melee, and
-  // the aiming sensitivity. The weapon is read only when one of them is on.
-  const bool lmb_melee = g_lmb_melee.load(std::memory_order_relaxed);
-  const bool weapon_extras = lmb_melee || ads_multiplier() != 1.0f;
-  const bool on_foot = weapon_extras && vehicle::seat() == vehicle::Seat::None;
-  const std::optional<bool> unarmed = weapon_extras && on_foot ? vehicle::is_unarmed() : std::nullopt;
-  apply_lmb_melee(on_foot, wheel_open, mb, lmb_melee, unarmed, buttons);
+  const bool on_foot = !menu && !map_open && actual_seat == vehicle::Seat::None;
+  const auto equipped = weapon_extras && on_foot ? vehicle::equipped_weapon_hash() : std::nullopt;
+  std::optional<bool> unarmed;
+  if (equipped) unarmed = *equipped == vehicle::detail::WEAPON_UNARMED_HASH;
+  if (!a.lmb_grab_hold_ms) apply_lmb_melee(on_foot, wheel_open, mb, lmb_melee, unarmed, buttons);
   g_armed_aiming.store(on_foot && !wheel_open && unarmed == std::optional<bool>(false) && left_trigger > 0.5f,
                        std::memory_order_relaxed);
   const float dx = static_cast<float>(g_raw_dx.exchange(0, std::memory_order_relaxed));
@@ -1315,8 +1399,7 @@ PadState mnk_pad(std::span<const KeyState> keys) {
   {
     const std::lock_guard lock(g_drag_mutex);
     const float range = drag_range();
-    left_drag = advance_drag(g_drag.left, left_drag_held, dx, dy, range, invert_y);
-    right_drag = advance_drag(g_drag.right, right_drag_held, dx, dy, range, invert_y);
+    std::tie(left_drag, right_drag) = advance_drags(g_drag, left_drag_held, right_drag_held, dx, dy, range, invert_y);
   }
   const auto smooth = [&] {
     const std::lock_guard lock(g_look_mutex);
@@ -1345,10 +1428,9 @@ PadState mnk_pad(std::span<const KeyState> keys) {
     rx = sx;
     ry = sy;
   }
-  // I / J / K / L as the right stick, inside the unit circle so diagonals do
-  // not reach its corners.
+  // A keyboard direction can supply a resting right stick.
   if (rx == 0.0f && ry == 0.0f) {
-    const auto [kx, ky] = ijkl_right_stick(keys, flying, cfg.flight);
+    const auto [kx, ky] = keyboard_right_stick(cfg, keys, mb, driving, flying);
     rx = kx;
     ry = ky;
   }
@@ -1371,6 +1453,17 @@ PadState mnk_pad(std::span<const KeyState> keys) {
   out.left_y = left_y;
   out.right_x = rx;
   out.right_y = ry;
+  const detail::ActionContext context{menu, map_open, wheel_open, on_foot, lmb_melee, equipped};
+  actions.apply(cfg, keys, mb, wheel, now_us / 1000, context, out);
+  if (sample) {
+    sample->context = {epoch, static_cast<u8>(actual_seat), menu, map_open, wheel_open,
+                       driving, flying, cinematic, system_chord};
+    // ZoomState already consumes the full delta and schedules its own
+    // pulses. Count ordinary D-pad notches only when no other key holds
+    // that direction. Never resubmit them to a later poll's bindings.
+    const u32 direction = wheel > 0 ? LEFT : RIGHT;
+    sample->wheel = !actions.zoom.button && !(buttons & direction) && (out.buttons & direction) ? wheel : 0;
+  }
   return out;
 }
 

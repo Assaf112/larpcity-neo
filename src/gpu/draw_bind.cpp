@@ -101,7 +101,19 @@ struct BindReal {
   }
   static u32 table_word(const State& st, bool compute, u8 slot, u32 dword,
                         std::span<const std::pair<u8, u32>> made) {
-    if (const auto word = direct_table_word(st, compute, slot, dword, made)) return *word;
+    using namespace shader::resource;
+    static_assert(kIndexMask + 1 == descriptor::host::kUncappedViews);
+    const bool packed = (dword & kRequestBias) != 0;
+    if (const auto word = direct_table_word(st, compute, slot, dword & ~kRequestBias, made)) {
+      if (!packed || (*word & shader::emit::shader::kConstantsInHeap)) return *word;
+      // Both staged and list-owned slots remain alive until the list ends.
+      // Resolve after per-stage substitutions, separately for every bind.
+      const auto heap = st.heaps[0];
+      if (heap && *word <= kIndexMask) {
+        const auto* host = descriptor::host_heap(descriptor::heap_of(reinterpret_cast<object::This>(heap)));
+        if (host) return pack_bias(*word, host->held_shift(*word));
+      }
+    }
     static std::once_flag flag;
     warn_once(flag, "draw: unbound direct table entry, using the null view");
     return shader::emit::shader::view_title_limit();

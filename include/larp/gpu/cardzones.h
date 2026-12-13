@@ -95,6 +95,8 @@ void set_cardzones_calls(const CardzonesCalls& calls) noexcept;
   return value.has_value() && !value->empty() && *value != "0";
 }
 // Whether the card's time is summed by what ran (LARP_CARD_TIMES, read once).
+// 'full' adds queue categories. 'passes' also records every timed name with
+// its queue clock for tools/neo_pass_report.py. Neither is enabled by default.
 [[nodiscard]] bool times() noexcept;
 // Whether lists take timestamps at all in this run.
 [[nodiscard]] inline bool on() noexcept { return kTracy || times(); }

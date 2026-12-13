@@ -8,6 +8,7 @@
 #include <format>
 #include <map>
 #include <mutex>
+#include <span>
 #include <string>
 
 #include "larp/core/log.h"
@@ -206,16 +207,22 @@ void let_go(std::vector<Ended> ready) {
 
 std::atomic<bool> g_said_waiting{false};
 
-// retire of each of `ended`, under one lock.
-void retire_all(std::vector<Ended> ended) {
+// Retire ended sets or detached views under one lock. Move directly into
+// the order so the caller can keep just the view references in its batch.
+template <class T>
+void retire_all(std::span<T> ended) {
+  if (ended.empty()) return;
   std::vector<Ended> ready;
   {
     const std::lock_guard lock(g_order_mu);
     const u64 stamp = g_order.serial;
-    for (Ended& e : ended) {
-      count(e.is_set() ? detail::kNEndedSets : detail::kNEndedViews);
-      g_order.ended.emplace_back(stamp, std::move(e));
+    usize sets = 0;
+    for (T& item : ended) {
+      const auto& entry = g_order.ended.emplace_back(stamp, std::move(item));
+      if (entry.second.is_set()) ++sets;
     }
+    if (sets != 0) count_n(detail::kNEndedSets, sets);
+    if (ended.size() != sets) count_n(detail::kNEndedViews, ended.size() - sets);
     ready = g_order.ready();
     // (A list that stays live holds back everything that ends after it:
     // said once.)
@@ -234,11 +241,7 @@ void retire_all(std::vector<Ended> ended) {
 // made it so before this call), waits from now on: stamped with the last
 // serial given, it is given back once no live list has a serial at or below
 // the stamp (at once if none has).
-void retire(Ended ended) {
-  std::vector<Ended> one;
-  one.push_back(std::move(ended));
-  retire_all(std::move(one));
-}
+void retire(Ended ended) { retire_all(std::span<Ended>(&ended, 1)); }
 void retire(std::shared_ptr<KeptView> kept) { retire(Ended(std::move(kept))); }
 
 // The staging slots of the views one thread made of per-frame memory while
@@ -350,7 +353,7 @@ struct Entry {
   // never given), moved when it ends (left).
   std::atomic<u32> generation{0};
 };
-constexpr usize kPage = usize{1} << 12;
+constexpr usize kPage = detail::kPageEntries;
 constexpr usize kPages = usize{1} << 10;
 
 // Entries by index, in pages made at their first use.
@@ -1052,7 +1055,7 @@ void clear_met(RangedEntries& ranged, Table& table, u64 start, u64 end, usize lo
   count_n(detail::kNSearched, searched);
 }
 
-std::atomic<u64> g_swept{0};
+std::atomic<u64> g_tables_swept{0}, g_swept{0};
 
 }  // namespace
 
@@ -1370,9 +1373,15 @@ bool of_nothing(const View& view) noexcept {
 
 void sweep() {
   const u64 frame = frame::current();
-  u64 last = g_swept.load(std::memory_order_relaxed);
-  if (frame < last + kSweepFrames || !g_swept.compare_exchange_strong(last, frame, std::memory_order_relaxed)) return;
+  u64 last = g_tables_swept.load(std::memory_order_relaxed);
+  const auto window = detail::sweep_window(last, frame);
+  if (window.count == 0 || !g_tables_swept.compare_exchange_strong(last, frame, std::memory_order_relaxed)) return;
   const u64 now = frame + 1;
+  // Upstream #3986: batch retirements outside the entry and range locks.
+  // Bound the scratch space even on a full scan. Stamping after removal
+  // still covers every live list that could have found the old view.
+  std::array<std::shared_ptr<KeptView>, kReapedFrom> retired;
+  usize pending = 0;
   struct Pass {
     Table* table;
     RangedEntries* ranged;
@@ -1383,7 +1392,8 @@ void sweep() {
     for (usize p = 0; p < kPages; ++p) {
       Entry* const page = pass.table->pages[p].load(std::memory_order_acquire);
       if (page == nullptr) continue;
-      for (usize n = 0; n < kPage; ++n) {
+      for (usize offset = 0; offset < window.count; ++offset) {
+        const usize n = window.index(offset);
         Entry& e = page[n];
         const u64 used = e.used.load(std::memory_order_relaxed);
         if (used == 0) continue;
@@ -1399,17 +1409,29 @@ void sweep() {
         e.used.store(0, std::memory_order_relaxed);
         // Its key cleared, then its place: it answers no more, and ends.
         e.view.store(nullptr, std::memory_order_release);
-        if (std::shared_ptr<KeptView> kept = std::move(e.kept)) {
-          e.kept.reset();
-          count(pass.let_go);
-          retire(std::move(kept));
+        std::shared_ptr<KeptView> kept = std::move(e.kept);
+        if (!kept) continue;
+        // A replacement installs its range under this same entry lock.
+        if (kept->range) {
+          const std::lock_guard lock(pass.ranged->mu);
+          if (pass.ranged->ranged) (void)pass.ranged->ranged->remove(static_cast<u32>(p * kPage + n));
         }
-        // Under the entry's lock: a making of it inserts its range so.
-        const std::lock_guard lock(pass.ranged->mu);
-        if (pass.ranged->ranged) (void)pass.ranged->ranged->remove(static_cast<u32>(p * kPage + n));
+        held.unlock();
+        count(pass.let_go);
+        retired[pending++] = std::move(kept);
+        if (pending == retired.size()) {
+          retire_all(std::span(retired).first(pending));
+          pending = 0;
+        }
       }
     }
   }
+  retire_all(std::span(retired).first(pending));
+
+  // Keep the original cadence for the shared maps and per-thread sets.
+  last = g_swept.load(std::memory_order_relaxed);
+  if (last != detail::kSweepAgain && (frame <= last || frame - last < kSweepFrames)) return;
+  if (!g_swept.compare_exchange_strong(last, frame, std::memory_order_relaxed)) return;
   for (Shard& s : g_shared) {
     // (Retired and let go after the locks.)
     std::vector<std::shared_ptr<KeptView>> gone_views;
@@ -1439,10 +1461,7 @@ void sweep() {
       }
     }
     // Out of their map and its index, they end.
-    std::vector<Ended> ended;
-    ended.reserve(gone_views.size());
-    for (auto& view : gone_views) ended.emplace_back(std::move(view));
-    retire_all(std::move(ended));
+    retire_all(std::span(gone_views));
     unindexed.clear();
   }
   // Threads that make views of per-frame memory no more: their sets end.
@@ -1640,7 +1659,10 @@ SlotsNow slots_now() {
   return {h->next.load(std::memory_order_relaxed), h->free.size(), h->slots};
 }
 
-void sweep_again() noexcept { g_swept.store(0, std::memory_order_relaxed); }
+void sweep_again() noexcept {
+  g_tables_swept.store(kSweepAgain, std::memory_order_relaxed);
+  g_swept.store(kSweepAgain, std::memory_order_relaxed);
+}
 
 }  // namespace detail
 

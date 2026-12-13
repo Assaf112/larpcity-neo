@@ -100,6 +100,53 @@ TEST(gpu_host_scratch_spare) {
   CK(s.take(20) == 2 && s.kept.empty() && s.bytes == 0);
 }
 
+TEST(gpu_host_scratch_only_cold_card_chunks_are_trimmed) {
+  install();
+  ho::detail::clear_spare();
+  constexpr u64 mb = 1ull << 20;
+  constexpr u64 budget = 4096 * mb;
+  const auto count = ho::report_counters().alive[1].load();
+  const auto bytes = ho::report_counters().alive[2].load();
+  const auto give = [](u64 size) {
+    auto chunk = ho::take_chunk(size);
+    REQUIRE(chunk.has_value());
+    std::vector<std::pair<ho::Chunk, u64>> chunks;
+    chunks.emplace_back(std::move(*chunk), size);
+    ho::give_chunks(std::move(chunks));
+  };
+  g_card = false;
+  give(mb);
+  g_card = true;
+  auto live = ho::take_chunk(5 * mb);
+  REQUIRE(live.has_value());
+  give(2 * mb);
+  give(3 * mb);
+  give(4 * mb);
+  CK(ho::trim_cold_scratch(0, budget) == 0);
+  CK(ho::trim_cold_scratch(budget, budget) == 0);
+  CK(ho::trim_cold_scratch(budget, budget - 128 * mb) == 0);
+  give(3 * mb);  // reused and returned since the last sample
+  CK(ho::trim_cold_scratch(budget, budget - 127 * mb) == 2 * mb);
+  CK(ho::detail::spare_state().second == 8 * mb);
+  give(3 * mb);
+  CK(ho::trim_cold_scratch(budget, budget + mb) == 4 * mb);
+  CK(ho::trim_cold_scratch(budget, budget) == 3 * mb);
+  CK(ho::detail::spare_state().second == mb);
+  CK(ho::report_counters().alive[3].load() == 1);
+  CK(ho::report_counters().alive[4].load() == mb);
+  CK(box(live->buffer)->refs == 1);
+  std::vector<std::pair<ho::Chunk, u64>> returned;
+  returned.emplace_back(std::move(*live), 5 * mb);
+  ho::give_chunks(std::move(returned));
+  CK(ho::trim_cold_scratch(budget, budget) == 0);
+  CK(ho::trim_cold_scratch(budget, budget) == 5 * mb);
+  CK(ho::report_counters().alive[1].load() == count + 1);
+  CK(ho::report_counters().alive[2].load() == bytes + mb);
+  ho::detail::clear_spare();
+  g_card = false;
+  put_back();
+}
+
 TEST(gpu_host_scratch_placement) {
   install();
   g_card = false;

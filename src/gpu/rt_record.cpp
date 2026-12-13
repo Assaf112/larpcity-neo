@@ -188,6 +188,13 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
   if (l4 == nullptr) return false;
   place_transforms(l, jobs);
   if (jobs.empty()) return false;
+  bool noted_write = false;
+  const auto note_write = [&] {
+    if (!noted_write && l && job_calls().note_rt_write) {
+      job_calls().note_rt_write(l);
+      noted_write = true;
+    }
+  };
   // Decoded indices (decoded_indices) and positions (12 bytes a vertex): one buffer for the call.
   u64 decoded = 0;
   for (const Job& j : jobs) {
@@ -203,7 +210,8 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
     if (std::ranges::any_of(jobs, [](const Job& j) { return !j.decodes.empty(); })) bind_pass(ready.decode, l);
     for (Job& job : jobs) {
       for (const Decode& d : job.decodes) {
-        const std::array<u32, 4> k{d.triangles, d.swap ? 1u : 0u, static_cast<u32>(d.source.second), 0};
+        const std::array<u32, 5> k{d.triangles, d.swap ? 1u : 0u, static_cast<u32>(d.source.second),
+                                   job.geometries[d.geometry].vertex_count, d.bytes};
         constants(l, k);
         root_srv(l, 1, d.source.first);
         root_uav(l, 2, base + at);
@@ -281,6 +289,8 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
     root_uav(l, 6, array_gpu);
     // The array may be written again in place: after any dispatch on this list that read it.
     const std::array<Barrier, 1> pool_barrier{uav_barrier_for(ready.copies.pool)};
+    // This dispatch writes the instance array even if build scratch later fails.
+    note_write();
     list_barriers(l, pool_barrier);
     dispatch(l, div_ceil(job.count, 64));
     keep(l, ready.counts);
@@ -512,6 +522,7 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
       return passes;
     }
   }
+  note_write();
   const u64 base = scratch_buffer ? gpu_of(scratch_buffer) : 0;
   // One barrier for the builds and the copies of the positions: both read what shaders wrote earlier on this list,
   // and a copy written again in place may have been read by a dispatch before it.

@@ -110,6 +110,7 @@ struct FakeCalls {
     if (!g_switches.async_on) g_switches.async_on = make::detail::async_pipelines_asked(var("LARP_ASYNC_PIPELINES"));
     return *g_switches.async_on;
   }
+  bool profile_wait() const { return false; }
   bool waits_for_all() const { return g_waits_all; }
   void wait_budgeted(const std::shared_ptr<make::Pending>& p, u64, std::chrono::milliseconds budget) const {
     g_said += std::format(" wb{}", budget.count());

@@ -371,7 +371,18 @@ u64 HostList::take_hudless() const noexcept { return hudless_.exchange(0, std::m
 
 void HostList::noted_barrier() const noexcept { has_barrier.store(true, std::memory_order_relaxed); }
 
+void HostList::note_rt_read() const noexcept {
+  rt_read.store(true, std::memory_order_relaxed);
+  dirty.store(true, std::memory_order_relaxed);
+}
+
+void HostList::note_rt_write() const noexcept {
+  rt_write.store(true, std::memory_order_relaxed);
+  dirty.store(true, std::memory_order_relaxed);
+}
+
 bool HostList::untouched() const {
+  if (rt_read.load(std::memory_order_relaxed) || rt_write.load(std::memory_order_relaxed)) return false;
   const host::HostListCalls& c = calls();
   if (c.deferred_empty != nullptr && !c.deferred_empty(*this)) return false;
   std::lock_guard lock(named_mu);
@@ -379,6 +390,7 @@ bool HostList::untouched() const {
 }
 
 bool HostList::skippable_after_steps() const {
+  if (rt_read.load(std::memory_order_relaxed) || rt_write.load(std::memory_order_relaxed)) return false;
   const host::HostListCalls& c = calls();
   if (has_barrier.load(std::memory_order_relaxed)) return false;
   if (c.queries_has_work != nullptr && c.queries_has_work(*this)) return false;
@@ -563,6 +575,8 @@ void HostList::clear() const {
   has_away.store(false, std::memory_order_relaxed);
   has_barrier.store(false, std::memory_order_relaxed);
   dirty.store(false, std::memory_order_relaxed);
+  rt_read.store(false, std::memory_order_relaxed);
+  rt_write.store(false, std::memory_order_relaxed);
   {
     std::lock_guard lock(twins_mu);
     twins.clear();

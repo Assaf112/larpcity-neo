@@ -183,3 +183,44 @@ TEST(gpu_cardzones_full_accounts_for_small_passes_and_separate_queues) {
   CK(report.find("compute queue over 2 frames") != std::string::npos);
   CK(report.find("dispatch 0.5000 0.50 1 0.0000") != std::string::npos);
 }
+
+TEST(gpu_cardzones_passes_keep_all_rows_including_delimiters_and_split_chunks) {
+  static std::vector<std::string> lines;
+  cz::CardzonesCalls c;
+  c.env = [](const char*) -> std::optional<std::string> { return "passes"; };
+  c.queue_clock = [](usize) -> std::optional<std::pair<u64, u64>> {
+    return std::pair<u64, u64>{0, 2000000};
+  };
+  c.info = [](std::string_view message) {
+    if (message.starts_with("GPU passes ")) lines.emplace_back(message);
+  };
+  cz::set_cardzones_calls(c);
+  cz::detail::forget_env();
+  cz::report();
+  lines.clear();
+  cz::frame();
+  std::vector<cz::Mark> marks;
+  std::vector<u64> stamps{1000};
+  for (int i = 100; i < 300; ++i) {
+    marks.push_back({nullptr, "a; b:" + std::to_string(i)});
+    stamps.push_back(stamps.back() + 21);
+  }
+  marks.push_back({nullptr, "a; b:100"});
+  stamps.push_back(stamps.back() + 29);
+  cz::landed_sums(1, marks, stamps, stamps.size(), false, {});
+  cz::report();
+  cz::set_cardzones_calls({});
+  cz::detail::forget_env();
+  REQUIRE(lines.size() > 1);
+  usize count = 0;
+  for (const auto& line : lines) {
+    CK(line.size() <= 3000);
+    CK(line.find(" 1 1 2000000 200 " + std::to_string(count) + " ") != std::string::npos);
+    for (auto pos = line.find(" 8:a; b:"); pos != std::string::npos; pos = line.find(" 8:a; b:", pos + 1)) {
+      CK(line.substr(pos + 8, 3) == std::to_string(100 + count));
+      ++count;
+    }
+  }
+  CK(count == 200);
+  CK(lines.front().find(" 50 2 29 8:a; b:100") != std::string::npos);
+}

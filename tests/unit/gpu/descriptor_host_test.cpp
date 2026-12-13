@@ -35,7 +35,7 @@ namespace dh = larp::gpu::descriptor::host;
 namespace {
 template <class F>
 F at(ob::This o, usize slot) {
-  return reinterpret_cast<F>(o->table()[slot]);
+  return std::bit_cast<F>(o->table()[slot]);
 }
 ID3D12Device* g_host = nullptr;
 u32 g_retired = 0;
@@ -974,4 +974,87 @@ TEST(gpu_descriptor_host_default_and_unknown_stripe_modes_keep_the_original_mapp
   }
   CK(ok);
   CK(dh::Stripes(1'000'000, 1).len() == 1024 && dh::Stripes(1'000'000, 2).len() == 16384);
+}
+
+// The stage region can outlive the heap that created its shifts mapping.
+// A separate witness keeps this test safe even when the region loses its reference.
+TEST(gpu_descriptor_host_shift_mapping_survives_the_host_heap) {
+  MEMORYSTATUSEX memory{};
+  memory.dwLength = sizeof memory;
+  if (!host_device() || !GlobalMemoryStatusEx(&memory) || memory.ullAvailPhys < (u64{3} << 30)) {
+    std::printf("  (shift mapping lifetime needs a host device and 3 GiB of free memory)\n");
+    return;
+  }
+  static std::shared_ptr<dh::Shifts> staged;
+  staged.reset();
+  ds::detail::reset();
+  dh::detail::reset();
+  ds::set_host_side({});
+  ds::set_descriptor_hooks({});
+  const u32 limit = ds::view_heap_limit(), end = ds::view_title_limit();
+  auto h = with_device();
+  h.upload_buffer = [](u64 bytes, ID3D12Resource** buffer, u8** data) {
+    D3D12_HEAP_PROPERTIES props{};
+    props.Type = D3D12_HEAP_TYPE_UPLOAD;
+    props.CreationNodeMask = props.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = bytes;
+    rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource* resource = nullptr;
+    if (FAILED(g_host->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                               nullptr, IID_PPV_ARGS(&resource))))
+      return false;
+    D3D12_RANGE no_read{};
+    void* ptr = nullptr;
+    if (FAILED(resource->Map(0, &no_read, &ptr))) {
+      resource->Release();
+      return false;
+    }
+    *buffer = resource;
+    *data = static_cast<u8*>(ptr);
+    return true;
+  };
+  h.stage_use_region = [](ID3D12DescriptorHeap*, usize, u32, u32, u32, const std::shared_ptr<dh::Shifts>& table) {
+    staged = table;
+  };
+  dh::set_host_hooks(h);
+  auto heap = dh::HostHeap::make(false, 64);
+  CK(heap && staged && heap->shifts_buffer());
+  if (heap && staged && heap->shifts_buffer()) {
+    ID3D12Resource* const buffer = heap->shifts_buffer();
+    const dh::Kept witness(buffer);
+    heap->set_shift(7, 8);
+    CK(heap->held_shift(7) == 8);
+    heap.reset();
+    const u32 before = references(buffer);
+    dh::write_shift(staged.get(), 7, 8);
+    dh::write_shift(staged.get(), 7, 4);
+    dh::write_shift(staged.get(), dh::kSlotStridesCount, 4);
+    staged.reset();
+    CK(before == references(buffer) + 1);
+  }
+  heap.reset();
+  staged.reset();
+  ds::set_view_heap_limit(limit);
+  ds::set_view_title_limit(end);
+  dh::detail::reset();
+  dh::set_host_hooks({});
+}
+
+// A staged view can be reissued without a store to write-combined memory.
+TEST(gpu_descriptor_host_shifts_write_only_a_changed_slot) {
+  std::vector<u32> slots(dh::kSlotStridesCount + 1, 0);
+  dh::Shifts table(slots.data(), dh::Kept{});
+  dh::write_shift(&table, 7, 8);
+  CK(slots[7] == 8);
+  slots[7] = 0xDEADBEEF;
+  dh::write_shift(&table, 7, 8);
+  CK(slots[7] == 0xDEADBEEF);
+  dh::write_shift(&table, 7, 4);
+  CK(slots[7] == 4);
+  dh::write_shift(&table, dh::kSlotStridesCount, 4);
+  CK(slots.back() == 0);
 }

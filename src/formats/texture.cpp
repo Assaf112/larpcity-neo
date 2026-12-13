@@ -86,35 +86,69 @@ constexpr char kMicro[3][5][17] = {
     },
 };
 
-// For each axis, the address bit each coordinate bit lands on.
-// `kind` is below 3 and `element_log2` below 5 (the callers' tables).
-std::array<std::vector<u32>, 3> pattern(usize kind, u32 element_log2, u32 block_log2) {
-  std::array<std::vector<u32>, 3> axes;
+struct AxisPattern {
+  std::array<std::array<u8, 8>, 3> bits{};
+  std::array<u8, 3> len{};
+};
+
+// Each coordinate bit maps to one byte-address bit. The low element
+// bits and X/Y/Z bits must cover the whole block without overlap.
+consteval AxisPattern build_pattern(usize kind, u32 element_log2, u32 block_log2) {
+  if (kind >= 3 || element_log2 >= 5 || (block_log2 != 8 && block_log2 != 12 && block_log2 != 16))
+    throw "invalid swizzle pattern parameters";
+  AxisPattern p{};
+  std::array<u16, 3> assigned_idx_mask{};
   const char* micro = kMicro[kind][element_log2];
   for (u32 bit = 0; bit < 8; ++bit) {
     const char axis_name = micro[2 * bit];
-    if (axis_name != 'x' && axis_name != 'y' && axis_name != 'z') continue;
+    const char idx_char = micro[2 * bit + 1];
+    if (bit < element_log2) {
+      if (axis_name != '-' || idx_char != '-') throw "intra-element bit must be '--'";
+      continue;
+    }
+    if (axis_name != 'x' && axis_name != 'y' && axis_name != 'z') throw "missing coordinate bit in micro pattern";
+    if (idx_char < '0' || idx_char > '7') throw "invalid coordinate bit index";
     const usize axis = static_cast<usize>(axis_name - 'x');
-    const usize index = static_cast<usize>(micro[2 * bit + 1] - '0');
-    std::vector<u32>& to = axes[axis];
-    if (to.size() <= index) to.resize(index + 1, 0);
-    to[index] = bit;
+    const u8 index = static_cast<u8>(idx_char - '0');
+    if ((assigned_idx_mask[axis] & (u16{1} << index)) != 0) throw "duplicate axis coordinate bit index";
+    assigned_idx_mask[axis] |= static_cast<u16>(u16{1} << index);
+    p.bits[axis][index] = static_cast<u8>(bit);
+    if (index + 1 > p.len[axis]) p.len[axis] = static_cast<u8>(index + 1);
   }
-  static constexpr usize kOrder[3] = {1, 0, 2};
+  for (usize axis = 0; axis < 3; ++axis) {
+    if (assigned_idx_mask[axis] != (u16{1} << p.len[axis]) - 1)
+      throw "non-contiguous coordinate bit indices in micro pattern";
+  }
+  constexpr usize kOrder[3] = {1, 0, 2};
   const usize order_len = kind == 2 ? 3 : 2;
   usize k = 0;
-  for (u32 bit = 8; bit < block_log2; ++bit, ++k) axes[kOrder[k % order_len]].push_back(bit);
-  return axes;
+  for (u32 bit = 8; bit < block_log2; ++bit, ++k) {
+    const usize axis = kOrder[k % order_len];
+    if (p.len[axis] >= 8) throw "axis exceeds 8 coordinate bits";
+    p.bits[axis][p.len[axis]++] = static_cast<u8>(bit);
+  }
+
+  u32 used_mask = (u32{1} << element_log2) - 1;
+  for (usize axis = 0; axis < 3; ++axis) {
+    for (u8 i = 0; i < p.len[axis]; ++i) {
+      const u32 bit_mask = u32{1} << p.bits[axis][i];
+      if ((used_mask & bit_mask) != 0) throw "swizzle address bit reused";
+      used_mask |= bit_mask;
+    }
+  }
+  if (used_mask != (u32{1} << block_log2) - 1) throw "incomplete swizzle address";
+  return p;
 }
 
-// Byte offsets inside a block for coordinates 0..2^bits of one axis.
-std::vector<u32> spread(const std::vector<u32>& bits) {
-  const u32 count = u32{1} << bits.size();  // at most 8 + 8 bits
-  std::vector<u32> out(count);
-  for (u32 c = 0; c < count; ++c) {
-    u32 sum = 0;
-    for (usize i = 0; i < bits.size(); ++i) sum += ((c >> i) & 1) << bits[i];
-    out[c] = sum;
+// Doubling the coordinate range adds one new address bit. A block is
+// at most 64 KiB, so even its last byte fits a u16 offset.
+template <u8 Bits>
+consteval auto spread_axis(const std::array<u8, 8>& bits) {
+  std::array<u16, (usize{1} << Bits)> out{};
+  for (u8 i = 0; i < Bits; ++i) {
+    const u32 bit = u32{1} << bits[i];
+    const usize step = usize{1} << i;
+    for (usize c = 0; c < step; ++c) out[step + c] = static_cast<u16>(out[c] | bit);
   }
   return out;
 }
@@ -169,22 +203,15 @@ enum class StripKind : u8 {
   SingleRow,
 };
 
-// Precomputed per-axis byte offsets and macro-tile copy plan for one
-// (kind, element_log2, block_log2) combination.
+// Every span refers to immutable, exactly sized arrays in SwizzleData.
 struct SwizzleTable {
-  // Byte offsets inside a block for coordinates along X, Y, and Z.
-  std::array<std::vector<u32>, 3> axes;
-  // Contiguous X run length in bytes (4, 8, 16 or 32; the element size
-  // where the runs are not regular).
-  usize run_bytes = 0;
-  // Elements per contiguous X run.
-  usize run_elems = 0;
-  // Aligned X run byte offsets inside a macro-tile divided by `run_bytes`.
-  std::vector<u16> col_runs;
-  // Aligned X run byte offsets inside a macro-tile divided by 64 (Rows4x16,
-  // Rows2x32) or 32 (Rows2x16); empty for SingleRow.
-  std::vector<u16> col_strips;
-  StripKind strip = StripKind::SingleRow;
+  std::array<std::span<const u16>, 3> axes;
+  // Byte offsets of contiguous X runs, shared by single rows and strips.
+  std::span<const u16> col_bytes;
+  usize run_bytes;
+  u8 run_elems_log2;
+  u8 block_log2;
+  StripKind strip;
 };
 
 }  // namespace detail
@@ -194,90 +221,67 @@ namespace {
 using detail::StripKind;
 using detail::SwizzleTable;
 
-SwizzleTable build_table(usize kind, u32 element_log2, u32 block_log2) {
-  SwizzleTable t;
-  {
-    const std::array<std::vector<u32>, 3> bits = pattern(kind, element_log2, block_log2);
-    for (usize axis = 0; axis < 3; ++axis) t.axes[axis] = spread(bits[axis]);
-  }
-  const auto& axes = t.axes;
-  const usize elem_bytes = usize{1} << element_log2;
-  const usize bw = axes[0].size();
-  const usize bh = axes[1].size();
-  usize run_elems = 1;
-  while (run_elems * 2 <= bw && axes[0][run_elems] == run_elems * elem_bytes) run_elems *= 2;
-  usize run_bytes = run_elems * elem_bytes;
-  bool runs_valid = (run_bytes == 4 || run_bytes == 8 || run_bytes == 16 || run_bytes == 32) && bw % run_elems == 0;
-  if (runs_valid) {
-    for (usize c = 0; c < bw / run_elems && runs_valid; ++c) {
-      const u32 base = axes[0][c * run_elems];
-      if (base % run_bytes != 0) runs_valid = false;
-      for (usize k = 0; k < run_elems && runs_valid; ++k) {
-        if (axes[0][c * run_elems + k] != base + static_cast<u32>(k * elem_bytes)) runs_valid = false;
-      }
-    }
-    for (const u32 o : axes[1]) runs_valid = runs_valid && o % run_bytes == 0;
-    for (const u32 o : axes[2]) runs_valid = runs_valid && o % run_bytes == 0;
-  }
-  if (!runs_valid) {
-    run_elems = 1;
-    run_bytes = elem_bytes;
-  }
-  for (usize c = 0; c < bw / run_elems; ++c) {
-    t.col_runs.push_back(static_cast<u16>(axes[0][c * run_elems] / run_bytes));
-  }
-  const auto matches_strip = [&](usize rows, usize strip_bytes) {
-    if (!(runs_valid && run_bytes * rows == strip_bytes && bh >= rows && bh % rows == 0)) return false;
-    for (usize x = 0; x < bw; x += run_elems) {
-      if (axes[0][x] % strip_bytes != 0) return false;
-    }
-    for (usize y = 0; y < bh; y += rows) {
-      const u32 base = axes[1][y];
-      if (base % strip_bytes != 0) return false;
-      for (usize k = 1; k < rows; ++k) {
-        if (axes[1][y + k] != base + static_cast<u32>(k * run_bytes)) return false;
-      }
-    }
-    return true;
-  };
-  usize strip_div = 0;
-  if (run_bytes == 16 && matches_strip(4, 64)) {
-    t.strip = StripKind::Rows4x16;
-    strip_div = 64;
-  } else if (run_bytes == 32 && matches_strip(2, 64)) {
-    t.strip = StripKind::Rows2x32;
-    strip_div = 64;
-  } else if (run_bytes == 16 && matches_strip(2, 32)) {
-    t.strip = StripKind::Rows2x16;
-    strip_div = 32;
-  } else {
-    t.strip = StripKind::SingleRow;
-  }
-  if (strip_div != 0) {
-    for (usize c = 0; c < bw / run_elems; ++c) {
-      t.col_strips.push_back(static_cast<u16>(axes[0][c * run_elems] / strip_div));
-    }
-  }
-  t.run_bytes = run_bytes;
-  t.run_elems = run_elems;
-  return t;
-}
+// Give each mode its own constant expression and store only the used
+// offsets. Thin and thick blocks have very different axis lengths.
+template <usize Index>
+struct SwizzleData {
+  static constexpr u32 kElementLog2 = static_cast<u32>((Index / 3) % 5);
+  static constexpr u8 kBlockLog2 = static_cast<u8>(8 + 4 * (Index % 3));
+  static constexpr auto kPattern = build_pattern(Index / 15, kElementLog2, kBlockLog2);
+  static constexpr auto kX = spread_axis<kPattern.len[0]>(kPattern.bits[0]);
+  static constexpr auto kY = spread_axis<kPattern.len[1]>(kPattern.bits[1]);
+  static constexpr auto kZ = spread_axis<kPattern.len[2]>(kPattern.bits[2]);
+  static constexpr usize kElemBytes = usize{1} << kElementLog2;
+  static_assert(kX.size() * kY.size() * kZ.size() * kElemBytes == (usize{1} << kBlockLog2));
 
-// All 3 kinds x 5 element sizes x 3 block sizes (256 B, 4 KiB, 64 KiB),
-// built at first use. `block_log2` is 8, 12 or 16.
-const SwizzleTable* swizzle_table(usize kind, u32 element_log2, u32 block_log2) {
-  struct Tables {
-    SwizzleTable t[3][5][3];
-    Tables() {
-      for (usize k = 0; k < 3; ++k) {
-        for (u32 e = 0; e < 5; ++e) {
-          for (u32 b = 0; b < 3; ++b) t[k][e][b] = build_table(k, e, 8 + 4 * b);
+  static constexpr u8 kRunLog2 = [] {
+    u8 n = 0;
+    while (n < kPattern.len[0] && kPattern.bits[0][n] == kElementLog2 + n) ++n;
+    return n;
+  }();
+  static constexpr usize kRunBytes = kElemBytes << kRunLog2;
+  static_assert(kRunBytes == 4 || kRunBytes == 8 || kRunBytes == 16 || kRunBytes == 32);
+
+  static constexpr auto kColumns = [] {
+    std::array<u16, (kX.size() >> kRunLog2)> cols{};
+    for (usize i = 0; i < cols.size(); ++i) cols[i] = kX[i << kRunLog2];
+    return cols;
+  }();
+
+  static consteval StripKind strip() {
+    // A whole strip must fit at every depth in the same block.
+    const auto matches = [](usize rows, usize bytes) {
+      if (kRunBytes * rows != bytes || kY.size() % rows != 0) return false;
+      for (const u16 x : kColumns) {
+        if (x % bytes != 0) return false;
+      }
+      for (const u16 z : kZ) {
+        if (z % bytes != 0) return false;
+      }
+      for (usize y = 0; y < kY.size(); y += rows) {
+        if (kY[y] % bytes != 0) return false;
+        for (usize r = 1; r < rows; ++r) {
+          if (kY[y + r] != kY[y] + r * kRunBytes) return false;
         }
       }
-    }
-  };
-  static const Tables tables;
-  return &tables.t[kind][element_log2][(block_log2 - 8) / 4];
+      return true;
+    };
+    if (matches(4, 64)) return StripKind::Rows4x16;
+    if (matches(2, 64)) return StripKind::Rows2x32;
+    if (matches(2, 32)) return StripKind::Rows2x16;
+    return StripKind::SingleRow;
+  }
+
+  static constexpr SwizzleTable kTable{{kX, kY, kZ}, kColumns, kRunBytes, kRunLog2, kBlockLog2, strip()};
+};
+
+// Three kinds, five element sizes and three block sizes (256 B, 4 KiB, 64 KiB).
+constexpr auto kSwizzleTables = []<usize... I>(std::index_sequence<I...>) {
+  return std::array{SwizzleData<I>::kTable...};
+}(std::make_index_sequence<3 * 5 * 3>{});
+
+constexpr const SwizzleTable* swizzle_table(usize kind, u32 element_log2, u32 block_log2) noexcept {
+  return &kSwizzleTables[(kind * 5 + element_log2) * 3 + (block_log2 - 8) / 4];
 }
 
 // One contiguous copy. The Rust indexes slices here and panics when a
@@ -538,7 +542,7 @@ Result<Layout> Layout::make_tiled(const Desc& d, u32 block_log2) {
           const auto& axes = table->axes;
           // The Rust indexes the table here (a panic past its end).
           if (tx >= axes[0].size() || ty >= axes[1].size() || tz >= axes[2].size()) return fail_internal();
-          tail_offset = axes[0][tx] | axes[1][ty] | axes[2][tz];
+          tail_offset = u32{axes[0][tx]} | axes[1][ty] | axes[2][tz];
         } else {
           tail_offset = 0;
           for (u32 b = 0; b < 6; ++b) {
@@ -622,7 +626,7 @@ u64 Layout::row(const Mip& m, u32 y, u32 z) const noexcept {
   const u32 ty = y + (m.tail ? m.tail->y : 0);
   const u32 tz = z + (m.tail ? m.tail->z : 0);
   const u64 blocks = u64{ty >> bh_l2} * u64{m.pitch >> bw_l2};
-  return (blocks << shift) + u64{axes[1][ty & ((u32{1} << bh_l2) - 1)] | axes[2][tz]};
+  return (blocks << shift) + (u64{axes[1][ty & ((u32{1} << bh_l2) - 1)]} | axes[2][tz]);
 }
 
 // The part of an address that depends on the column.
@@ -700,20 +704,19 @@ std::optional<usize> copy_strips(bool detile, std::span<const u8> src, std::span
   constexpr usize kRows = STRIP / RUN;
   const Ends e = ends(detile, src, dst);
   if (!in_buffer(b.block_start, b.block_bytes, e.tiled_len)) return std::nullopt;
-  const usize mask = b.block_bytes / STRIP - 1;
   const usize n = col_strips.size();
   const usize strip_bytes = n * RUN;
   const usize end = tile_h & ~(kRows - 1);
-  const std::vector<u32>& rows = b.table->axes[1];
+  const auto rows = b.table->axes[1];
   usize ly = 0;
   for (; ly < end; ly += kRows) {
-    const usize line = (usize{rows[ly]} | b.z_off) / STRIP;
+    const usize line = b.block_start + (usize{rows[ly]} | b.z_off);
     const usize row0 = b.lin_base + ly * b.row_pitch;
     if (row0 > e.linear_len) return std::nullopt;
     const usize left = e.linear_len - row0;
     if ((kRows - 1) * b.row_pitch > left || strip_bytes > left - (kRows - 1) * b.row_pitch) return std::nullopt;
     for (usize i = 0; i < n; ++i) {
-      const usize at = b.block_start + ((line | usize{col_strips[i]}) & mask) * STRIP;
+      const usize at = line + col_strips[i];
       for (usize r = 0; r < kRows; ++r) {
         const usize lin = row0 + r * b.row_pitch + i * RUN;
         if (detile) {
@@ -730,14 +733,14 @@ std::optional<usize> copy_strips(bool detile, std::span<const u8> src, std::span
 // One row of a macro-tile in aligned chunks of N bytes.
 template <usize N>
 bool copy_row_runs(bool detile, std::span<const u8> src, std::span<u8> dst, const BlockCopy& b,
-                   std::span<const u16> col_runs, usize yz_run, usize lin_row, usize row_bytes) noexcept {
+                   std::span<const u16> col_runs, usize yz, usize lin_row, usize row_bytes) noexcept {
   const Ends e = ends(detile, src, dst);
   if (!in_buffer(b.block_start, b.block_bytes, e.tiled_len)) return false;
   if (!in_buffer(lin_row, row_bytes, e.linear_len)) return false;
-  const usize mask = b.block_bytes / N - 1;
+  const usize line = b.block_start + yz;
   const usize count = std::min(row_bytes / N, col_runs.size());
   for (usize i = 0; i < count; ++i) {
-    const usize at = b.block_start + ((yz_run | usize{col_runs[i]}) & mask) * N;
+    const usize at = line + col_runs[i];
     if (detile) {
       std::memcpy(e.linear_to + lin_row + i * N, e.tiled_from + at, N);
     } else {
@@ -748,46 +751,34 @@ bool copy_row_runs(bool detile, std::span<const u8> src, std::span<u8> dst, cons
 }
 
 bool copy_block(bool detile, std::span<const u8> src, std::span<u8> dst, const BlockCopy& b, usize tile_w,
-                usize tile_h, u32 block_log2) noexcept {
+                usize tile_h) noexcept {
   const SwizzleTable& table = *b.table;
-  const usize full_cols = tile_w / table.run_elems;
-  const usize rem_start = full_cols * table.run_elems;
-  usize ly = 0;
+  const usize full_cols = tile_w >> table.run_elems_log2;
+  const usize rem_start = full_cols << table.run_elems_log2;
   if (full_cols > 0) {
-    const std::span<const u16> col_strips =
-        std::span<const u16>(table.col_strips).first(std::min(full_cols, table.col_strips.size()));
-    bool strip_ok = !col_strips.empty();
+    if (full_cols > table.col_bytes.size()) return false;
+    // The X, Y and Z address bits are disjoint, so adding the column
+    // offset cannot carry into another row or leave the checked block.
+    const auto columns = table.col_bytes.first(full_cols);
+    std::optional<usize> done;
     switch (table.strip) {
-      case StripKind::Rows4x16:
-      case StripKind::Rows2x32: strip_ok = strip_ok && b.z_off % 64 == 0; break;
-      case StripKind::Rows2x16: strip_ok = strip_ok && b.z_off % 32 == 0; break;
-      case StripKind::SingleRow: strip_ok = false; break;
+      case StripKind::Rows4x16: done = copy_strips<64, 16>(detile, src, dst, b, tile_h, columns); break;
+      case StripKind::Rows2x32: done = copy_strips<64, 32>(detile, src, dst, b, tile_h, columns); break;
+      case StripKind::Rows2x16: done = copy_strips<32, 16>(detile, src, dst, b, tile_h, columns); break;
+      case StripKind::SingleRow: done = 0; break;
     }
-    if (strip_ok && (block_log2 == 16 || block_log2 == 12 || block_log2 == 8)) {
-      std::optional<usize> done;
-      switch (table.strip) {
-        case StripKind::Rows4x16: done = copy_strips<64, 16>(detile, src, dst, b, tile_h, col_strips); break;
-        case StripKind::Rows2x32: done = copy_strips<64, 32>(detile, src, dst, b, tile_h, col_strips); break;
-        case StripKind::Rows2x16: done = copy_strips<32, 16>(detile, src, dst, b, tile_h, col_strips); break;
-        case StripKind::SingleRow: done = 0; break;
-      }
-      if (!done) return false;
-      ly = *done;
-    }
-    // Remaining rows (bottom edge or SingleRow patterns) in `run_bytes`
-    // chunks.
-    if (full_cols > table.col_runs.size()) return false;
-    const std::span<const u16> col_runs = std::span<const u16>(table.col_runs).first(full_cols);
+    if (!done) return false;
+    // Finish any bottom edge or single rows in fixed-size chunks.
     const usize row_bytes = full_cols * table.run_bytes;
-    for (; ly < tile_h; ++ly) {
+    for (usize ly = *done; ly < tile_h; ++ly) {
       const usize yz = usize{table.axes[1][ly]} | b.z_off;
       const usize lin_row = b.lin_base + ly * b.row_pitch;
       bool ok;
       switch (table.run_bytes) {
-        case 32: ok = copy_row_runs<32>(detile, src, dst, b, col_runs, yz >> 5, lin_row, row_bytes); break;
-        case 16: ok = copy_row_runs<16>(detile, src, dst, b, col_runs, yz >> 4, lin_row, row_bytes); break;
-        case 8: ok = copy_row_runs<8>(detile, src, dst, b, col_runs, yz >> 3, lin_row, row_bytes); break;
-        case 4: ok = copy_row_runs<4>(detile, src, dst, b, col_runs, yz >> 2, lin_row, row_bytes); break;
+        case 32: ok = copy_row_runs<32>(detile, src, dst, b, columns, yz, lin_row, row_bytes); break;
+        case 16: ok = copy_row_runs<16>(detile, src, dst, b, columns, yz, lin_row, row_bytes); break;
+        case 8: ok = copy_row_runs<8>(detile, src, dst, b, columns, yz, lin_row, row_bytes); break;
+        case 4: ok = copy_row_runs<4>(detile, src, dst, b, columns, yz, lin_row, row_bytes); break;
         // Every table a layout can select has runs of 4, 8, 16 or 32 bytes
         // (the Rust's unreachable!, checked by its tests and ours).
         default: ok = false; break;
@@ -860,7 +851,12 @@ Result<void> Layout::walk(bool to_linear, std::span<const u8> src, std::span<u8>
 
   if (table_ == nullptr) return fail(TexError::Unsupported);
   const SwizzleTable& table = *table_;
-  const u32 block_log2 = static_cast<u32>(std::countr_zero(alignment));
+  // Block geometry is public. Check it before using direct byte offsets
+  // from the private table, even if the caller has edited the layout.
+  if (alignment != (u64{1} << table.block_log2) || n != (table.run_bytes >> table.run_elems_log2) ||
+      block[0] != table.axes[0].size() || block[1] != table.axes[1].size() || block[2] != table.axes[2].size())
+    return fail_internal();
+  const u32 block_log2 = table.block_log2;
   const usize block_bytes = static_cast<usize>(alignment);
   const u64 slab = u64{m.pitch} * u64{m.rows} * u64{block[2]} * u64{n};
   const auto base_of = [&](u32 s) {
@@ -959,7 +955,7 @@ Result<void> Layout::walk(bool to_linear, std::span<const u8> src, std::span<u8>
             .z_off = z_off,
             .table = &table,
         };
-        if (!copy_block(to_linear, src, dst, blk, tile_w, tile_h, block_log2)) return fail_internal();
+        if (!copy_block(to_linear, src, dst, blk, tile_w, tile_h)) return fail_internal();
       }
     }
   }

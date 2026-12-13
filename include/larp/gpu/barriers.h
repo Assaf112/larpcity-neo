@@ -298,10 +298,13 @@ void read(u32 count, const u8* groups, Read& read);
 
 constexpr bool Global::global_takes() const noexcept {
   const u32 before = access[0], after = access[1];
-  if (before == kAccessCommon || after == kAccessCommon) return after == kAccessCommon && before != kAccessNoAccess;
   if (before == kAccessNoAccess || after == kAccessNoAccess) return false;
+  if (before == kAccessCommon) return after == kAccessCommon;
   u32 all = 0;
   for (const u32 l : detail::kLayouts) all |= l;
+  // To any access from texture accesses the common layout holds only: the debug layer refuses the others
+  // (id 1331; upstream larp #2911).
+  if (after == kAccessCommon) return (before & all & ~detail::kLayouts[0]) == 0;
   const u32 textures = (before | after) & all;
   for (const u32 l : detail::kLayouts)
     if ((textures & ~l) == 0) return true;

@@ -1,5 +1,7 @@
 /* Offline join of pipeline timing names to cached DXIL. Never opens a cache
  * for conversion. Run with the original translator switches in the environment.
+ * Defaults to the build vendor. Specify --vendor=amd or --vendor=nvidia before
+ * CACHE when the original capture used a different adapter.
  * Use --native-f16 when indexing a run with native 16-bit hardware support.
  * The optional directory supplies earlier versions of translator source files
  * for comparisons where the rule selection and entry format are unchanged. */
@@ -58,7 +60,7 @@ auto digest(const fs::path& overlay) {
     hash.pod(u64{bytes.size()}).update(bytes.data(), bytes.size());
   }
   hash.pod(em::loop_limit()).pod(em::shader::view_heap_limit()).pod(em::shader::view_title_limit());
-  hash.pod(static_cast<u8>(em::host_uses_wave32())).pod(static_cast<u8>(em::host_nvidia()));
+  hash.pod(static_cast<u8>(em::host_uses_wave32())).pod(static_cast<u8>(em::host_vendor()));
   for (const auto name : shader::kSwitches) {
     hash.update(name.data(), name.size()).update("=", 1);
     if (const char* v = std::getenv(std::string(name).c_str())) hash.update(v, std::char_traits<char>::length(v));
@@ -70,6 +72,23 @@ auto digest(const fs::path& overlay) {
 }
 
 int run(int argc, char** argv) {
+  // The offline index has no adapter callback. Match the runtime vendor
+  // before computing a cache identity or translating the first program.
+#ifdef LARP_CPP_AMD
+  bool nvidia = false;
+#else
+  bool nvidia = true;
+#endif
+  if (argc > 1 && std::string_view(argv[1]).starts_with("--vendor=")) {
+    const auto vendor = std::string_view(argv[1]).substr(9);
+    if (vendor != "amd" && vendor != "nvidia") {
+      std::cerr << "expected --vendor=amd or --vendor=nvidia\n";
+      return 2;
+    }
+    nvidia = vendor == "nvidia";
+    --argc;
+    ++argv;
+  }
   const bool native = (argc == 6 || argc == 7) && std::string_view(argv[5]) == "--native-f16";
   const int index_args = argc - (native ? 1 : 0);
   const bool columns = argc == 9 && std::string_view(argv[5]) == "--link-columns";
@@ -77,14 +96,14 @@ int run(int argc, char** argv) {
   const bool replay = link || (argc > 7 && std::string_view(argv[5]) == "--replay");
   std::vector<u8> mesh, pixel;
   if (!replay && index_args != 5 && index_args != 6) {
-    std::cerr << "usage: shader_index CACHE VIEW_COUNT TITLE_END WAVE_LANES [--native-f16] [SOURCE_OVERLAY]\n"
-                 "       shader_index CACHE VIEW_COUNT TITLE_END WAVE_LANES (--replay NEW_DIR HASH ... | --link[-columns] NEW_DIR MESH PIXEL)\n";
+    std::cerr << "usage: shader_index [--vendor=amd|nvidia] CACHE VIEW_COUNT TITLE_END WAVE_LANES [--native-f16] [SOURCE_OVERLAY]\n"
+                 "       shader_index [--vendor=amd|nvidia] CACHE VIEW_COUNT TITLE_END WAVE_LANES (--replay NEW_DIR HASH ... | --link[-columns] NEW_DIR MESH PIXEL)\n";
     return 2;
   }
   const fs::path dir(argv[1]);
   const u32 count = number(argv[2]);
   if (count == 0 || number(argv[3]) >= count) return 2;
-  em::set_host_nvidia(true);
+  em::set_host_vendor(nvidia ? em::HostVendor::Nvidia : em::HostVendor::Amd);
   if (replay || native) em::set_host_native_f16(true);
   em::set_host_max_wave(number(argv[4]));
   em::shader::set_view_heap_limit(count - 1);

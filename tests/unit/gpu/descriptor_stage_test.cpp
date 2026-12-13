@@ -4,7 +4,9 @@
 #include <windows.h>
 #include <d3d12.h>
 
+#include <array>
 #include <cstdio>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -250,6 +252,26 @@ TEST(gpu_stage_views_of_nothing_and_ways) {
   st::set_stage_hooks({});
 }
 
+TEST(gpu_stage_sweep_slices_cover_each_page_and_catch_up_after_gaps) {
+  using st::detail::kPageEntries;
+  using st::detail::sweep_window;
+  constexpr usize slice = kPageEntries / st::kSweepFrames;
+  CK(sweep_window(5, 5).count == 0 && sweep_window(7, 5).count == 0);
+  CK(sweep_window(st::detail::kSweepAgain, 0).count == kPageEntries);
+  std::array<u8, kPageEntries> visits{};
+  for (u64 frame = 1; frame <= st::kSweepFrames; ++frame) {
+    const auto window = sweep_window(frame - 1, frame);
+    RQ(window.count == slice);
+    for (usize i = 0; i < window.count; ++i) ++visits[window.index(i)];
+  }
+  for (const u8 count : visits) CK(count == 1);
+  const auto wrap = sweep_window(st::kSweepFrames - 1, st::kSweepFrames + 1);
+  CK(wrap.count == 2 * slice && wrap.index(0) == kPageEntries - slice);
+  CK(wrap.index(slice - 1) == kPageEntries - 1 && wrap.index(slice) == 0);
+  const auto full = sweep_window(3, 3 + 5 * st::kSweepFrames);
+  CK(full.first == 0 && full.count == kPageEntries);
+}
+
 TEST(gpu_stage_a_staged_view_on_the_host) {
   if (!host_device()) {
     std::printf("  (no host D3D12 device: staged views not tested)\n");
@@ -348,6 +370,37 @@ TEST(gpu_stage_a_staged_view_on_the_host) {
   CK(st::take(ds::Record{0x00ff'fff0, 5, {}}, second).kind == st::Got::Kind::Gone);
   CK(st::take(ds::Record{0, ds::kConstant << ds::kKindShift, {}}, second).kind == st::Got::Kind::Gone);
   second.end();
+
+  // One full batch and a tail. The order holds the old slots for every
+  // list that could see them. The reaper then holds them until it drops
+  // the batch. A newer list must not keep that batch in the order.
+  static std::shared_ptr<void> pending;
+  hooks.host_reap_now = [](std::shared_ptr<void> batch) { pending = std::move(batch); };
+  st::set_stage_hooks(hooks);
+  st::Live guarded;
+  guarded.begin();
+  constexpr u32 views = static_cast<u32>(st::kReapedFrom) + 1;
+  for (u32 i = 0; i < views; ++i) {
+    desc[2] = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(i % 6, (i / 6) % 6, 2, 1);
+    const auto entry = ds::detail::entry_kept(ds::Shader{0, desc}, 0);
+    const ds::Record record{entry[0], entry[1], {}};
+    RQ(st::take(record, guarded).kind == st::Got::Kind::Staged);
+    st::forgot(record.i, record.generation);
+  }
+  const auto free_before = st::detail::slots_now().back;
+  const auto queued_before = st::detail::order_now().waiting;
+  st::detail::sweep_again();
+  st::sweep();
+  CK(!pending && st::detail::slots_now().back == free_before);
+  CK(st::detail::order_now().waiting == queued_before + views);
+  st::Live newer;
+  newer.begin();
+  guarded.end();
+  CK(pending && st::detail::order_now().waiting == queued_before);
+  CK(st::detail::slots_now().back == free_before);
+  pending.reset();
+  CK(st::detail::slots_now().back == free_before + views);
+  newer.end();
 
   heap->Release();
   st::set_stage_hooks({});

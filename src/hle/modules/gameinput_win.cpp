@@ -61,6 +61,14 @@ bool has_key(std::span<const KeyState> keys, u8 vk) noexcept {
   return false;
 }
 
+/// The foreground window is one of ours (the title's or our fallback).
+bool focused() {
+  DWORD process = 0;
+  // A null window gives process 0.
+  GetWindowThreadProcessId(GetForegroundWindow(), &process);
+  return process == GetCurrentProcessId();
+}
+
 /// The settings menu has the input, as the last poll found it.
 std::atomic<bool> g_menu_open{false};
 
@@ -239,10 +247,12 @@ void Packets::gone(usize slot) noexcept {
   packet[slot].reset();
 }
 
-PadState fallback(std::span<const KeyState> keys) {
-  if (mouse::mnk_enabled()) return mouse::mnk_pad(keys);
+static PadState sample_keys(std::span<const KeyState> keys, taps::Sample* sample, bool system_chord = false) {
+  if (mouse::mnk_enabled()) return mouse::mnk_pad(keys, sample, system_chord);
   return fallback_table(keys);
 }
+
+PadState fallback(std::span<const KeyState> keys) { return sample_keys(keys, nullptr); }
 
 PadState fallback_table(std::span<const KeyState> keys) noexcept {
   const auto on = [&](u8 vk) { return has_key(keys, vk) ? 1.0f : 0.0f; };
@@ -539,7 +549,7 @@ struct State {
   /// keyboard's; `blocked`: the settings menu or the pipelines' making has
   /// the input, and the title gets pads at rest and no keys.
   std::vector<Event> poll(const std::array<Device, DEVICES>& devices, std::array<std::optional<PadState>, PADS> pads,
-                          std::vector<KeyState> keys, bool blocked) {
+                          std::vector<KeyState> keys, bool blocked, bool system_chord) {
     const u64 now_us = now();
     std::vector<Event> events = std::move(pending);
     pending.clear();
@@ -557,7 +567,8 @@ struct State {
       // not all become one turn of the camera on hand-off.
       mouse::discard_motion();
     }
-    const PadState typed = now_mapped ? fallback(keys) : PadState{};
+    taps::Sample sample;
+    const PadState typed = now_mapped ? sample_keys(keys, &sample, system_chord) : PadState{};
     const bool capture = now_mapped && mouse::mouse_captured();
     for (usize slot = 0; slot <= FALLBACK; ++slot) {
       // The stand-in pad is there only while no host slot has one.
@@ -566,7 +577,8 @@ struct State {
       // press nothing (a keyboard's analog-joystick interface, a virtual
       // copy of a pad), and with one listed the stand-in is gone, so a title
       // waiting on "its" pad (at its start screen) never heard the keyboard.
-      const PadState pressed = taps[slot].poll(typed, capture && pad.has_value(), now_us);
+      const u16 physical = pad ? taps::bits(*pad) : 0;
+      const PadState pressed = taps[slot].poll(typed, capture && pad.has_value(), now_us, sample, physical);
       std::optional<Value> value;
       if (pad) {
         value.emplace();
@@ -629,6 +641,7 @@ struct Hub {
   /// every frame.
   std::mutex source_mutex;
   std::unique_ptr<Source> source;
+  mouse::detail::AltChords alt_chords;
   /// Sets motor speeds on the host; taken by the rumble thread alone.
   std::mutex rumbler_mutex;
   Rumbler rumbler;
@@ -694,6 +707,7 @@ struct Hub {
     stats::poll_begins();
     std::array<std::optional<PadState>, PADS> pads;
     std::vector<KeyState> keys;
+    bool system_chord = false;
     {
       const Instant asked = Clock::now();
       std::lock_guard lock(source_mutex);
@@ -710,6 +724,9 @@ struct Hub {
       }
       const Instant typed = Clock::now();
       keys = source->keys();
+      // Filter before both F10 and pad mapping. While out of focus the
+      // host reports no keys, which does not imply Alt or Tab came up.
+      if (!keys.empty() || (alt_chords.held && focused())) system_chord = alt_chords.filter(keys);
       stats::poll_host(wait, since(typed));
     }
 #if defined(LARP_DIAGNOSTICS)
@@ -722,7 +739,7 @@ struct Hub {
     std::vector<Event> events;
     {
       std::lock_guard lock(state_mutex);
-      events = state.poll(devices, pads, std::move(keys), blocked);
+      events = state.poll(devices, pads, std::move(keys), blocked, system_chord);
     }
     stats::polled();
     deliver(events);
@@ -857,7 +874,7 @@ Hresult current_reading(const Object* self, u32 kind, const Device* device, Out 
            log_arg("sequence", found != nullptr ? static_cast<i64>(found->sequence) : i64{-1}));
   counted(state, index, found, true);
   const Hresult result = hand(out, found);
-  // The pad's presses were read: its taps need not be kept down.
+  // The title consumed this sample. A later poll can surface the next press.
   if (result == xgameruntime::kOk && found != nullptr && found->value.is_pad && found->device->index <= FALLBACK) {
     state.taps[found->device->index].read(found->value.pad);
   }
@@ -1365,14 +1382,6 @@ constexpr HostButton kButtons[14] = {
     {kLeftThumb, LEFT_STICK},
     {kRightThumb, RIGHT_STICK},
 };
-
-/// The foreground window is one of ours (the title's or our fallback).
-bool focused() {
-  DWORD process = 0;
-  // A null window gives process 0.
-  GetWindowThreadProcessId(GetForegroundWindow(), &process);
-  return process == GetCurrentProcessId();
-}
 
 }  // namespace
 

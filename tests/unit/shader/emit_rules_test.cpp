@@ -5,23 +5,50 @@
 #include "larp/shader/emit/amd_compat.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
+#include <optional>
 #include <vector>
 
 #include "check.h"
 #include "larp/shader/emit/by_hash.h"
+#include "larp/shader/emit/dense.h"
 #include "larp/shader/emit/emit.h"
 #include "larp/shader/emit/lower.h"
 #include "larp/shader/emit/mask_sift.h"
+#include "larp/shader/emit/rayquery.h"
+#include "larp/shader/emit/shader.h"
 #include "larp/shader/emit/sites.h"
 #include "larp/shader/emit/validator.h"
+#include "larp/shader/gfx10.h"
 
 using namespace larp;
 namespace bh = larp::shader::emit::by_hash;
 namespace em = larp::shader::emit;
 namespace si = larp::shader::emit::sites;
 namespace ir = larp::shader::ir;
+
+TEST(emit_table_bias_profile) {
+  namespace res = shader::resource;
+  const u32 base = em::parse_shader_opt("biasbase");
+  CHECK(em::parse_shader_opt("dense") == (em::parse_shader_opt("packedbias") | em::kOptDense));
+  CHECK(!(em::parse_shader_opt("packedbias") & em::kOptDense));
+  CHECK(base == (em::parse_shader_opt("combined") | em::kOptDirectWords));
+  CHECK(em::parse_shader_opt("packedbias") == (base | em::kOptPackedBias));
+  CHECK(!(base & em::kOptPackedBias));
+  for (u32 slot : {0u, 1u, 606783u, 999999u, res::kIndexMask}) {
+    for (u8 shift : std::array<u8, 5>{0, 4, 8, 12, 128}) {
+      const u32 packed = res::pack_bias(slot, shift);
+      CHECK((packed & res::kIndexMask) == slot);
+      CHECK((packed >> res::kBiasBit) == shift);
+      CHECK((packed >> 31) == 0);
+    }
+  }
+  for (u32 item : {0x8000'0000u, 0x8000'0001u, 0x87ff'f000u, 0xffff'ffffu})
+    CHECK(res::pack_bias(item, 12) == item);
+}
 
 TEST(emit_table_cbv_fixed_and_computed) {
   // Load a descriptor from table slot 3, entry 1, then load s8 at
@@ -79,7 +106,8 @@ TEST(emit_table_cbv_fixed_and_computed) {
   REQUIRE(promoted.has_value());
   CHECK(promoted->root_srvs.empty());
   CHECK(std::ranges::count_if(promoted->user_data, [](const auto& u) {
-          return static_cast<u32>(u.root) == shader::resource::kUserTableWord && u.slot == 3 && u.dword == 8;
+          return static_cast<u32>(u.root) == shader::resource::kUserTableWord && u.slot == 3 &&
+                 u.dword == (8u | ((em::shader_opt() & em::kOptPackedBias) ? shader::resource::kRequestBias : 0u));
         }) == 1);
 #ifdef _WIN32
   if (auto validator = em::Validator::load(em::Validator::default_path())) {
@@ -105,6 +133,74 @@ TEST(emit_table_cbv_fixed_and_computed) {
   const auto per_lane = em::with_table_cbv_limit(4, run);
   REQUIRE(per_lane.has_value());
   CHECK(per_lane->table_cbvs.empty() && std::ranges::find(per_lane->root_srvs, 252) != per_lane->root_srvs.end());
+
+  // Raw SRVs need both the slot and its byte bias. The waterfall case
+  // must retain both lookups even when fixed slots carry their bias.
+  n.used.front().kind = shader::ResourceType::Srv;
+  const auto reads = [](const auto& h, u8 slot) {
+    return std::ranges::find(h.root_srvs, slot) != h.root_srvs.end();
+  };
+  const auto lanes = direct();
+  REQUIRE(lanes && reads(*lanes, 252) && reads(*lanes, 253));
+  CHECK(std::ranges::none_of(lanes->user_data, [](const auto& u) {
+    return static_cast<u32>(u.root) == shader::resource::kUserTableWord;
+  }));
+  const auto plain = em::lower::lower({n, *p, *st, *io, *res, {}, {}, {}, 0, {.direct_words = false}});
+  REQUIRE(plain.has_value());
+  CHECK(lanes->user_data == plain->user_data);
+  CHECK(lanes->dxil == plain->dxil);
+  res->waterfall.loads.pop_back();
+  const auto fixed = direct();
+  REQUIRE(fixed.has_value());
+  CHECK(!reads(*fixed, 252));
+  // An unused trailing range must not inflate the dense host indices.
+  n.layout.push_back({shader::RootType::Constants, 0, 1, 0, 13, 4});
+  const auto sparse = direct();
+  REQUIRE(sparse && !sparse->user_data.empty());
+  if (em::shader_opt() & em::kOptDense) {
+    CHECK(fixed->user_data == sparse->user_data);
+    CHECK(fixed->dxil == sparse->dxil);
+    for (usize i = 0; i < sparse->user_data.size(); ++i) CHECK(sparse->user_data[i].index == i);
+  } else {
+    CHECK(sparse->user_data.back().index >= 14);
+  }
+  CHECK(reads(*fixed, 253) == ((em::shader_opt() & em::kOptPackedBias) == 0));
+#ifdef _WIN32
+  if (auto validator = em::Validator::load(em::Validator::default_path())) {
+    auto bytes = fixed->dxil;
+    REQUIRE(validator->validate(bytes).has_value());
+  }
+#endif
+}
+
+TEST(emit_adapter_vendor_and_fog_scope) {
+  using Vendor = em::HostVendor;
+  struct Restore {
+    Vendor vendor = em::host_vendor();
+    ~Restore() { em::set_host_vendor(vendor); }
+  } restore;
+  CHECK(em::vendor_for_pci(0) == Vendor::Other);
+  CHECK(em::vendor_for_pci(0x8086) == Vendor::Other);
+  CHECK(em::vendor_for_pci(0x10de) == Vendor::Nvidia);
+  CHECK(em::vendor_for_pci(0x1002) == Vendor::Amd);
+  CHECK(static_cast<u8>(Vendor::Nvidia) == 1 && static_cast<u8>(Vendor::Other) == 0);
+  CHECK(Vendor::Amd != Vendor::Other && Vendor::Amd != Vendor::Nvidia);
+  for (const Vendor vendor : {Vendor::Other, Vendor::Nvidia, Vendor::Amd}) {
+    em::set_host_vendor(vendor);
+    CHECK(em::host_nvidia() == (vendor == Vendor::Nvidia));
+    CHECK(em::host_amd() == (vendor == Vendor::Amd));
+    for (const bool wave32 : {true, false}) {
+      usize guarded = 0;
+      for (const auto& code : bh::codes()) {
+        const bool fog = code.len == 2240 && code.fnv == 0x344d'95a2'00f6'26b7;
+        CHECK(code.amd_only == fog);
+        if (fog) ++guarded;
+        CHECK(code.enabled_on(wave32, em::host_amd()) ==
+              (fog ? vendor == Vendor::Amd : (code.every_host || wave32)));
+      }
+      CHECK(guarded == 4);
+    }
+  }
 }
 
 TEST(emit_by_hash_tables) {
@@ -456,4 +552,281 @@ TEST(emit_mask_sift_preserves_every_lane) {
   p.sift();
   verify(p);
   CHECK(p.nodes.size() < size);
+}
+
+namespace {
+// Exercise the fog tile-list bounds guard from by_hash::codes() on synthetic dispatches
+// (port of Rust crates/larp-shader/tests/fog_tile_bounds.rs, ebdec909 + 1205bba8).
+using FogCompares = std::array<std::pair<usize, usize>, 2>;
+
+// The guard's two compares as (dimension, coordinate) indices, decoded from the table's words; none (with a
+// failure recorded) when they are not the bounds check. The C++ decoder gives names and offsets only, so the
+// VOPC operands are read from the word: src0 bits 0..8 (an SGPR below 106), vsrc1 bits 9..16.
+std::optional<FogCompares> fog_bounds_compares() {
+  std::span<const u32> guard;
+  for (const bh::Code& c : bh::codes()) {
+    if (c.len == 2240 && c.fnv == 0x344d'95a2'00f6'26b7 && c.from == 0x750) {
+      guard = c.words;
+      break;
+    }
+  }
+  CHECK(guard.size() == 3);
+  if (guard.size() != 3) return std::nullopt;
+  constexpr usize kEnd = 0x7b4 - 0x750;
+  std::vector<u32> code(kEnd / 4 + 1, 0xbf81'0000u);
+  std::copy(guard.begin(), guard.end(), code.begin());
+  std::vector<u8> bytes(code.size() * 4);
+  std::memcpy(bytes.data(), code.data(), bytes.size());
+  const auto ins = shader::gfx10::decode(bytes);
+  CHECK(ins.has_value() && ins->size() == 5);
+  if (!ins || ins->size() != 5) return std::nullopt;
+  CHECK((*ins)[2].name() == "s_cbranch_execz");
+  CHECK((*ins)[3].offset == guard.size() * 4);
+  CHECK((*ins)[4].offset == kEnd);
+  FogCompares out{};
+  for (usize i = 0; i < 2; ++i) {
+    const auto& in = (*ins)[i];
+    CHECK(in.name() == "v_cmpx_gt_u32");
+    CHECK(in.words.size() == 1);
+    if (in.name() != "v_cmpx_gt_u32" || in.words.size() != 1) return std::nullopt;
+    const u32 src0 = in.words[0] & 0x1ffu;
+    const u32 vsrc1 = (in.words[0] >> 9) & 0xffu;
+    const usize dimension = src0 == 12 ? 0 : (src0 == 13 ? 1 : 99);   // s12 width, s13 height
+    const usize coordinate = vsrc1 == 0 ? 0 : (vsrc1 == 5 ? 1 : 99);  // v0 x, v5 y
+    CHECK(dimension < 2 && coordinate < 2);
+    if (dimension >= 2 || coordinate >= 2) return std::nullopt;
+    out[i] = {dimension, coordinate};
+  }
+  return out;
+}
+
+std::optional<std::array<bool, 4>> fog_append_lanes(
+    const FogCompares& compares,
+    const std::array<u32, 2>& size,
+    const std::array<std::array<u32, 2>, 4>& tiles) {
+  std::array<bool, 4> exec{true, true, true, true};
+  for (const auto [dimension, coordinate] : compares) {
+    for (usize i = 0; i < 4; ++i) {
+      exec[i] = exec[i] && (size[dimension] > tiles[i][coordinate]);
+    }
+  }
+  if (std::ranges::any_of(exec, [](bool b) { return b; })) return exec;
+  return std::nullopt;
+}
+}  // namespace
+
+TEST(partial_fog_groups_only_reserve_visible_tiles) {
+  constexpr std::array<u32, 5> kSizes{1, 2, 159, 160, 161};
+  const auto found = fog_bounds_compares();
+  REQUIRE(found.has_value());
+  const FogCompares compares = *found;
+  for (const u32 width : kSizes) {
+    for (const u32 height : kSizes) {
+      const std::array<u32, 2> size{width, height};
+      for (usize axis = 0; axis < 2; ++axis) {
+        const u32 n = size[axis];
+        const std::array<u32, 6> splits{0, 1, 2, n > 0 ? n - 1 : 0, n, n + 1};
+        for (const u32 split : splits) {
+          std::array<std::vector<std::array<u32, 2>>, 2> lists;
+          for (u32 y = 0; y < height + 2; y += 2) {
+            for (u32 x = 0; x < width + 2; x += 2) {
+              const std::array<std::array<u32, 2>, 4> tiles{
+                  std::array<u32, 2>{x, y}, {x + 1, y}, {x, y + 1}, {x + 1, y + 1}};
+              const auto exec = fog_append_lanes(compares, size, tiles);
+              if (!exec) continue;
+              for (usize i = 0; i < 4; ++i) {
+                if ((*exec)[i]) {
+                  const usize cls = tiles[i][axis] < split ? 1 : 0;
+                  lists[cls].push_back(tiles[i]);
+                }
+              }
+            }
+          }
+          CHECK(lists[1].size() == static_cast<usize>(std::min(split, n) * size[1 - axis]));
+          std::vector<bool> seen(static_cast<usize>(width) * height, false);
+          for (const auto& list : lists) {
+            for (const auto [x, y] : list) {
+              REQUIRE(x < width && y < height);
+              const usize idx = static_cast<usize>(y) * width + x;
+              REQUIRE(!seen[idx]);
+              seen[idx] = true;
+            }
+          }
+          CHECK(std::ranges::all_of(seen, [](bool present) { return present; }));
+        }
+      }
+    }
+  }
+}
+
+TEST(fog_guard_checks_unsigned_coordinates_before_append) {
+  const auto found = fog_bounds_compares();
+  REQUIRE(found.has_value());
+  const FogCompares compares = *found;
+  constexpr u32 kMax = std::numeric_limits<u32>::max();
+  constexpr u32 kSign = 1u << 31;
+  constexpr u32 kI32Max = static_cast<u32>(std::numeric_limits<i32>::max());
+  for (usize axis = 0; axis < 2; ++axis) {
+    const auto tiles_at = [axis](const std::array<u32, 4>& values) {
+      std::array<std::array<u32, 2>, 4> tiles{};
+      for (usize i = 0; i < 4; ++i) tiles[i][axis] = values[i];
+      return tiles;
+    };
+    CHECK((fog_append_lanes(compares, {160, 160}, tiles_at({159, 160, kMax, kSign})) ==
+          std::optional<std::array<bool, 4>>({true, false, false, false})));
+
+    struct Case {
+      u32 bound;
+      std::array<u32, 4> coords;
+      std::optional<std::array<bool, 4>> expected;
+    };
+    const std::array<Case, 3> cases{{
+        {0, {0, 1, kSign, kMax}, std::nullopt},
+        {kSign, {kI32Max, kSign, kMax - 1, kMax}, std::array<bool, 4>{true, false, false, false}},
+        {kMax, {kI32Max, kSign, kMax - 1, kMax}, std::array<bool, 4>{true, true, true, false}},
+    }};
+    for (const auto& c : cases) {
+      std::array<u32, 2> size{1, 1};
+      size[axis] = c.bound;
+      CHECK(fog_append_lanes(compares, size, tiles_at(c.coords)) == c.expected);
+    }
+  }
+}
+
+TEST(largest_fog_grid_keeps_both_lists_addressable) {
+  constexpr u32 kD3d12TextureAxis = 16'384;
+  constexpr u32 kAxis = (kD3d12TextureAxis + 7) / 8;
+  constexpr u32 kLast = kAxis - 1;
+  constexpr u32 kMax = std::numeric_limits<u32>::max();
+  const std::array<std::array<u32, 2>, 4> tiles{
+      std::array<u32, 2>{kLast, kLast}, {kAxis, kLast}, {kLast, kAxis}, {kMax, kLast}};
+  const auto found = fog_bounds_compares();
+  REQUIRE(found.has_value());
+  CHECK((fog_append_lanes(*found, {kAxis, kAxis}, tiles) ==
+        std::optional<std::array<bool, 4>>({true, false, false, false})));
+  constexpr i64 kStride = static_cast<i64>(kAxis) * kAxis;
+  static_assert(kStride == 4'194'304);
+  static_assert(kStride + (kStride - 1) == 8'388'607);
+  static_assert(kStride + (kStride - 1) <= std::numeric_limits<i32>::max());
+}
+
+// The ray query's validity check and trace (Rust main's emit/rayquery.rs tests
+// ray_valid_emits_select_clamp_and_validates and trace_ray_inline_receives_clamped_tmin_only_when_clamped, 9d77f0d4
+// + 3c5225dc). The two GPU tests of the Rust (check_ray_valid_on_gpu) are not ported: larp_unit has no D3D12 device.
+namespace {
+namespace bc = larp::shader::emit::bitcode;
+
+// Whether the module declared FMax (dx.op.binary.f32): the range check compares bits, never through FMax.
+bool declares_fmax(em::shader::Shader& s) {
+  const bc::V f = s.m.f32_const(0);
+  const std::array<bc::V, 2> args{f, f};
+  return s.m.existing_dx_op("binary.f32", s.t.f32, s.t.i32, args).has_value();
+}
+
+#ifdef _WIN32
+void validate_ray_shader(std::vector<u8> dxil, const char* what) {
+  if (auto validator = em::Validator::load(em::Validator::default_path())) {
+    auto result = validator->validate(dxil);
+    if (!result) std::printf("%s validation failed %s\n", what, result.error().c_str());
+    CHECK(result.has_value());
+  }
+}
+#endif
+}  // namespace
+
+TEST(emit_ray_constant_bits_stop_on_cycles_and_preserve_signed_zero) {
+  bc::Module m;
+  const usize b = m.new_block();
+  const auto f = m.float_ty();
+  const auto cycle = m.cast(b, bc::Cast::Bitcast, bc::V::inst(0), f);
+  CHECK(cycle == bc::V::inst(0));
+  CHECK(!m.float_k(cycle));
+  CHECK(!m.float_k(bc::V::inst(500)));
+  CHECK(!m.float_k(m.i8_const(0)));
+  for (u32 bits : {0u, 0x8000'0000u, 1u, 0x8000'0001u, 0x7f80'0000u}) {
+    const auto cast = m.cast(b, bc::Cast::Bitcast, m.i32_const(bits), f);
+    const auto value = m.float_k(cast);
+    REQUIRE(value.has_value());
+    CHECK(std::bit_cast<u32>(*value) == bits);
+  }
+}
+
+TEST(emit_ray_valid_emits_select_clamp_and_validates) {
+  em::shader::Shader s(false);
+  s.threads = std::array<u32, 3>{1, 1, 1};
+  s.user_data = 8;
+  const usize b = s.entry;
+  const bc::V zero = s.m.i32_const(0);
+  const bc::V one = s.m.i32_const(1);
+  const bc::V h_ud = s.user_data_handle();
+  const bc::V h_uav = s.root_uav_handle(0);
+  const bc::V row0 = s.op(b, "cbufferLoadLegacy.i32", bc::Attr::ReadOnly, s.t.cbuf_ret, 59, {h_ud, zero});
+  const bc::V row1 = s.op(b, "cbufferLoadLegacy.i32", bc::Attr::ReadOnly, s.t.cbuf_ret, 59, {h_ud, one});
+  std::array<bc::V, 8> f{};
+  for (u32 c = 0; c < 4; ++c) {
+    f[c] = s.m.cast(b, bc::Cast::Bitcast, s.m.extract(b, row0, c), s.t.f32);
+    f[4 + c] = s.m.cast(b, bc::Cast::Bitcast, s.m.extract(b, row1, c), s.t.f32);
+  }
+  const auto [valid, clamped] =
+      em::emit_ray_valid(s, b, f[0], true, f[1], {f[2], f[3], f[4]}, {f[5], f[6], f[7]}, true);
+  CHECK(clamped != f[0]);
+  const bc::V valid_i32 = s.m.select(b, valid, one, zero);
+  const bc::V clamped_i32 = s.m.cast(b, bc::Cast::Bitcast, clamped, s.t.i32);
+  const bc::V undef = s.m.undef(s.t.i32);
+  const bc::V four = s.m.i32_const(4);
+  const bc::V mask = s.m.i8_const(0xF);
+  s.op(b, "rawBufferStore.i32", bc::Attr::NoUnwind, s.t.void_, 140,
+       {h_uav, zero, undef, valid_i32, clamped_i32, zero, zero, mask, four});
+  s.m.terminate(b, bc::Term::ret());
+  CHECK(!declares_fmax(s));
+  std::vector<u8> dxil = s.finish();
+  CHECK(!dxil.empty());
+#ifdef _WIN32
+  validate_ray_shader(std::move(dxil), "ray_valid shader");
+#endif
+}
+
+TEST(emit_trace_ray_inline_receives_clamped_tmin_only_when_clamped) {
+  struct Case { bool clamp_tmin, amd; };
+  for (const auto [clamp_tmin, amd] : {Case{true, true}, Case{false, true}, Case{true, false}, Case{false, false}}) {
+    em::shader::Shader s(false);
+    s.threads = std::array<u32, 3>{1, 1, 1};
+    s.user_data = 8;
+    const usize b = s.entry;
+    const bc::V zero = s.m.i32_const(0);
+    const bc::V one = s.m.i32_const(1);
+    const bc::V h_ud = s.user_data_handle();
+    const bc::V row0 = s.op(b, "cbufferLoadLegacy.i32", bc::Attr::ReadOnly, s.t.cbuf_ret, 59, {h_ud, zero});
+    const bc::V tmin_raw = s.m.cast(b, bc::Cast::Bitcast, s.m.extract(b, row0, 0), s.t.f32);
+    const bc::V tmin = clamp_tmin ? tmin_raw : s.m.f32_const(0);
+    const bc::V tmax = s.m.cast(b, bc::Cast::Bitcast, s.m.extract(b, row0, 1), s.t.f32);
+    const bc::V fz = s.m.f32_const(0);
+    const std::array<bc::V, 3> origin{fz, fz, fz};
+    const std::array<bc::V, 3> direction{fz, fz, s.m.f32_const(0x3f80'0000u)};
+    const auto [valid, clamped] = em::emit_ray_valid(s, b, tmin, clamp_tmin, tmax, origin, direction, amd);
+    const usize trace = s.m.new_block();
+    const usize exit = s.m.new_block();
+    s.m.terminate(b, bc::Term::cond_br(valid, trace, exit));
+    const bc::V handle = s.rtas_handle(0);
+    const bc::V flags = s.m.i32_const(0x200);  // RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
+    const bc::V rq = s.op(trace, "allocateRayQuery", bc::Attr::NoUnwind, s.t.i32, 178, {flags});
+    const std::vector<bc::V> args =
+        em::emit_trace_ray_inline(s, trace, rq, handle, flags, one, origin, clamped, direction, tmax);
+    s.m.terminate(trace, bc::Term::br(exit));
+    s.m.terminate(exit, bc::Term::ret());
+    // After the opcode: rq, handle, flags, mask, origin (4..6), t min (7), direction (8..10), t max (11).
+    REQUIRE(args.size() == 12);
+    CHECK(args[7] == clamped);
+    if (clamp_tmin && amd) {
+      CHECK(clamped != tmin);
+    } else {
+      CHECK(clamped == tmin);  // +0, or an adapter using the original ordered comparison
+    }
+    CHECK(!declares_fmax(s));
+    std::vector<u8> dxil = s.finish();
+    CHECK(!dxil.empty());
+#ifdef _WIN32
+    validate_ray_shader(std::move(dxil), "TraceRayInline shader");
+#endif
+  }
 }

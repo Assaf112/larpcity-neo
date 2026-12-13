@@ -1017,7 +1017,8 @@ i32 on_gap(u32 code, u32 parameters, usize what, usize at) {
   }
   const auto held = [&] {
     for (const auto& c : g_spans.changes) {
-      if (c.at <= at && at < c.end) return true;
+      // A queued remap may itself be waiting for this reader. Only an active remap can have opened a gap.
+      if (c.under_way && c.at <= at && at < c.end) return true;
     }
     return false;
   };

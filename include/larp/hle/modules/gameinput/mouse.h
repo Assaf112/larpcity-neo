@@ -20,10 +20,9 @@
 // - With the direct camera (larp/hle/mousehook.h) live, the mouse turns the
 //   camera itself and the right stick rests
 //
-// Where the player sits and what is in hand come from larp/hle/vehicle.h, a
-// stand-in for larp-hle vehicle.rs: on foot, weapon unknown. Keyboard
-// driving, the pilot's seat, `lmb_melee` and `ads_sensitivity` are complete
-// here and take effect when that file is ported.
+// Where the player sits and what is in hand come from larp/hle/vehicle.h
+// (larp-hle vehicle.rs): keyboard driving, the pilot's seat, `lmb_melee` and
+// `ads_sensitivity` follow its reads.
 //
 // Not ported: everything that writes `controls.ini` (see controls.h), so the
 // `[` / `]` sensitivity keys change the running value only; the F10 menu's
@@ -39,6 +38,7 @@
 #include "larp/core/base.h"
 #include "larp/hle/modules/gameinput.h"
 #include "larp/hle/modules/gameinput/controls.h"
+#include "larp/hle/modules/gameinput/taps.h"
 #include "larp/hle/vehicle.h"
 
 namespace larp::hle::gameinput::mouse {
@@ -119,8 +119,11 @@ bool set_capture(void* hwnd, bool capture);
 bool handle_window_message(void* hwnd, u32 message, uptr wparam, iptr lparam);
 
 /// The pad mouse and keyboard make now, `keys` the keyboard's held keys as
-/// the poll has them.
-[[nodiscard]] PadState mnk_pad(std::span<const KeyState> keys);
+/// the poll has them. The optional sample describes the same poll to each
+/// connected pad's tap queue. The host strips Windows shortcuts before
+/// the menu and bindings see them, but stick holds must yield as well.
+[[nodiscard]] PadState mnk_pad(std::span<const KeyState> keys, taps::Sample* sample = nullptr,
+                               bool system_chord = false);
 
 /// The pure parts, for the implementation and its tests.
 namespace detail {
@@ -140,6 +143,27 @@ inline constexpr u32 BUTTON_X2 = 1u << 4;
 /// 6) in `mb`, else a key in `keys`.
 [[nodiscard]] bool bound_vk_held(std::span<const KeyState> keys, u32 mb, u8 vk) noexcept;
 [[nodiscard]] bool any_bound_vk_held(std::span<const KeyState> keys, u32 mb, std::span<const u8> vks) noexcept;
+/// Whether a Windows Alt system chord (Alt+Enter, Alt+Tab, Alt+F4) is held,
+/// so those keys reach neither the bindings nor the stick holds
+/// (upstream 9112afa7).
+[[nodiscard]] bool is_alt_system_chord(std::span<const KeyState> keys) noexcept;
+/// Suppress the keys of a system shortcut until each is released. Otherwise
+/// letting go of Alt first can turn Alt+Tab into a fresh weapon wheel press.
+struct AltChords {
+  u8 held = 0;
+  [[nodiscard]] bool filter(std::vector<KeyState>& keys) noexcept;
+};
+/// The mouse's stick holds this poll: the right-stick mouse (under the
+/// direct camera) and the two puzzle drags. Each yields to an Alt system
+/// chord.
+struct StickHolds {
+  bool right_stick_mouse = false;
+  bool left_drag = false;
+  bool right_drag = false;
+  friend bool operator==(const StickHolds&, const StickHolds&) = default;
+};
+[[nodiscard]] StickHolds mouse_stick_holds(const Bindings& cfg, std::span<const KeyState> keys, u32 mb,
+                                           bool direct_active, bool captured, bool map_open) noexcept;
 /// Whether `vk` names a mouse button, not a keyboard key.
 [[nodiscard]] constexpr bool is_mouse_vk(u8 vk) noexcept {
   return vk == 0x01 || vk == 0x02 || vk == 0x04 || vk == 0x05 || vk == 0x06;
@@ -200,7 +224,7 @@ struct LookFilter {
 /// handbrake key keeps its on-foot button), `direct_active` the direct
 /// camera hook is in (its `right_stick_mouse` key claims a mouse button).
 [[nodiscard]] u32 eval_buttons(const Bindings& cfg, std::span<const KeyState> keys, u32 mb, bool driving,
-                               bool cinematic, bool direct_active) noexcept;
+                               bool cinematic, bool direct_active, bool flying = false) noexcept;
 
 /// At the wheel: the move keys are gas and brake, Shift / Ctrl lean; the left
 /// button fires (RB) unless the cinematic camera is on.
@@ -226,9 +250,21 @@ inline constexpr float DRAG_REST = 0.02f;
 std::optional<std::pair<float, float>> advance_drag(std::optional<std::pair<float, float>>& slot, bool held, float dx,
                                                     float dy, float range, bool invert_y) noexcept;
 
+/// One mouse can place each puzzle stick independently. With both drags
+/// held, only the newest takes the motion. The other keeps its position.
+using DragPosition = std::optional<std::pair<float, float>>;
+struct DragSticks {
+  DragPosition left;
+  DragPosition right;
+  bool right_newest = false;
+};
+
+[[nodiscard]] std::pair<DragPosition, DragPosition> advance_drags(DragSticks& d, bool left_held, bool right_held,
+                                                                  float dx, float dy, float range, bool invert_y) noexcept;
+
 /// eval_buttons in the pilot's seat: keys bound to flying do that only.
 [[nodiscard]] u32 eval_flight_buttons(const Bindings& cfg, std::span<const KeyState> keys, u32 mb,
-                                      bool direct_active);
+                                      bool direct_active) noexcept;
 
 /// The pilot's-seat keys on the pad the title's aircraft read (RT / LT
 /// throttle, X / B yaw, the left stick pitch and roll, RB fire, L3 the
@@ -245,10 +281,10 @@ void apply_flight_overrides(const Bindings& cfg, std::span<const KeyState> keys,
 [[nodiscard]] float trigger_for_seat(std::span<const KeyState> keys, u32 mb, u8 vk, u32 hard_bit, u8 hard_vk,
                                      bool flying, const FlightBinds& flight) noexcept;
 
-/// I / J / K / L as the right stick, inside the unit circle; while flying,
-/// without those a flight binding claims.
-[[nodiscard]] std::pair<float, float> ijkl_right_stick(std::span<const KeyState> keys, bool flying,
-                                                       const FlightBinds& flight) noexcept;
+/// Keyboard directions use I/J/K/L unless overridden. Other seat controls
+/// take priority over the same keys.
+[[nodiscard]] std::pair<float, float> keyboard_right_stick(const Bindings& cfg, std::span<const KeyState> keys,
+                                                            u32 mb, bool driving, bool flying) noexcept;
 
 /// What the engine asks of the system, for tests: with a mock installed no
 /// call reaches the system (no cursor is hidden, clipped or moved, no raw

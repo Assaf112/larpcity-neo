@@ -135,7 +135,8 @@ ScratchCounters& scratch_counters() noexcept {
 // ---- chunks ----
 
 Chunk::Chunk(Chunk&& other) noexcept
-    : buffer(std::exchange(other.buffer, nullptr)), data(other.data), gpu(other.gpu), card(other.card) {}
+    : buffer(std::exchange(other.buffer, nullptr)), data(other.data), gpu(other.gpu), card(other.card),
+      sampled_spare(other.sampled_spare) {}
 
 Chunk& Chunk::operator=(Chunk&& other) noexcept {
   if (this != &other) {
@@ -144,6 +145,7 @@ Chunk& Chunk::operator=(Chunk&& other) noexcept {
     data = other.data;
     gpu = other.gpu;
     card = other.card;
+    sampled_spare = other.sampled_spare;
   }
   return *this;
 }
@@ -192,6 +194,7 @@ void give_chunks(std::vector<std::pair<Chunk, u64>> chunks) {
   {
     std::lock_guard lock(g_spare_mu);
     for (auto& [chunk, size] : chunks) {
+      chunk.sampled_spare = false;
       if (std::optional<Chunk> back = spare().give(std::move(chunk), size, kSpareMost)) {
         sub(alive()[1], 1);
         sub(alive()[2], size);
@@ -207,6 +210,41 @@ void give_chunks(std::vector<std::pair<Chunk, u64>> chunks) {
     Chunk gone(std::move(chunk));
     (void)gone;
   }
+}
+
+u64 trim_cold_scratch(u64 budget, u64 used) {
+  if (budget == 0) return 0;
+  constexpr u64 margin = u64{128} << 20;
+  const u64 available = used >= budget ? 0 : budget - used;
+  const u64 wanted = available < margin ? margin - available : 0;
+  u64 bytes = 0;
+  std::vector<Chunk> retired;
+  {
+    std::lock_guard lock(g_spare_mu);
+    auto& pool = spare();
+    // Oldest first. Move the owner out before compacting the vector so no
+    // resource is released inside the lock. A take and return resets the mark.
+    auto out = pool.kept.begin();
+    for (auto it = out; it != pool.kept.end(); ++it) {
+      auto& [chunk, size] = *it;
+      if (chunk.card && chunk.sampled_spare && bytes < wanted) {
+        retired.push_back(std::move(chunk));
+        bytes += size;
+        continue;
+      }
+      chunk.sampled_spare = chunk.card;
+      if (out != it) *out = std::move(*it);
+      ++out;
+    }
+    pool.kept.erase(out, pool.kept.end());
+    if (!bytes) return 0;
+    pool.bytes -= bytes;
+    sub(alive()[3], retired.size());
+    sub(alive()[4], bytes);
+    sub(alive()[1], retired.size());
+    sub(alive()[2], bytes);
+  }
+  return bytes;
 }
 
 void budget_taken(usize at) noexcept {

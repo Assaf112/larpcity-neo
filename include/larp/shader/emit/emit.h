@@ -70,10 +70,24 @@ using by_hash::rules_for;
 void set_host_max_wave(u32 lanes) noexcept;
 // Whether lowering uses the forms for an adapter limited to 32 lanes.
 [[nodiscard]] bool host_uses_wave32() noexcept;
-// Whether the host GPU is NVIDIA's: its graphics stages add the host's zero to
-// their user-data rows (shader::kUserZero says why; Neo patch upstream/0105).
+// One byte in the translation, offline index and pipeline cache identities.
+// Keep the earlier generic and NVIDIA values. Unknown adapters must not opt
+// into AMD-specific corrections.
+enum class HostVendor : u8 { Other = 0, Nvidia = 1, Amd = 2 };
+[[nodiscard]] constexpr HostVendor vendor_for_pci(u32 id) noexcept {
+  if (id == 0x10de) return HostVendor::Nvidia;
+  if (id == 0x1002) return HostVendor::Amd;
+  return HostVendor::Other;
+}
+void set_host_vendor(HostVendor vendor) noexcept;
+[[nodiscard]] HostVendor host_vendor() noexcept;
+[[nodiscard]] inline bool host_amd() noexcept { return host_vendor() == HostVendor::Amd; }
+
+// This compatibility setter treats false as an unspecified vendor.
+// Use set_host_vendor for AMD.
 void set_host_nvidia(bool nvidia) noexcept;
-// Whether the host GPU is NVIDIA's (set_host_nvidia; false until set).
+// NVIDIA's graphics stages add the host's zero to their user-data rows
+// (shader::kUserZero says why, Neo patch upstream/0105).
 [[nodiscard]] bool host_nvidia() noexcept;
 
 // Optional lowering rules. Keep the requested bits distinct from hardware support
@@ -154,9 +168,24 @@ inline constexpr u32 kOptZeroPair = 4096;
 inline constexpr u32 kOptAddress = 8192;
 inline constexpr u32 kOptLoopTables = 16384;
 inline constexpr u32 kOptDynamicSmem = 32768;
+inline constexpr u32 kOptScaled = 1u << 24;
+inline constexpr u32 kOptJoined = 1u << 25;
+inline constexpr u32 kOptSaturate = 1u << 26;
+inline constexpr u32 kOptReadSpans = 1u << 23;
+inline constexpr u32 kOptLiveMesh = 1u << 22;
 inline constexpr u32 kOptDefer = 65536;
 inline constexpr u32 kOptPages = 131072;
 inline constexpr u32 kOptWaves = 262144;
+inline constexpr u32 kOptNorm = 524288;
+inline constexpr u32 kOptPackedBias = 1048576;
+
+// For normalized fields of 1 to 16 bits. Split x/(2^w-1) into a
+// power-of-two scaling and a small correction to avoid shader division.
+struct NormFactors { f32 scale, correction; };
+constexpr NormFactors norm_factors(u32 w) {
+  const u32 base = 1u << w;
+  return {1.0f / static_cast<f32>(base), static_cast<f32>(1.0 / static_cast<double>(base - 1))};
+}
 
 // Two overlapping 32 KiB halves allow a fixed read up to 32 KiB from any
 // aligned base in the first half. Only publish complete 64 KiB views.

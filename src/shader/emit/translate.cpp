@@ -431,6 +431,31 @@ Translated emit_forms(const Container& c, const NativeProgram& native, const ir:
   // (a mask with lanes elsewhere is only helped by the exact forms: not by each half-wave
   // on its own)
   const bool exact_only = original_what && *original_what == lower::kMaskElsewhere;
+  const auto form = [&](std::optional<ir::Program> p) -> std::unique_ptr<Form> {
+    if (!p) return nullptr;
+    auto f = std::make_unique<Form>();
+    f->p = std::move(*p);
+    auto st = structure::structure(f->p);
+    if (!st) return nullptr;
+    f->st = std::move(*st);
+    auto io = io::raise(f->p, native);
+    if (!io) return nullptr;
+    f->io = std::move(*io);
+    auto res = resource::track(f->p, native.layout, native.stage, &f->st);
+    if (!res) return nullptr;
+    f->res = std::move(*res);
+    return f;
+  };
+  // An AMD native 64-lane wave can encounter the same EXECZ early return
+  // as two 32-lane waves. Retry only the full-wave half sum. Keep the
+  // original refusal if the proof that every lane participates still fails.
+  if (host_amd() && native.stage == HwStage::Cs && native.wave64 && !host_uses_wave32() && original_what &&
+      *original_what == "a wave sum of 16-bit floats where not every lane runs") {
+    if (auto full = form(ir::without_early_outs(p))) {
+      Emitted again = emit_program(c, native, full->p, full->st, full->io, full->res);
+      if (again && again->second == std::optional<u32>(64)) return shader_of(std::move(again));
+    }
+  }
   if (stuck && native.stage == HwStage::Cs && native.wave64 && host_uses_wave32()) {
     const auto done = [](const Emitted& r) { return r && r->second != std::optional<u32>(64); };
     // A program named in by_hash: as the console runs it, two console lanes to a host
@@ -446,23 +471,6 @@ Translated emit_forms(const Container& c, const NativeProgram& native, const ir:
     // two half-tile ones).
     const auto idiom = [](const ir::Program& p, const structure::Structured& st) {
       return !lower::wave_local(p, st).has_value();
-    };
-    // The program in two other forms: without its early-outs, and without any branch that
-    // only skips code no lane is left for.
-    const auto form = [&](std::optional<ir::Program> p) -> std::unique_ptr<Form> {
-      if (!p) return nullptr;
-      auto f = std::make_unique<Form>();
-      f->p = std::move(*p);
-      auto st = structure::structure(f->p);
-      if (!st) return nullptr;
-      f->st = std::move(*st);
-      auto io = io::raise(f->p, native);
-      if (!io) return nullptr;
-      f->io = std::move(*io);
-      auto res = resource::track(f->p, native.layout, native.stage, &f->st);
-      if (!res) return nullptr;
-      f->res = std::move(*res);
-      return f;
     };
     // A program named in by_hash: as the console runs it. No skip is left out (a lane the
     // console keeps out of a region stays out of it), the per-lane branches around its

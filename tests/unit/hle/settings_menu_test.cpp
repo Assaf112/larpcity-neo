@@ -311,6 +311,20 @@ TEST(settings_menu_closing_swallow_ignores_unrelated_keys_and_holds_a_chord) {
   CHECK(chord.active(0, kView, {}, at_1s));
   CHECK(!chord.active(0, 0, {}, at_1s + milliseconds(50)));
   CHECK(!chord.active(menu::TOGGLE, kView | kMenu, {}, t0 + SWALLOW_MAX));
+  // Upstream 9b634899 (#3646): the stick held the same way on both sides of
+  // closing does not extend the block once the digital closer is let go; a
+  // D-pad or arrow-key Left still blocks until it releases.
+  constexpr u32 kB = 0x8, kDpadLeft = 0x100;  // gameinput::B, gameinput::LEFT
+  const Swallow stick = Swallow::start(menu::BACK | menu::LEFT, kB, {}, t0);
+  CHECK(stick.active(menu::BACK | menu::LEFT, kB, {}, t1));
+  CHECK(!stick.active(menu::LEFT, 0, {}, t1));
+  const Swallow dpad = Swallow::start(menu::LEFT, kDpadLeft, {}, t0);
+  CHECK(dpad.active(menu::LEFT, kDpadLeft, {}, t1));
+  CHECK(!dpad.active(menu::LEFT, 0, {}, t1));
+  const u8 arrow_left[] = {0x25};
+  const Swallow arrow = Swallow::start(menu::LEFT, 0, arrow_left, t0);
+  CHECK(arrow.active(menu::LEFT, 0, arrow_left, t1));
+  CHECK(!arrow.active(menu::LEFT, 0, {}, t1));
   // A stuck key: over at the deadline.
   const Swallow key = Swallow::start(menu::TOGGLE, 0, f10, t0);
   CHECK(key.active(menu::TOGGLE, 0, f10, t0 + milliseconds(1000)));
@@ -577,6 +591,18 @@ TEST(settings_menu_an_option_fixed_by_the_environment_is_not_changed) {
   CHECK(text_at(*selected_row(*g_panel), 34) == "boost");
   CHECK(read(m.path) == "[picture]\nreflex = off\n");
   _putenv_s("LARP_REFLEX", "");
+}
+
+TEST(settings_menu_identifies_the_builtin_neo_layout) {
+  const auto built_in = hle::gameinput::controls::resolve_startup(std::nullopt, {});
+  hle::gameinput::mouse::detail::reset_for_test(built_in);
+  Loaded m("");
+  (void)m.press(menu::TOGGLE);
+  (void)m.press(menu::NEXT_PAGE);
+  REQUIRE(g_panel.has_value() && g_panel->rows.size() == kRows);
+  CHECK(text_at(g_panel->rows[kFirstOption], 34) == "Neo (built-in)");
+  CHECK(text_at(g_panel->rows[kFirstOption], 60) == "built-in");
+  hle::gameinput::mouse::detail::reset_for_test(hle::gameinput::controls::Controls{});
 }
 
 TEST(settings_menu_pages_and_the_controls_tab) {

@@ -850,3 +850,46 @@ TEST(dstorage_worker_reuses_only_complete_reads_and_bounds_retention) {
   std::error_code ec;
   std::filesystem::remove(path, ec);
 }
+
+TEST(dstorage_store_leaves_its_drive_keep_free) {
+  constexpr u64 kGb = u64{1} << 30;
+  using st::detail::kKeepFree;
+  using st::detail::kLookEvery;
+  using st::detail::Room;
+  using Free = std::optional<u64>;
+  // 12 GB free with 3 GB stored: 2 GB more may go, the rest stays free.
+  Room room;
+  CHECK(room.allows(3 * kGb, kGb, [] { return Free(12 * kGb); }));
+  int looked = 0;
+  CHECK(room.allows(3 * kGb + (64 << 20), 128 << 20, [&] {
+    ++looked;
+    return Free(0);
+  }));
+  CHECK(looked == 0);
+  Room tight;
+  CHECK(!tight.allows(3 * kGb, 2 * kGb + 1, [] { return Free(12 * kGb); }));
+  // Already short of kKeepFree, or the free space unknown: nothing more.
+  Room short_of;
+  CHECK(!short_of.allows(0, 1, [] { return Free(kKeepFree - 1); }));
+  Room unknown;
+  CHECK(!unknown.allows(0, 1, [] { return Free(); }));
+  // Looked at again once kLookEvery more is stored: the drive filled from elsewhere.
+  Room again;
+  int looks = 0;
+  const auto free_gb = [&](u64 gb) {
+    ++looks;
+    return Free(gb * kGb);
+  };
+  CHECK(again.allows(0, 1 << 20, [&] { return free_gb(100); }));
+  CHECK(again.allows(kLookEvery - (1 << 20), 1 << 20, [&] { return free_gb(0); }));
+  CHECK(!again.allows(kLookEvery, 1 << 20, [&] { return free_gb(kKeepFree / kGb); }));
+  CHECK(looks == 2);
+}
+
+TEST(dstorage_store_space_check_rejects_wrapped_records) {
+  st::detail::Room room;
+  const auto plentiful = [] { return std::optional<u64>(~u64{0}); };
+  CHECK(room.allows(~u64{0} - 32, 32, plentiful));
+  CHECK(!room.allows(~u64{0} - 32, 33, plentiful));
+  CHECK(!room.allows(~u64{0}, 1, plentiful));
+}

@@ -1051,7 +1051,9 @@ void enqueue(const std::shared_ptr<Pending>& p) {
   // Leave both released and deferred pipelines to the first draw, unless
   // requested for residency or a family prediction reopened the deferral.
   const bool resident = detail::kept_under_commit_guard(p->wants_residency(), g_drawn_commit_low.load(kRelaxed));
-  if (detail::queue_skips_warmed(p->warmed.load(kRelaxed), resident, p->deferred.load(kRelaxed))) return;
+  // When a failed probe clears warmed, observe its deferral too.
+  const bool warmed = p->warmed.load(std::memory_order_acquire);
+  if (detail::queue_skips_warmed(warmed, resident, p->deferred.load(kRelaxed))) return;
   if (!pipeline::detail::skipped(p->shaders) && !p->shaders.empty()) start(p, kQueued);
 }
 
@@ -1463,7 +1465,8 @@ std::shared_ptr<Pending> next() {
 // Whether it took it.
 bool take(Pending& p, usize slot) {
   std::lock_guard lock(state().queue_mu);
-  if (p.made.get() != nullptr || p.asked.load(kRelaxed) != kNotAsked || p.queue_state.load(kRelaxed) != kNotQueued)
+  if (!p.warmed.load(kRelaxed) || p.made.get() != nullptr || p.asked.load(kRelaxed) != kNotAsked ||
+      p.queue_state.load(kRelaxed) != kNotQueued || p.wants_residency())
     return false;
   p.queue_state.store(kMaking, kRelaxed);
   p.maker.store(worker_id(slot), std::memory_order_release);
@@ -1491,6 +1494,45 @@ void report(std::string_view when) {
                   when, made, cap_n, budget_mb, (made * detail::kPerPipeline) >> 20, then >> 20,
                   private_bytes().value_or(0) >> 20, g_first_asks.load(kRelaxed), g_hits.load(kRelaxed),
                   g_to_worker.load(kRelaxed), g_scans.load(kRelaxed), g_drawn_commit_low.load(kRelaxed)));
+}
+
+// Only this invocation's publication counts. After a release another
+// thread may already have published its own ordinary creation.
+bool load(Pending& p) {
+  if (p.asked.load(kRelaxed) != kNotAsked || p.wants_residency() ||
+      !keeps(p.computes(), g_drawn_commit_low.load(kRelaxed))) {
+    if (p.release_if_unasked(false))
+      notify_done();
+    else
+      p.make();
+    return false;
+  }
+  // The scan excludes compute and quad variants. Use the actual host
+  // description, including its current layout and static sampler places.
+  forget_described();
+  auto host = detail::load_or_handoff(
+      p, [&] { return HostPipeline::make(p.shaders, p.graphics.get(), false); },
+      [&](bool released) {
+        forget_described();
+        if (released)
+          notify_done();
+        else
+          p.make();
+      });
+  if (!host) return false;
+  manifest::note(p.key(), blobs::take_last_name(), samplers::take_run_own());
+  if (g_drawn_commit_low.load(kRelaxed) && p.release_if_unasked(false)) {
+    g_released.fetch_add(1, kRelaxed);
+    notify_done();
+    return false;
+  }
+  const bool published = p.made.set(std::move(host));
+  if (published) {
+    const u64 kept = g_kept_for_draws.fetch_add(1, kRelaxed) + 1;
+    if (kept % kDrawnCommitCheckStride == 0) refresh_drawn_commit_guard();
+  }
+  notify_done();
+  return published;
 }
 
 void run(usize slot, bool reports) {
@@ -1536,12 +1578,13 @@ void run(usize slot, bool reports) {
     // worker (after_made).
     raised = make::detail::set_own_priority(lock, mark, raised, false,
                                             [](bool normal) { set_own_thread_priority(normal); });
+    bool kept;
     {
       const make::detail::Making making(p->maker, worker_id(slot));
-      p->make();
+      kept = load(*p);
     }
     raised = make::detail::after_made(lock, mark, raised);
-    if (const auto* made = p->made.get(); made != nullptr && *made != nullptr) {
+    if (kept) {
       {
         std::lock_guard keys(g_made_keys_mu);
         if (!g_made_keys) g_made_keys.emplace();
@@ -1693,6 +1736,19 @@ bool Pending::release_if_unasked(bool keep_resident, bool defer) {
   return true;
 }
 
+bool Pending::release_ahead_miss() {
+  std::lock_guard lock(state().queue_mu);
+  if (asked.load(kRelaxed) != kNotAsked ||
+      detail::kept_under_commit_guard(wants_residency(), g_drawn_commit_low.load(kRelaxed)))
+    return false;
+  // A family hint may already be set. It requested a warm blob only.
+  // Do not poll again or publish a permanent failed result.
+  deferred.store(true, kRelaxed);
+  warmed.store(false, std::memory_order_release);
+  queue_state.store(kNotQueued, kRelaxed);
+  return true;
+}
+
 // The choice (kept or released) is made under the queue's lock, where a
 // first ask queues it (start): an ask before the choice is seen by it, and
 // one after finds the pipeline not queued.
@@ -1728,13 +1784,11 @@ void Pending::make() {
   const bool keep_quad = !compute && detail::keeps_quad_variant(base != nullptr, g_drawn_commit_low.load(kRelaxed));
   // One the title created during its world's load (LARP_KEEP_WORLD_LOAD) is
   // made and kept too, under the same commit guard.
-  // Neo common/0001: one made ahead by ahead's own threads is kept as one of the world's load is.
-  const bool made_ahead = ahead::keeps(compute, g_drawn_commit_low.load(kRelaxed));
   const bool selected = warm_hint.load(kRelaxed) != WarmHint::None;
   const auto keep_world = [&] {
     return !compute && detail::kept_under_commit_guard(wants_residency(), g_drawn_commit_low.load(kRelaxed));
   };
-  const bool in_world = made_ahead || keep_world();
+  const bool in_world = keep_world();
   const bool keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn || in_world;
   const bool warming = needs_blob_only(keep_resident);
   // Avoid producing disk blobs for unseen permutations on a translator change.
@@ -1795,7 +1849,7 @@ void Pending::make() {
   if (host_pipeline == nullptr || !release_if_unasked(keep_resident)) {
     const bool is_made = host_pipeline != nullptr;
     const bool kept_for_world = in_world || keep_world();
-    if (kept_for_world && !made_ahead && is_made) g_world_load_kept.fetch_add(1, kRelaxed);
+    if (kept_for_world && is_made) g_world_load_kept.fetch_add(1, kRelaxed);
     const u64 prev = (compute ? g_kept_compute : g_kept_for_draws).fetch_add(is_made ? 1 : 0, kRelaxed);
     if ((keep_drawn || keep_quad || kept_for_world) && is_made && (prev + 1) % kDrawnCommitCheckStride == 0)
       refresh_drawn_commit_guard();

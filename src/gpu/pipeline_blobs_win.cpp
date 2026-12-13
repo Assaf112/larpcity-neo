@@ -174,6 +174,7 @@ thread_local std::string t_label;
 // This thread makes a pipeline only for its blob (`unless_on_disk`), and
 // whether `pipeline` passed one over because it had one.
 thread_local std::pair<bool, bool> t_warming{false, false};
+thread_local bool t_cached_only = false;
 // This thread is making a pipeline a title thread waited for (in_play).
 thread_local bool t_in_play = false;
 // The name of the pipeline `pipeline` was last asked for on this thread
@@ -815,8 +816,7 @@ Hresult detail::pipeline_in(const Store* run, std::string_view entry, std::strin
       if (first)
         LARP_LOG(Debug, "gpu",
                  "pipeline blobs: the host refused a cached blob (another driver, adapter or vkd3d-proton build, or a "
-                 "damaged blob), the pipeline is made without it and its entry replaced; the counts line has them by "
-                 "code",
+                 "damaged blob), a normal request can replace it. The counts line has refusals by code",
                  log_arg("error", hresult_text(hr)));
       found = "its blob refused: " + hresult_text(hr);
       replace = true;
@@ -831,6 +831,13 @@ Hresult detail::pipeline_in(const Store* run, std::string_view entry, std::strin
       found = "its blob damaged";
       replace = true;
       break;
+  }
+  // Only a successful driver load above can satisfy an ahead request.
+  // Do not repair, compile a different variant or advertise a manifest hit.
+  if (t_cached_only) {
+    t_last_name.reset();
+    t_warming.second = true;
+    return kAbort;
   }
   const auto created = Clock::now();
   Hresult hr;
@@ -957,6 +964,15 @@ void prepare_host() {
 }
 
 namespace detail {
+
+CachedOnly::CachedOnly() noexcept : warming_(t_warming), previous_(std::exchange(t_cached_only, true)) {
+  t_warming = {false, false};  // a live shared PSO is eligible too
+}
+
+CachedOnly::~CachedOnly() {
+  t_warming = warming_;
+  t_cached_only = previous_;
+}
 
 void set_warming(bool warming_now, bool passed) { t_warming = {warming_now, passed}; }
 std::pair<bool, bool> warming() { return t_warming; }

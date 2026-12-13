@@ -338,7 +338,7 @@ void label(std::string text);
 template <class F>
 auto unless_on_disk(bool warming, F&& make);
 // Whether `pipeline` passed over the creation it was last asked for on this
-// thread: not a failure, and not to be tried another way.
+// thread, either for warmup or a cached-only miss. Do not try a fallback.
 [[nodiscard]] bool passed_over();
 
 // Creates with the cached blob (`cached` null: without one), into `out`.
@@ -394,6 +394,20 @@ void end();
 void prepare_host();
 
 namespace detail {
+// During an ahead probe, allow live sharing and verified cached creates
+// only. A miss sets passed_over() so mesh and rectangle fallbacks stop.
+class CachedOnly {
+ public:
+  CachedOnly() noexcept;
+  ~CachedOnly();
+  CachedOnly(const CachedOnly&) = delete;
+  CachedOnly& operator=(const CachedOnly&) = delete;
+
+ private:
+  std::pair<bool, bool> warming_;
+  bool previous_;
+};
+
 void set_warming(bool warming, bool passed);
 [[nodiscard]] std::pair<bool, bool> warming();
 // Sets whether this thread is in `in_play`; what it was.
@@ -756,6 +770,9 @@ class Pending {
   // (under the queue's lock); whether it did: not one kept resident, nor one
   // asked for.
   bool release_if_unasked(bool keep_resident, bool defer = false);
+  // An ahead probe found no usable object. Leave it for a later draw,
+  // unless a draw or residency request needs this maker to finish now.
+  [[nodiscard]] bool release_ahead_miss();
   // Mark a prediction or world-load request under the worker's release
   // lock. Returns true when this reopens a deferred pipeline.
   bool select_warmup(WarmHint hint);
@@ -780,8 +797,8 @@ class Pending {
   // It was made with nothing asking for it and released: the title's
   // creation of it queues it no more, the first draw or dispatch with it does.
   std::atomic<bool> warmed{false};
-  // A deferral also suppresses ordinary requeueing, but no blob was checked.
-  // In particular, it is ineligible for the pipelines-ahead worker.
+  // A deferral also suppresses ordinary requeueing. No usable blob was
+  // established, so it is ineligible for the pipelines-ahead worker.
   std::atomic<bool> deferred{false};
   // Families warm only the driver blob. A selected neighbor or a title
   // creation during world load requests a live object if commit allows.

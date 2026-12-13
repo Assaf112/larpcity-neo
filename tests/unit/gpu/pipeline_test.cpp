@@ -565,6 +565,11 @@ TEST(gpu_pipeline_live_ownership_and_retry) {
   }
   CHECK(made == 1);
   for (const auto& p : owners) CHECK(p && p == owners[0]);
+  {
+    const pl::blobs::detail::CachedOnly only;
+    CHECK(!pl::blobs::detail::warming().first);  // host live-sharing gate
+    CHECK(cache.acquire(7, create) == owners[0] && made == 1);
+  }
   auto other = cache.acquire(8, create);
   CHECK(other && other != owners[0]);
   auto last = owners[0];
@@ -1087,12 +1092,15 @@ struct Driver {
   std::vector<std::string> calls;
   // Whether the creation was passed over.
   bool request(const bl::detail::Store& store, std::string_view own, bool warmup) {
+    return request(&store, own, warmup);
+  }
+  bool request(const bl::detail::Store* store, std::string_view own, bool warmup) {
     void* out = nullptr;
     const crash::PipelineScope parent("pipeline setup", "test");
     bl::label("test");
     const auto [hr, skipped] = bl::unless_on_disk(warmup, [&] {
       return bl::detail::pipeline_in(
-          &store, kPso, "graphics",
+          store, kPso, "graphics",
           [&](const std::vector<u8>* cached, void** pso) -> ob::Hresult {
             CHECK(std::string_view(crash::pipeline_note.data()) ==
                   (cached ? "graphics cached test" : "graphics fresh test"));
@@ -1302,6 +1310,121 @@ TEST(gpu_pipeline_blobs_corrupt_or_refused_is_repaired_once) {
   }
   CHECK(bl::take_last_name() == std::optional<std::string>(kPso) && !bl::take_last_name());
   drop_scratch();
+}
+
+TEST(gpu_pipeline_ahead_requires_a_valid_blob_and_driver_acceptance) {
+  const Path root = scratch("blobs-ahead");
+  Driver driver;
+  const auto probe = [&](const bl::detail::Store* store) {
+    const bl::detail::CachedOnly only;
+    return driver.request(store, kBlobA, false);
+  };
+  const auto before = bl::made();
+  const auto loaded = bl::loaded();
+  const auto passed = bl::passed_over_count();
+  const auto skipped = pl::manifest::skipped();
+  CHECK(probe(nullptr) && driver.called({}));  // blobs disabled
+  CHECK(!bl::take_last_name());
+  for (bool pix : {false, true}) {
+    auto id = identity_a();
+    id.pix = pix;
+    const auto store = disk_store(root, id);
+    const auto folder = *bl::detail::store_entries(*store);
+    CHECK(probe(store.get()) && driver.called({}));  // missing
+    write_entry(folder, kBlobA);
+    std::string damaged = entry_bytes(kBlobA);
+    damaged.back() ^= 1;
+    write_text(entry_path(folder), damaged);
+    CHECK(bl::detail::store_on_disk(*store, kPso));
+    CHECK(probe(store.get()) && driver.called({}));  // present, bad digest
+    CHECK(!bl::take_last_name());
+    write_entry(folder, kBlobB);
+    CHECK(probe(store.get()) && driver.called({"rejected " + std::string(kBlobB)}));
+    CHECK(!bl::take_last_name() && read_text(entry_path(folder)) == entry_bytes(kBlobB));
+    write_entry(folder, kBlobA);
+    CHECK(!probe(store.get()) && driver.called({"accepted " + std::string(kBlobA)}));
+    CHECK(bl::take_last_name() == std::optional<std::string>(kPso));
+  }
+  CHECK(bl::made() == before && bl::loaded() == loaded + 2);
+  CHECK(bl::passed_over_count() == passed && pl::manifest::skipped() == skipped);
+  // A successful HRESULT without a PSO must also stop mesh fallback.
+  const auto store = disk_store(root, identity_a());
+  {
+    const bl::detail::CachedOnly only;
+    usize calls = 0;
+    void* out = nullptr;
+    const auto hr = bl::detail::pipeline_in(
+        store.get(), kPso, "mesh",
+        [&](const std::vector<u8>* cached, void**) -> ob::Hresult {
+          CHECK(cached != nullptr);
+          ++calls;
+          return ob::kOk;
+        },
+        {}, &out);
+    CHECK(hr == bl::kAbort && calls == 1 && out == nullptr && bl::passed_over());
+    CHECK(!bl::take_last_name());
+  }
+  CHECK(!bl::passed_over());
+  const auto memory = memory_store(root, kCap);
+  CHECK(probe(memory.get()) && driver.called({}));
+  CHECK(!driver.request(*memory, kBlobA, false) && driver.called({"compiled"}));
+  CHECK(!probe(memory.get()) && driver.called({"accepted " + std::string(kBlobA)}));
+  // A later ordinary request still repairs a refused entry.
+  CHECK(!driver.request(*store, kBlobB, false));
+  CHECK(driver.called({"rejected " + std::string(kBlobA), "compiled"}) && persisted(*store, kBlobB));
+  (void)bl::take_last_name();
+  drop_scratch();
+}
+
+TEST(gpu_pipeline_ahead_miss_hands_off_without_losing_real_requests) {
+  using namespace pl::make;
+  namespace d = pl::make::detail;
+  for (const auto hint : {WarmHint::None, WarmHint::Neighbor, WarmHint::World}) {
+    for (const bool before_release : {false, true}) {
+      Driver driver;
+      d::Queue q;
+      const auto p = pending("vertex", "ahead probe");
+      REQUIRE(p->claim_inline());
+      REQUIRE(!p->select_warmup(WarmHint::Family));
+      REQUIRE(p->release_if_unasked(false));
+      REQUIRE(q.push(p, kQueued) == std::optional(true) && q.pop(2) == p);
+      const auto request = [&] {
+        if (hint == WarmHint::None)
+          p->asked.store(42);
+        else
+          (void)p->select_warmup(hint);
+        return q.push(p, hint == WarmHint::None ? kRequested : kQueued);
+      };
+      bool resumed = false;
+      {
+        const d::Making maker(p->maker, 3);
+        const bool kept = ahead::detail::load_or_handoff(
+            *p,
+            [&] {
+              if (before_release) CHECK(!request());
+              const bool miss = driver.request(nullptr, kBlobA, false);
+              CHECK(miss && driver.called({}));
+              return !miss;
+            },
+            [&](bool released) {
+              CHECK(released != before_release);
+              CHECK(!p->made.get());
+              if (released) {
+                CHECK(!p->warmed.load() && p->deferred.load() && p->queue_state.load() == kNotQueued);
+                CHECK(d::queue_skips_warmed(p->warmed.load(), false, p->deferred.load()));
+                CHECK(request() == std::optional(true) && q.pop(5) == p);
+              }
+              CHECK(p->queue_state.load() == kMaking);
+              CHECK(!driver.request(nullptr, kBlobA, false) && driver.called({"compiled"}));
+              CHECK(p->made.set(std::make_unique<pl::HostPipeline>()));
+              resumed = true;
+            });
+        CHECK(!kept && resumed && p->made.get() && *p->made.get());
+      }
+      CHECK(p->maker.load() == (before_release ? 0u : 6u));
+    }
+  }
+  (void)bl::take_last_name();
 }
 
 TEST(gpu_pipeline_blobs_retained_in_process_keep_to_their_cap) {

@@ -1291,14 +1291,31 @@ pub extern "C" fn larp_rs_wcheap_buffer_releasing(resource: WcheapResource) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_wcheap_locked(lock: *const WcheapLock) {
+    if lock.is_null() {
+        return;
+    }
     // SAFETY: the caller's structure, read once.
     larp_gpu::wcheap::locked(unsafe { *lock }.rust());
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_wcheap_unlocking(lock: *const WcheapLock) {
+    if lock.is_null() {
+        return;
+    }
     // SAFETY: the caller's structure, read once.
     larp_gpu::wcheap::unlocking(unsafe { *lock }.rust());
+}
+
+#[cfg(test)]
+mod wcheap_lock_tests {
+    #[test]
+    fn null_lock_records_are_ignored() {
+        unsafe {
+            super::larp_rs_wcheap_locked(std::ptr::null());
+            super::larp_rs_wcheap_unlocking(std::ptr::null());
+        }
+    }
 }
 
 /// `texevents::video_skipped`: 0 NoTextures, 1 NotPlaying, 2 SetIndex.

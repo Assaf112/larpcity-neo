@@ -67,6 +67,37 @@ double exposure_seen = 99.0;
 
 }  // namespace
 
+TEST(settings_radar_controls_reach_the_selected_layer) {
+  clear_settings_env();
+  settings::detail::reset_for_test();
+  const Dir dir("larp_settings_radar_");
+  const auto path = dir.path / "settings.ini";
+  const auto said = dir.path / "said.txt";
+  write(path, "[picture]\nresolution = 5120x1440\nhud_placement = screen edges\nhud_scale = 75%\n");
+  settings::set_layer({});
+  const std::string absent = said_at_load(path, said);
+  CHECK(absent.find("without effect): hud_placement=screen edges, hud_scale=75%") != std::string::npos);
+
+  static double placement, scale;
+  placement = scale = -1.0;
+  settings::set_layer({
+      .hud_ask_placement = [](double value) { placement = value; },
+      .hud_ask_scale = [](double value) { scale = value; },
+  });
+  CHECK(said_at_load(path, said).find("without effect") == std::string::npos);
+  CHECK(placement == 1.0 && scale == 0.75);
+  _putenv_s("LARP_HUD_PLACEMENT", "centered");
+  _putenv_s("LARP_HUD_SCALE", "125%");
+  settings::load(path);
+  CHECK(placement == 0.0 && scale == 1.25);
+  clear_settings_env();
+  write(path, "[picture]\nhud_placement = default\nhud_scale = default\n");
+  settings::load(path);
+  CHECK(placement == 0.0 && scale == 1.0);
+  settings::set_layer({});
+  settings::detail::reset_for_test();
+}
+
 TEST(release_settings_exposure_reaches_layer_and_environment_wins) {
   clear_settings_env();
   settings::detail::reset_for_test();

@@ -361,10 +361,14 @@ void ours(const Target& target, std::optional<double> value) {
     case Tag::Exposure:
       if (g_layer.exposure_ask) g_layer.exposure_ask(value.value_or(0.0));
       break;
+    case Tag::HudPlacement:
+      if (g_layer.hud_ask_placement) g_layer.hud_ask_placement(value.value_or(0.0));
+      break;
+    case Tag::HudScale:
+      if (g_layer.hud_ask_scale) g_layer.hud_ask_scale(value.value_or(1.0));
+      break;
     // Options of the released build whose part of the layer this build does
     // not have (`missing_part` says so at the load).
-    case Tag::HudPlacement:
-    case Tag::HudScale:
     case Tag::NvapiCvv:
     case Tag::Language:
     case Tag::Field:
@@ -383,8 +387,8 @@ bool missing_part(const Target& target, double value) noexcept {
   switch (target.tag) {
     // The released layer's; the pinned one has no such part.
     case Tag::Exposure: return value != 0.0 && g_layer.exposure_ask == nullptr;
-    case Tag::HudPlacement: return value != 0.0;
-    case Tag::HudScale: return value != 1.0;
+    case Tag::HudPlacement: return value != 0.0 && g_layer.hud_ask_placement == nullptr;
+    case Tag::HudScale: return value != 1.0 && g_layer.hud_ask_scale == nullptr;
     case Tag::NvapiCvv: return value != 0.0;
     case Tag::FirstPerson: return value != 0.0 && menu::host().first_person_set == nullptr;
     case Tag::Language: return true;

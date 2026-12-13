@@ -62,6 +62,9 @@ struct Layer {
   // planes::ask_exposure: the finished picture's brightness offset in EV,
   // -2 to +2 (the released layer's; empty with the pinned one).
   void (*exposure_ask)(double ev) = nullptr;
+  // Experimental radar placement and scale. The GPU applies them only on native ultrawide output.
+  void (*hud_ask_placement)(double placement) = nullptr;
+  void (*hud_ask_scale)(double scale) = nullptr;
 };
 // Before `load`.
 void set_layer(const Layer& layer) noexcept;

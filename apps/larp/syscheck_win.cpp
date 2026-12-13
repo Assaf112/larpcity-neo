@@ -4,6 +4,7 @@
 
 #include <dxgi1_6.h>
 #include <winioctl.h>
+#include <psapi.h>
 #if __has_include(<d3dkmthk.h>)
 #include <winternl.h>
 #include <d3dkmthk.h>
@@ -198,6 +199,10 @@ void probe_processor(Profile& pc) {
 }
 
 void probe_memory(Profile& pc) {
+  // GlobalMemoryStatusEx can report a smaller, process-specific limit.
+  PERFORMANCE_INFORMATION info{};
+  if (K32GetPerformanceInfo(&info, sizeof info) != 0)
+    pc.set_commit(info.CommitTotal, info.CommitLimit, info.PageSize);
   MEMORYSTATUSEX mem{};
   mem.dwLength = sizeof mem;
   if (GlobalMemoryStatusEx(&mem) == 0) return;

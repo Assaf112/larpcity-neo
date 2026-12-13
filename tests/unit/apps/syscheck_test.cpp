@@ -346,6 +346,37 @@ TEST(syscheck_takes_a_pc_it_knows_nothing_of) {
   CHECK(fix_with(syscheck::recommend(bare, now), "turn the page file on") != nullptr);
 }
 
+TEST(syscheck_counts_the_commit_limit_and_uses_adapter_scheduling) {
+  // #75 had ample VRAM, 24 GB of physical memory and a 5.5 GB page file.
+  Profile pc = pc_with("AMD Radeon RX 6800 XT", Vendor::Amd, 16368, 24500);
+  pc.pagefile_mb = 5504;
+  pc.set_scheduling(false, false);
+  Current now;
+  now.amd_flavor = true;
+  pc.set_commit(12000, 30055, 1 << 20);
+  const Advice advice = syscheck::recommend(pc, now);
+  REQUIRE(fix_with(advice, "page file") != nullptr);
+  CHECK(fix_with(advice, "page file")->why.find("30055 MiB") != std::string::npos);
+  CHECK(!note_with(advice, "hardware-accelerated GPU scheduling"));
+  pc.set_commit(29429 * 256, 30055 * 256, 4096);
+  CHECK(pc.commit_free_mb == 626);
+  const Advice low = syscheck::recommend(pc, now);
+  REQUIRE(fix_with(low, "page file") != nullptr);
+  CHECK(fix_with(low, "page file")->why.find("626 MiB") != std::string::npos);
+  pc.set_commit(35904, 40000, 1 << 20);
+  CHECK(fix_with(syscheck::recommend(pc, now), "page file") == nullptr);
+  pc.set_commit(35905, 40000, 1 << 20);
+  CHECK(fix_with(syscheck::recommend(pc, now), "page file") != nullptr);
+  pc.set_commit(89999, 80000, 1 << 20);
+  CHECK(pc.commit_free_mb == 0);
+  CHECK(fix_with(syscheck::recommend(pc, now), "page file") != nullptr);
+  pc.set_commit(0, ~u64{0}, 4096);
+  CHECK(!pc.commit_limit_mb && !pc.commit_free_mb);
+  pc.set_commit(0, 1, 0);
+  CHECK(!pc.commit_limit_mb && !pc.commit_free_mb);
+  CHECK(fix_with(syscheck::recommend(pc, now), "page file") == nullptr);
+}
+
 TEST(syscheck_asks_this_pc_quickly_and_without_failing) {
   const auto began = std::chrono::steady_clock::now();
   const Profile pc = syscheck::probe(std::filesystem::temp_directory_path());
@@ -354,6 +385,8 @@ TEST(syscheck_asks_this_pc_quickly_and_without_failing) {
   // allowance (the first loads DXGI).
   CHECK(pc.cards < 64);
   CHECK(pc.ram_mb.has_value() && pc.threads.has_value());
+  CHECK(pc.commit_free_mb.has_value() == pc.commit_limit_mb.has_value());
+  if (pc.commit_limit_mb) CHECK(pc.commit_free_mb <= pc.commit_limit_mb);
   CHECK(ms.count() < 5000);
   const auto again = std::chrono::steady_clock::now();
   (void)syscheck::probe(std::filesystem::temp_directory_path());

@@ -66,6 +66,15 @@ struct Profile {
   // Memory and the page file.
   std::optional<u64> ram_mb;
   std::optional<u64> ram_free_mb;
+  std::optional<u64> commit_limit_mb;
+  std::optional<u64> commit_free_mb;
+  void set_commit(u64 total_pages, u64 limit_pages, u64 page_size) noexcept {
+    commit_limit_mb.reset();
+    commit_free_mb.reset();
+    if (page_size == 0 || limit_pages == 0 || limit_pages > ~u64{0} / page_size) return;
+    commit_limit_mb = (limit_pages * page_size) >> 20;
+    commit_free_mb = total_pages < limit_pages ? ((limit_pages - total_pages) * page_size) >> 20 : 0;
+  }
   std::optional<u64> pagefile_mb;  // 0: none
   std::string pagefile_at;         // as Windows names it, e.g. C:\pagefile.sys
   // The drive of the game's folder: whether it seeks (a hard disk).

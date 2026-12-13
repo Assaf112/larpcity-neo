@@ -477,6 +477,21 @@ TEST(gpu_shadow_lookup_owned_slab_hold_failures_fall_back_without_leak) {
 #if defined(_WIN32)
 namespace {
 ID3D12Device* g_d3d_device = nullptr;
+
+// Each real-device test owns its final partially filled slab. Let it go only
+// after the lookup table and the test's local references have been released.
+struct RestoreSlabDevice {
+  os::OwnedslabHooks hooks = os::ownedslab_hooks();
+  std::pair<u64, u64> baseline = os::counts();
+  ~RestoreSlabDevice() {
+    done();
+    os::detail::release_heap_for_tests();
+    CK(os::counts() == baseline);
+    os::set_ownedslab_hooks(hooks);
+    g_d3d_device->Release();
+    g_d3d_device = nullptr;
+  }
+};
 }  // namespace
 
 TEST(gpu_shadow_lookup_real_d3d12_resource_holds_placed_until_last_com_release) {
@@ -493,6 +508,7 @@ TEST(gpu_shadow_lookup_real_d3d12_resource_holds_placed_until_last_com_release) 
   }
 
   fresh();
+  RestoreSlabDevice restore;
   os::OwnedslabHooks oh;
   oh.host_device = [] { return g_d3d_device; };
   os::set_ownedslab_hooks(oh);
@@ -557,11 +573,6 @@ TEST(gpu_shadow_lookup_real_d3d12_resource_holds_placed_until_last_com_release) 
   // Last COM Release on ID3D12Resource destroys private-data ComHold<Placed> and decrements ownedslab::counts().first.
   CK(raw->Release() == 0);
   CK(os::counts().first == before.first);
-
-  os::set_ownedslab_hooks({});
-  done();
-  g_d3d_device->Release();
-  g_d3d_device = nullptr;
 }
 
 namespace {
@@ -626,7 +637,10 @@ TEST(gpu_shadow_lookup_real_d3d12_deferred_gpu_completion_destroys_resource_plac
   // {95B1C63E-F5A1-44F0-B4E0-E46F4E73E822}
   static constexpr GUID kHeapProbeKey = {0x95b1c63e, 0xf5a1, 0x44f0, {0xb4, 0xe0, 0xe4, 0x6f, 0x4e, 0x73, 0xe8, 0x22}};
 
+  // The destruction probe must outlive lookup cleanup on a failed REQUIRE.
+  std::atomic<u32> res_destroyed{0};
   fresh();
+  RestoreSlabDevice restore;
   g_heaps_created.store(0, std::memory_order_relaxed);
   g_probe_next_heap.store(false, std::memory_order_relaxed);
   g_heap_destroyed.store(0, std::memory_order_relaxed);
@@ -702,7 +716,6 @@ TEST(gpu_shadow_lookup_real_d3d12_deferred_gpu_completion_destroys_resource_plac
   CK(os::counts().first == before_alloc.first + kLen);
 
   auto* const raw = static_cast<ID3D12Resource*>(s->buffer.get());
-  std::atomic<u32> res_destroyed{0};
   CK(sh::com::ComHold<DestroyProbe>::hold(DestroyProbe{&res_destroyed}, [&](void* unknown) {
     return SUCCEEDED(raw->SetPrivateDataInterface(kResProbeKey, static_cast<IUnknown*>(unknown)));
   }));
@@ -826,9 +839,5 @@ TEST(gpu_shadow_lookup_real_d3d12_deferred_gpu_completion_destroys_resource_plac
   list->Release();
   alloc->Release();
   queue->Release();
-  os::set_ownedslab_hooks({});
-  done();
-  g_d3d_device->Release();
-  g_d3d_device = nullptr;
 }
 #endif

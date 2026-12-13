@@ -6,7 +6,7 @@
 //     summary bitmap so clean 1 GiB spans skip in one bit scan.
 //   - L2 (Leaf): allocated lazily on first write to its 1 GiB span; holds a
 //     256-word (2 KiB) non-empty summary bitmap (one 64-bit word per 4 MiB
-//     chunk) and 16,384 atomic 64-bit PageEntry records.
+//     chunk) and 16,384 atomic 64-bit write epochs.
 //
 // Writers stamp dirty epochs with lock-free atomic max updates; readers query
 // arbitrary page intervals lock-free via std::countr_zero over the summary
@@ -22,38 +22,6 @@
 
 namespace larp::gpu::watch {
 
-enum PageFlags : u8 {
-  kPageFlagNone = 0,
-  kPageFlagDirty = 1u << 0,
-  kPageFlagHot = 1u << 1,
-  kPageFlagGuarded = 1u << 2,
-  kPageFlagCommitted = 1u << 3,
-};
-
-struct PageEntry {
-  u32 last_written_epoch = 0;
-  u16 hot_streak = 0;
-  u8 flags = 0;
-  u8 reserved = 0;
-
-  [[nodiscard]] static constexpr u64 pack(PageEntry e) noexcept {
-    return static_cast<u64>(e.last_written_epoch) | (static_cast<u64>(e.hot_streak) << 32) |
-           (static_cast<u64>(e.flags) << 48) | (static_cast<u64>(e.reserved) << 56);
-  }
-
-  [[nodiscard]] static constexpr PageEntry unpack(u64 raw) noexcept {
-    return PageEntry{
-        .last_written_epoch = static_cast<u32>(raw & 0xFFFF'FFFFull),
-        .hot_streak = static_cast<u16>((raw >> 32) & 0xFFFFull),
-        .flags = static_cast<u8>((raw >> 48) & 0xFFull),
-        .reserved = static_cast<u8>((raw >> 56) & 0xFFull),
-    };
-  }
-
-  friend constexpr bool operator==(const PageEntry&, const PageEntry&) = default;
-};
-static_assert(sizeof(PageEntry) == sizeof(u64));
-
 class PageDir {
  public:
   static constexpr usize kVaBits = 40;
@@ -67,7 +35,6 @@ class PageDir {
   static constexpr usize kL2Count = usize{1} << kL2Bits;
   static constexpr usize kL1SummaryWords = kL1Count / 64;
   static constexpr usize kLeafSummaryWords = kL2Count / 64;
-  static constexpr u16 kHotThreshold = 8;
 
   static_assert(kL1Bits + kL2Bits == kPageIndexBits);
   static_assert(kL1SummaryWords * 64 == kL1Count);
@@ -88,43 +55,20 @@ class PageDir {
 
   [[nodiscard]] static constexpr bool in_range(usize page) noexcept { return page < kMaxPages; }
 
-  // Stamps `page` with `max(existing_epoch, epoch)` and `add_flags`. Allocates
+  // Stamps `page` with `max(existing_epoch, epoch)`. Allocates
   // the 1 GiB L2 leaf lazily on first write. Returns false if `page` lies
   // outside the 40-bit console VA space or `epoch == 0`.
-  bool stamp(usize page, u64 epoch, u8 add_flags = kPageFlagDirty) {
+  bool stamp(usize page, u64 epoch) {
     if (page >= kMaxPages || epoch == 0) return false;
     const usize l1 = page >> kL2Bits;
     const usize l2 = page & (kL2Count - 1);
     Leaf* leaf = ensure_leaf(l1);
 
-    const u32 target = epoch > 0xFFFF'FFFFull ? 0xFFFF'FFFFu : static_cast<u32>(epoch);
-    u64 old_raw = leaf->entries[l2].load(std::memory_order_relaxed);
-    for (;;) {
-      const PageEntry old = PageEntry::unpack(old_raw);
-      u16 streak = old.hot_streak;
-      u32 next_epoch = old.last_written_epoch;
-      if (target > old.last_written_epoch) {
-        next_epoch = target;
-        if (old.last_written_epoch != 0 && target == old.last_written_epoch + 1u) {
-          streak = old.hot_streak < 0xFFFFu ? static_cast<u16>(old.hot_streak + 1u) : u16{0xFFFFu};
-        } else {
-          streak = 1u;
-        }
-      }
-      u8 next_flags = static_cast<u8>(old.flags | add_flags);
-      if (streak >= kHotThreshold) next_flags = static_cast<u8>(next_flags | kPageFlagHot);
-      const PageEntry next{
-          .last_written_epoch = next_epoch,
-          .hot_streak = streak,
-          .flags = next_flags,
-          .reserved = old.reserved,
-      };
-      const u64 next_raw = PageEntry::pack(next);
-      if (next_raw == old_raw) break;
-      if (leaf->entries[l2].compare_exchange_weak(old_raw, next_raw, std::memory_order_release,
-                                                  std::memory_order_relaxed)) {
-        break;
-      }
+    // Retain the journal's full counter even after 2^32 writes.
+    auto& entry = leaf->entries[l2];
+    u64 seen = entry.load(std::memory_order_relaxed);
+    while (seen < epoch &&
+           !entry.compare_exchange_weak(seen, epoch, std::memory_order_release, std::memory_order_relaxed)) {
     }
 
     const usize word_idx = l2 >> 6;
@@ -140,14 +84,12 @@ class PageDir {
     return true;
   }
 
-  [[nodiscard]] PageEntry entry(usize page) const noexcept {
-    if (page >= kMaxPages) return {};
+  [[nodiscard]] u64 epoch_of(usize page) const noexcept {
+    if (!in_range(page)) return 0;
     const Leaf* leaf = l1_[page >> kL2Bits].load(std::memory_order_acquire);
-    if (leaf == nullptr) return {};
-    return PageEntry::unpack(leaf->entries[page & (kL2Count - 1)].load(std::memory_order_acquire));
+    if (leaf == nullptr) return 0;
+    return leaf->entries[page & (kL2Count - 1)].load(std::memory_order_acquire);
   }
-
-  [[nodiscard]] u64 epoch_of(usize page) const noexcept { return entry(page).last_written_epoch; }
 
   // Appends `(page, last_written_epoch)` in strictly ascending `page` order
   // for all dirty pages in `[first, min(last, kMaxPages))`, skipping clean
@@ -191,10 +133,8 @@ class PageDir {
             const usize b = static_cast<usize>(std::countr_zero(word));
             word &= word - 1;
             const usize l2 = (w << 6) + b;
-            const PageEntry e = PageEntry::unpack(leaf->entries[l2].load(std::memory_order_acquire));
-            if (e.last_written_epoch != 0) {
-              out.emplace_back((l1 << kL2Bits) | l2, static_cast<u64>(e.last_written_epoch));
-            }
+            const u64 epoch = leaf->entries[l2].load(std::memory_order_acquire);
+            if (epoch != 0) out.emplace_back((l1 << kL2Bits) | l2, epoch);
           }
         }
       }

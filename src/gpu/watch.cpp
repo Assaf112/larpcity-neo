@@ -51,7 +51,7 @@ PageDir g_page_dir;
 neo::Switch g_epoch_watch{0};
 std::mutex g_epoch_switch_lock;
 bool g_epoch_watch_said = false;
-std::atomic<bool> g_has_high_va{false};
+static_assert(PageDir::kPageBytes == kPage);
 
 struct AheadSnapshot {
   static constexpr usize kMaxInline = 64;
@@ -94,7 +94,10 @@ class AheadWriteGuard {
  public:
   AheadWriteGuard(const Journal& j, bool active) noexcept : j_(j), active_(active) {
     if (active_) {
-      start_seq_ = g_ahead_snap.seq.fetch_add(1, std::memory_order_acq_rel);
+      start_seq_ = g_ahead_snap.seq.fetch_add(1, kRelaxed);
+      // Pair with the reader's acquire fence. Observing any new payload
+      // requires observing the odd sequence or a later value on recheck.
+      std::atomic_thread_fence(std::memory_order_release);
     }
   }
   ~AheadWriteGuard() noexcept { finish(); }
@@ -167,7 +170,6 @@ void stamp_journal(Journal& j, usize page, u64 now, bool epoch_on) {
     (void)g_page_dir.stamp(page, now);
   } else {
     j.written[page] = now;
-    g_has_high_va.store(true, std::memory_order_release);
   }
 }
 
@@ -310,7 +312,7 @@ std::vector<std::pair<usize, u64>> range_of_journal(const Journal& j, usize firs
   if (first < PageDir::kMaxPages && first < last) {
     g_page_dir.append_range(first, std::min(last, PageDir::kMaxPages), out);
   }
-  if (last > PageDir::kMaxPages && g_has_high_va.load(std::memory_order_acquire)) {
+  if (last > PageDir::kMaxPages) {
     const usize hi_first = std::max(first, PageDir::kMaxPages);
     for (auto it = j.written.lower_bound(hi_first); it != j.written.end() && it->first < last; ++it) {
       out.push_back(*it);
@@ -904,9 +906,12 @@ void wrote(usize at, usize len) {
 }
 
 std::optional<Written> asked(usize start, usize end) {
+  if (start > end) return std::nullopt;
   const usize first = start / kPage, last = div_ceil(end, kPage);
   const bool epoch_on = epoch_watch_on();
-  if (epoch_on && !(last > PageDir::kMaxPages && g_has_high_va.load(std::memory_order_acquire))) {
+  // A writer can add the first out-of-range page at any time. Use a
+  // shared lock for the entire lookup if the range crosses the boundary.
+  if (epoch_on && last <= PageDir::kMaxPages) {
     for (u32 attempt = 0; attempt < 3; ++attempt) {
       u64 now = 0;
       u64 seq = 0;
@@ -926,37 +931,10 @@ std::optional<Written> asked(usize start, usize end) {
 }
 
 std::optional<Written> writes(usize start, usize end) {
+  if (start > end) return std::nullopt;
+  if (auto covered = asked(start, end)) return covered;
   const usize first = start / kPage, last = div_ceil(end, kPage);
   const bool epoch_on = epoch_watch_on();
-  if (epoch_on && !(last > PageDir::kMaxPages && g_has_high_va.load(std::memory_order_acquire))) {
-    bool need_shared = false;
-    for (u32 attempt = 0; attempt < 3; ++attempt) {
-      u64 now = 0;
-      u64 seq = 0;
-      const AheadRead ar = read_ahead_lockfree(first, last, &now, &seq);
-      if (ar == AheadRead::NotCovered) break;
-      if (ar == AheadRead::Fallback) {
-        need_shared = true;
-        break;
-      }
-      std::vector<std::pair<usize, u64>> pages = g_page_dir.query_range(first, last);
-      std::atomic_thread_fence(std::memory_order_acquire);
-      if (g_ahead_snap.seq.load(kRelaxed) == seq) {
-        return Written{now, std::move(pages)};
-      }
-    }
-    if (need_shared) {
-      std::shared_lock lock(g_journal_lock);
-      if (ahead_covers(g_journal.ahead, first, last)) {
-        return Written{g_journal.ahead_asked, range_of_journal(g_journal, first, last, true)};
-      }
-    }
-  } else {
-    std::shared_lock lock(g_journal_lock);
-    if (ahead_covers(g_journal.ahead, first, last)) {
-      return Written{g_journal.ahead_asked, range_of_journal(g_journal, first, last, epoch_on)};
-    }
-  }
   std::unique_lock lock(g_journal_lock);
   Journal& j = g_journal;
   if (ahead_covers(j.ahead, first, last)) return Written{j.ahead_asked, range_of_journal(j, first, last, epoch_on)};
@@ -1247,7 +1225,6 @@ void reset_for_tests() {
     std::unique_lock l(g_journal_lock);
     g_journal = Journal{};
     g_page_dir.clear();
-    g_has_high_va.store(false, kRelaxed);
     reset_ahead_snap();
   }
   {

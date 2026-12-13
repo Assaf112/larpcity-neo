@@ -232,7 +232,6 @@ struct CountingAlloc {
 }  // namespace
 
 TEST(watch_pagedir_two_level_40bit_radix_and_summary_bitmap) {
-  static_assert(sizeof(gw::PageEntry) == sizeof(u64));
   static_assert(gw::PageDir::kMaxPages == (usize{1} << 24));
   static_assert(gw::PageDir::kL1Count == 1024);
   static_assert(gw::PageDir::kL2Count == 16384);
@@ -263,12 +262,13 @@ TEST(watch_pagedir_two_level_40bit_radix_and_summary_bitmap) {
   CK(dir.epoch_of(64) == 9u);
   CK(dir.stamp(64, 10));
   CK(dir.epoch_of(64) == 10u);
-  CK(dir.entry(64).hot_streak == 2u);
 
-  // Eight consecutive epoch updates mark the page hot.
-  for (u64 ep = 20; ep < 28; ++ep) CK(dir.stamp(500, ep));
-  const gw::PageEntry hot = dir.entry(500);
-  CK(hot.last_written_epoch == 27u && hot.hot_streak == 8u && (hot.flags & gw::kPageFlagHot) != 0);
+  // Advance an existing entry across the 32-bit boundary.
+  constexpr u64 high = (u64{1} << 32) + 13;
+  CK(dir.stamp(500, high - 14));
+  CK(dir.stamp(500, high));
+  CK(dir.stamp(500, high - 1));
+  CK(dir.epoch_of(500) == high);
 
   // Sub-word, cross-word, cross-1GiB-leaf, and full-1TiB sparse range queries.
   const std::vector<std::pair<usize, u64>> sub = dir.query_range(1, 64);
@@ -279,7 +279,7 @@ TEST(watch_pagedir_two_level_40bit_radix_and_summary_bitmap) {
   CK((cross_leaf == std::vector<std::pair<usize, u64>>{{16383, 11}, {16384, 13}}));
   const std::vector<std::pair<usize, u64>> all = dir.query_range(0, gw::PageDir::kMaxPages);
   CK((all == std::vector<std::pair<usize, u64>>{
-                 {0, 2}, {63, 4}, {64, 10}, {500, 27}, {16383, 11}, {16384, 13}, {kLastPage, 17}}));
+                 {0, 2}, {63, 4}, {64, 10}, {500, high}, {16383, 11}, {16384, 13}, {kLastPage, 17}}));
 
   dir.clear();
   CK(dir.allocated_leaves() == 0u);
@@ -511,10 +511,41 @@ TEST(watch_epoch_switch_adheres_to_trimmed_runtime_env) {
     gw::wrote(kBase + gw::kPage, gw::kPage);
     const auto ans = gw::asked(kBase, kBase + 2 * gw::kPage);
     CK(ans.has_value() && ans->second.size() == 2u);
-    CK(ans->second[0].first == kBase / gw::kPage && ans->second[1].first == kBase / gw::kPage + 1);
+    CK(ans && ans->second.size() == 2 && ans->second[0].first == kBase / gw::kPage &&
+       ans->second[1].first == kBase / gw::kPage + 1);
     CK(gw::detail::epoch_watch_leaves() == 1u);
     gw::detail::reset_for_tests();
     CK(gw::detail::epoch_watch_leaves() == 0u);
+  }
+
+  // Each half of this write has a different backing store in epoch mode.
+  constexpr usize limit = gw::PageDir::kMaxPages * gw::kPage;
+  const gw::Run mixed[] = {{limit - gw::kPage, limit + gw::kPage}};
+  for (const char* enabled : {"0", "1"}) {
+    set_env_epoch_watch(enabled);
+    gw::detail::reset_for_tests();
+    gw::ask_once(mixed);
+    gw::wrote(limit - gw::kPage, 2 * gw::kPage);
+    const auto both = gw::asked(mixed[0].first, mixed[0].second);
+    CK(both && both->second == std::vector<std::pair<usize, u64>>{
+        {gw::PageDir::kMaxPages - 1, both->first}, {gw::PageDir::kMaxPages, both->first}});
+    CK(gw::writes(mixed[0].first, mixed[0].second) == both);
+    const auto upper = gw::asked(limit, limit + gw::kPage);
+    CK(upper && upper->second == std::vector<std::pair<usize, u64>>{{gw::PageDir::kMaxPages, upper->first}});
+    CK(!gw::writes(limit, limit - gw::kPage));
+
+    // More spans than the inline snapshot can hold must use the journal.
+    std::vector<gw::Run> ranges;
+    for (usize i = 0; i < 65; ++i) {
+      const auto base = kBase + i * (gw::kAheadGap + 2) * gw::kPage;
+      ranges.emplace_back(base, base + gw::kPage);
+    }
+    gw::ask_once(ranges);
+    const auto [first, last] = ranges.back();
+    gw::wrote(first, gw::kPage);
+    const auto tail = gw::asked(first, last);
+    CK(tail && tail->second == std::vector<std::pair<usize, u64>>{{first / gw::kPage, tail->first}});
+    CK(gw::writes(first, last) == tail);
   }
 
   set_env_epoch_watch(saved_env ? saved_env->c_str() : nullptr);
@@ -802,9 +833,9 @@ TEST(watch_pagedir_concurrent_writer_and_readers_never_tear_snapshots) {
     readers[t] = std::thread([&] {
       ready2.count_down();
       start2.wait();
-      while (!stop2.load(std::memory_order_acquire)) {
+      do {
         check_snapshot(gw::writes(kBase, kBase + kPages * gw::kPage));
-      }
+      } while (!stop2.load(std::memory_order_acquire));
     });
   }
   ready2.wait();

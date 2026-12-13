@@ -33,12 +33,10 @@ struct Look {
   std::optional<std::chrono::steady_clock::time_point> at;
   std::optional<Figures> figures;
   u64 heaps = 0;
+  u64 placed_since = 0;
 };
 std::mutex g_look_lock;
 Look g_look;
-
-// The bytes may_place allowed since the last look at the system.
-std::atomic<u64> g_placed_since{0};
 
 std::atomic<u64> g_count[kCounts];
 
@@ -57,13 +55,11 @@ std::atomic<u8> g_by_budget{0};
 // The figures of this frame and the streamed textures' heaps' bytes at the
 // look that gave them; the system is asked at the first call of a frame (and
 // after kHeld where none begins).
-std::pair<std::optional<Figures>, u64> look() {
-  // Before the look is kept: a later caller with a host gets its own.
-  if (g_hooks.host_initialized == nullptr || !g_hooks.host_initialized()) return {std::nullopt, 0};
+// The caller holds g_look_lock, including while charging an approved placement.
+const Look& look_locked() {
   const u64 frame = frame::current();
-  const std::lock_guard lock(g_look_lock);
   Look& l = g_look;
-  if (l.at && l.frame == frame && std::chrono::steady_clock::now() - *l.at < kHeld) return {l.figures, l.heaps};
+  if (l.at && l.frame == frame && std::chrono::steady_clock::now() - *l.at < kHeld) return l;
   const u64 asked = g_asked.load(std::memory_order_relaxed);
   l.figures.reset();
   if (std::array<u64, 4> v{}; g_hooks.host_video_memory != nullptr && g_hooks.host_video_memory(&v))
@@ -75,12 +71,30 @@ std::pair<std::optional<Figures>, u64> look() {
   }
   l.heaps = 0;
   if (const auto b = texheap::bytes()) l.heaps = (*b)[0];
-  g_placed_since.store(0, std::memory_order_relaxed);
+  l.placed_since = 0;
   l.frame = frame;
   l.at = std::chrono::steady_clock::now();
   add(kLooks, 1);
   if (l.figures && l.figures->used > l.figures->target()) add(kLooksOver, 1);
+  return l;
+}
+
+bool initialized() { return g_hooks.host_initialized && g_hooks.host_initialized(); }
+
+std::pair<std::optional<Figures>, u64> look() {
+  // Before the look is kept, a later caller with a host gets its own.
+  if (!initialized()) return {std::nullopt, 0};
+  const std::lock_guard lock(g_look_lock);
+  const Look& l = look_locked();
   return {l.figures, l.heaps};
+}
+
+// Copies and optional whole geometry share one allowance. A new sample must
+// neither lose an approval nor charge it against a different budget.
+bool charge_locked(const Figures& f, u64 bytes) {
+  if (!detail::may_place_by(f, g_look.placed_since, bytes)) return false;
+  g_look.placed_since += bytes;
+  return true;
 }
 
 constexpr u64 mb(u64 b) noexcept { return b >> 20; }
@@ -126,32 +140,28 @@ bool may_grow(u64 bytes) {
 }
 
 bool may_place(u64 bytes) {
-  const std::optional<Figures> f = figures();
-  if (!f) return true;
-  const bool may = detail::may_place_by(*f, g_placed_since.load(std::memory_order_relaxed), bytes);
-  if (may) g_placed_since.fetch_add(bytes, std::memory_order_relaxed);
-  return may;
+  if (!initialized()) return true;
+  const std::lock_guard lock(g_look_lock);
+  const auto& f = look_locked().figures;
+  return !f || charge_locked(*f, bytes);
 }
 
 bool reserve_geometry(u64 dedicated, u64 bytes) {
-  if (!detail::geometry_whole_fits(dedicated) || !bytes || !figures()) return false;
+  if (!detail::geometry_whole_fits(dedicated) || !bytes || !initialized()) return false;
 
   // A frame's look can be held for 50 ms while loading. Check the actual
   // local budget again for this large allocation. Keep the tighter limit
   // and account for approved copies the driver might not yet report.
   const std::lock_guard lock(g_look_lock);
   std::array<u64, 4> live{};
-  if (!g_look.figures || !g_hooks.host_video_memory || !g_hooks.host_video_memory(&live)) return false;
-  Figures check = *g_look.figures;
+  const auto& f = look_locked().figures;
+  if (!f || !g_hooks.host_video_memory || !g_hooks.host_video_memory(&live)) return false;
+  Figures check = *f;
   if (live[0] < check.budget) check.budget = live[0];
   if (dedicated < check.budget) check.budget = dedicated;
   // Prefer double counting a recent placement to spending its bytes twice.
   if (live[1] > check.used) check.used = live[1];
-  u64 placed = g_placed_since.load(std::memory_order_relaxed);
-  while (detail::may_place_by(check, placed, bytes)) {
-    if (g_placed_since.compare_exchange_weak(placed, placed + bytes, std::memory_order_relaxed)) return true;
-  }
-  return false;
+  return charge_locked(check, bytes);
 }
 
 bool share_pool() {
@@ -226,7 +236,6 @@ void reset() {
     const std::lock_guard lock(g_look_lock);
     g_look = Look{};
   }
-  g_placed_since.store(0, std::memory_order_relaxed);
   g_by_budget.store(0, std::memory_order_release);
 }
 

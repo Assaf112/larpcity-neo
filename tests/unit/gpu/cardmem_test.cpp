@@ -5,11 +5,15 @@
 #include <d3d12.h>
 
 #include <array>
+#include <atomic>
+#include <barrier>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include "check.h"
 #include "larp/gpu/cardmem.h"
@@ -164,6 +168,45 @@ TEST(gpu_cardmem_figures_are_the_hosts_and_bound_what_may_be_made) {
   card(8 * kGib, kGib);
   CHECK(cm::figures()->budget == 6 * kGib && cm::figures()->system == 8 * kGib);
   cm::ask(std::nullopt);
+  cm::set_cardmem_hooks(before);
+  cm::detail::reset();
+}
+
+TEST(gpu_cardmem_concurrent_copies_cannot_both_spend_the_last_room) {
+  constexpr u64 kBudget = 8 * kGib;
+  constexpr u64 kLimit = kBudget / 10 * 8;
+  constexpr u64 kCopy = 16 * kMib;
+  constexpr usize kReaders = 8;
+  const auto before = cm::cardmem_hooks();
+  cm::CardmemHooks hooks;
+  hooks.host_initialized = [] { return true; };
+  static std::atomic<bool> sampled;
+  hooks.host_video_memory = [](std::array<u64, 4>* out) {
+    // A later sample already includes the one allowed copy. This also
+    // covers a slow test run that crosses the 50 ms sampling interval.
+    *out = {kBudget, sampled.exchange(true) ? kLimit : kLimit - kCopy, 0, 0};
+    return true;
+  };
+  cm::set_cardmem_hooks(hooks);
+  cm::ask(std::nullopt);
+  cm::detail::reset();
+  sampled.store(false);
+  std::array<std::thread, kReaders> workers;
+  std::barrier start(static_cast<std::ptrdiff_t>(kReaders));
+  std::atomic<usize> admitted{0};
+  for (auto& worker : workers) {
+    worker = std::thread([&] {
+      start.arrive_and_wait();
+      if (cm::may_place(kCopy)) ++admitted;
+    });
+  }
+  for (auto& worker : workers) worker.join();
+  CHECK(admitted.load() == 1);
+  CHECK(!cm::may_place(1));
+  // A new sample with room can admit a copy again.
+  cm::detail::reset();
+  sampled.store(false);
+  CHECK(cm::may_place(kCopy));
   cm::set_cardmem_hooks(before);
   cm::detail::reset();
 }

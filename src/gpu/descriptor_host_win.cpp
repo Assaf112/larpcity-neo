@@ -242,17 +242,21 @@ bool null_uav_buffer_raw(const View& v) {
 // null under a raw handle ("UAV Dimension Expected: RawBuffer, UAV Dimension
 // In Descriptor: TypedBuffer"). A typed one has the channel class of the
 // view's format (null_uav_format).
-D3D12_UNORDERED_ACCESS_VIEW_DESC null_uav_buffer_desc(const View& v) {
+D3D12_UNORDERED_ACCESS_VIEW_DESC null_uav_buffer_desc(u8 kind) {
   D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
   desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-  if (null_uav_buffer_raw(v)) {
+  if (kind == kNullKindBufUavRaw) {
     desc.Format = DXGI_FORMAT_R32_TYPELESS;
     desc.Buffer.NumElements = 1;
     desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
   } else {
-    desc.Format = null_uav_format(unordered_format(v));
+    desc.Format = kind == kNullKindBufUavFloat ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32_UINT;
   }
   return desc;
+}
+
+D3D12_UNORDERED_ACCESS_VIEW_DESC null_uav_buffer_desc(const View& v) {
+  return null_uav_buffer_desc(null_kind_buf_uav(v));
 }
 
 // A null texture UAV of the title's view dimension (1D, 1D or 2D arrays,
@@ -285,6 +289,50 @@ D3D12_UNORDERED_ACCESS_VIEW_DESC null_uav_desc(std::optional<u32> dimension, std
     default: break;
   }
   return desc;
+}
+
+// Keep a byte per dynamic slot. The high nibble of a texture tag selects
+// its null descriptor, the low nibble preserves the actual view dimension.
+constexpr u8 kSrvTexture = 0x10, kUavUint = 0x20, kUavFloat = 0x30;
+constexpr u8 srv_kind(u32 dim) noexcept {
+  return dim >= 2 && dim <= 10 ? static_cast<u8>(kSrvTexture | dim) : kNullKindOther;
+}
+static_assert(srv_kind(1) == kNullKindOther && srv_kind(11) == kNullKindOther);
+static_assert((srv_kind(D3D12_SRV_DIMENSION_TEXTURECUBEARRAY) & 15) == D3D12_SRV_DIMENSION_TEXTURECUBEARRAY);
+
+u8 uav_kind(const D3D12_UNORDERED_ACCESS_VIEW_DESC& d) {
+  const u32 dim = d.ViewDimension;
+  if (dim == D3D12_UAV_DIMENSION_BUFFER && (d.Buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW) != 0)
+    return kNullKindBufUavRaw;
+  const auto channel = channels(d.Format);
+  if (!channel) return kNullKindOther;
+  const bool floating = *channel == Channels::Float;
+  if (dim == D3D12_UAV_DIMENSION_BUFFER) return floating ? kNullKindBufUavFloat : kNullKindBufUav;
+  if ((dim < 2 || dim > 5) && dim != D3D12_UAV_DIMENSION_TEXTURE3D) return kNullKindOther;
+  return static_cast<u8>((floating ? kUavFloat : kUavUint) | dim);
+}
+
+std::optional<D3D12_UNORDERED_ACCESS_VIEW_DESC> released_uav(u8 kind) {
+  const u8 type = static_cast<u8>(kind & 0xF0);
+  if (type == kUavFloat || type == kUavUint)
+    return null_uav_desc(kind & 15, type == kUavFloat ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32_UINT);
+  if (kind == kNullKindBufUavRaw || kind == kNullKindBufUav || kind == kNullKindBufUavFloat)
+    return null_uav_buffer_desc(kind);
+  return std::nullopt;
+}
+
+void clear_dynamic(u8 kind, usize at) {
+  if ((kind & 0xF0) == kSrvTexture) return null_like({0, u32{kind} & 15}, at);
+  if (kind == kNullKindBufSrv) return null_buffer_view(at);
+  ID3D12Device* const dev = device();
+  if (dev == nullptr) return;
+  if (kind == kNullKindCbv) {
+    const D3D12_CONSTANT_BUFFER_VIEW_DESC desc{};
+    dev->CreateConstantBufferView(&desc, cpu_handle(at));
+    return;
+  }
+  if (const auto desc = released_uav(kind))
+    dev->CreateUnorderedAccessView(nullptr, nullptr, &*desc, cpu_handle(at));
 }
 
 // null_view's description.
@@ -579,7 +627,7 @@ std::optional<MadeView> buffer_srv_on(const Shadow& shadow, u64 address, D3D12_S
   } else {
     dev->CreateShaderResourceView(on, &desc, cpu_handle(at));
   }
-  return MadeView{std::move(on_grid), shift};
+  return MadeView{std::move(on_grid), shift, kNullKindBufSrv};
 }
 
 std::optional<MadeView> buffer_srv(u64 address, u64 len, const D3D12_SHADER_RESOURCE_VIEW_DESC& desc, usize at) {
@@ -663,7 +711,7 @@ std::optional<MadeView> buffer_uav(u64 address, u64 len, D3D12_UNORDERED_ACCESS_
   ID3D12Resource* const on = shadow_buffer(shadow);
   // A live buffer and a slot of our heap.
   dev->CreateUnorderedAccessView(on, nullptr, &desc, cpu_handle(at));
-  return MadeView{Kept(on), shift};
+  return MadeView{Kept(on), shift, uav_kind(desc)};
 }
 
 // make_event of what the registry had for the view when it was read: the
@@ -683,11 +731,6 @@ std::optional<std::pair<Kept, std::shared_ptr<void>>> make_event_found(usize at,
   // A live texture and a slot of our heap.
   dev->CreateShaderResourceView(texture, &desc, cpu_handle(at));
   return std::pair<Kept, std::shared_ptr<void>>(Kept(texture), found.hosted);
-}
-
-std::optional<std::pair<Kept, std::shared_ptr<void>>> make_event(const View& v, usize at) {
-  const auto f = hooks().texevents_lookup;
-  return make_event_found(at, f != nullptr ? f(v) : EventFound{});
 }
 
 // placed_texture; `making`: for the making of a slot, counted.
@@ -1227,7 +1270,7 @@ std::optional<MadeView> make(const View& v, usize at) {
     const D3D12_CONSTANT_BUFFER_VIEW_DESC desc{gpu, constant_bytes(c->size)};
     // A slot of our heap; the range lies in the host copy.
     dev->CreateConstantBufferView(&desc, cpu_handle(at));
-    return MadeView{Kept(shadow_buffer(shadow)), 0};
+    return MadeView{Kept(shadow_buffer(shadow)), 0, kNullKindCbv};
   }
   if (const auto* const s = std::get_if<Shader>(&v)) {
     const This named = object_of(s->resource);
@@ -1239,7 +1282,7 @@ std::optional<MadeView> make(const View& v, usize at) {
       if (desc && !in_texture(texture, view_words(*desc), 4, false)) return std::nullopt;
       // A live texture and a slot of our heap.
       dev->CreateShaderResourceView(texture, desc ? &*desc : nullptr, cpu_handle(at));
-      return MadeView{Kept(texture), 0};
+      return MadeView{Kept(texture), 0, desc ? srv_kind(desc->ViewDimension) : kNullKindOther};
     }
     const auto bytes = resource::buffer_bytes(named);
     if (bytes && s->desc) return buffer_srv(reinterpret_cast<u64>(bytes->first), bytes->second, srv_desc(*s->desc), at);
@@ -1288,7 +1331,7 @@ std::optional<MadeView> make(const View& v, usize at) {
     if (desc && !in_texture(texture, view_words(*desc), 2, true)) return std::nullopt;
     // A live texture and a slot of our heap.
     dev->CreateUnorderedAccessView(texture, nullptr, desc ? &*desc : nullptr, cpu_handle(at));
-    return MadeView{Kept(texture), 0};
+    return MadeView{Kept(texture), 0, desc ? uav_kind(*desc) : kNullKindOther};
   }
   if (const auto* const s = std::get_if<Sampler>(&v)) {
     // 13 words in the host's layout.
@@ -1308,9 +1351,11 @@ std::optional<MadeView> make(const View& v, usize at) {
   }
   const Placed& p = std::get<Placed>(v);
   if (takes(v)) {
-    auto event = make_event(v, at);
+    const auto f = hooks().texevents_lookup;
+    const EventFound found = f != nullptr ? f(v) : EventFound{};
+    auto event = make_event_found(at, found);
     if (!event) return std::nullopt;
-    return MadeView{std::move(event->first), 0};
+    return MadeView{std::move(event->first), 0, srv_kind(found.words[1])};
   }
   if (const auto shown = placed_texture_with(v, true)) return make(*shown, at);
   if (p.resource[0] != kBuffer) {
@@ -1595,7 +1640,7 @@ std::unique_ptr<HostHeap> HostHeap::make(bool sampler, u32 count) {
   hh.stripes_ = Stripes(fitted, mode);
   hh.made_locks_.reset(new MadeStripe[hh.stripes_.len()]);
   hh.made_.reset(new std::atomic<u64>[fitted]());
-  hh.null_kind_.reset(new std::atomic<u8>[fitted]);
+  hh.null_kind_.reset(new std::atomic<u8>[usize{fitted} + hh.dynamic_]());
   for (u32 i = 0; i < fitted; ++i)
     hh.null_kind_[i].store(sampler ? kNullKindOther : kNullKindDefaultSrv, std::memory_order_relaxed);
   if (hh.strides_data_ != nullptr && opt_view_mirror()) {
@@ -1910,12 +1955,27 @@ void HostHeap::note_buffer(u32 index, const View* v) const {
   }
 }
 
+void HostHeap::remember_dynamic(u32 index, u8 kind) const noexcept {
+  const u32 offset = index - dynamic_base_;
+  if (offset < dynamic_) null_kind_[count_ + offset].store(kind, std::memory_order_relaxed);
+}
+
 void HostHeap::release(u32 first, u32 n) const {
   if (first < dynamic_base_) return;
   const u32 at = first - dynamic_base_;
   const std::vector<ID3D12Resource*> old = give_back<ID3D12Resource*>(
       next_mu_, taken_, kept_count_, dynamic_base_, dynamic_, at, n,
       [&](usize index) {
+        // The list has finished. Clear before reuse, while the slot or list
+        // still owns the resource. Skip untouched slots in a batched run and
+        // implicit views whose descriptor kind is unknown.
+        const u32 i = static_cast<u32>(index);
+        auto& marker = null_kind_[count_ + (i - dynamic_base_)];
+        if (const u8 kind = marker.load(std::memory_order_relaxed); kind != kNullKindOther) {
+          clear_dynamic(kind, cpu(i));
+          set_shift(i, 0);
+          marker.store(kNullKindOther, std::memory_order_relaxed);
+        }
         const SlotLock slot(kept_[index].lock);
         return std::exchange(kept_[index].resource, nullptr);
       },
@@ -1932,6 +1992,7 @@ void HostHeap::make_null(u32 index) const {
   else
     null_view(cpu(index));
   set_shift(index, 0);
+  remember_dynamic(index, kNullKindOther);
   if (!held_by_lists(index)) keep(index, Kept{});
 }
 
@@ -1941,12 +2002,14 @@ Kept HostHeap::make_held(u32 index, const View& v) const {
   auto made = !sampler_ && sampler_in_views(v, "a slot made for a list") ? std::nullopt : host::make(v, cpu(index));
   if (!made) null_for(v, cpu(index));
   set_shift(index, made ? made->shift : 0);
+  remember_dynamic(index, made ? made->release_kind : kNullKindOther);
   return made ? std::move(made->kept) : Kept{};
 }
 
 void HostHeap::make_null_for(u32 index, const View& v) const {
   null_for(v, cpu(index));
   set_shift(index, 0);
+  remember_dynamic(index, kNullKindOther);
 }
 
 // Slot `index` now views `resource` (or nothing of the host's).
@@ -2000,6 +2063,7 @@ bool HostHeap::raw_at(u32 index, ID3D12Resource* buffer, u64 offset, u64 len) co
     dev->CreateShaderResourceView(buffer, &desc, cpu_handle(cpu(index)));
   }
   set_shift(index, 0);
+  remember_dynamic(index, kNullKindBufSrv);
   keep_shown(index, buffer);
   return true;
 }
@@ -2007,6 +2071,7 @@ bool HostHeap::raw_at(u32 index, ID3D12Resource* buffer, u64 offset, u64 len) co
 void HostHeap::null_raw_at(u32 index) const {
   null_buffer_view(cpu(index));
   set_shift(index, 0);
+  remember_dynamic(index, kNullKindOther);
   keep(index, Kept{});
 }
 
@@ -2022,21 +2087,18 @@ void HostHeap::raw_uav_at(u32 index, ID3D12Resource* buffer, u64 offset, u64 len
   // A slot of our heap and a live buffer covering the range.
   dev->CreateUnorderedAccessView(buffer, nullptr, &desc, cpu_handle(cpu(index)));
   set_shift(index, 0);
+  remember_dynamic(index, kNullKindBufUavRaw);
   keep_shown(index, buffer);
 }
 
 void HostHeap::null_raw_uav_at(u32 index) const {
-  keep(index, Kept{});
-  set_shift(index, 0);
   ID3D12Device* const dev = device();
   if (dev == nullptr) return;
-  D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
-  desc.Format = DXGI_FORMAT_R32_TYPELESS;
-  desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-  desc.Buffer.NumElements = 1;
-  desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-  // A slot of our heap; a null resource is allowed with a desc.
+  const auto desc = null_uav_buffer_desc(kNullKindBufUavRaw);
   dev->CreateUnorderedAccessView(nullptr, nullptr, &desc, cpu_handle(cpu(index)));
+  set_shift(index, 0);
+  remember_dynamic(index, kNullKindOther);
+  keep(index, Kept{});
 }
 
 void HostHeap::remake(u32 index, u64 handle, By by) const { (void)make_from(index, handle, by, true); }
@@ -2256,6 +2318,11 @@ HostSide side() noexcept {
 void install() noexcept { set_host_side(side()); }
 
 namespace detail {
+std::optional<std::array<u32, 10>> released_uav_words(const std::array<u32, 10>& desc) {
+  const auto restored = released_uav(uav_kind(uav_desc(desc)));
+  return restored ? std::optional(view_words(*restored)) : std::nullopt;
+}
+
 void reset() noexcept {
   {
     std::lock_guard lock(g_probe_mu);

@@ -374,10 +374,12 @@ TEST(gpu_descriptor_host_view_heap_on_the_host) {
   dh::set_host_hooks(with_device());
   card = nullptr;
   CK(heap->raw_at(*run, buffer, 32, 256));
+  heap->raw_uav_at(*run + 1, buffer, 0, 4096);
   g_retired = 0;
   heap->release(*run, 2);
-  CK(references(buffer) == before && g_retired == 1 && !heap->keeps(*run));
-  heap->null_raw_at(*run);
+  CK(references(buffer) == before && g_retired == 2 && !heap->keeps(*run) && !heap->keeps(*run + 1));
+  heap->release(*run, 2);
+  CK(references(buffer) == before && g_retired == 2);
 
   // Title slots from their records: a constant view with no host copy reads a null view, and
   // waits for a draw as buffer views do.
@@ -638,6 +640,24 @@ TEST(gpu_descriptor_host_a_null_unordered_view_has_its_views_dimension_and_class
   CK(null_unordered(placed_uav(3, 10, 42, 4))[0] == kR32Uint);
   CK(null_unordered(placed_uav(4, 42, 10, 8))[0] == kR32Float && null_unordered(placed_uav(4, 42, 10, 8))[1] == 8);
   CK(null_unordered(placed_uav(1, 0, 2, 1))[0] == kR32Float && null_unordered(placed_uav(1, 0, 2, 1))[1] == 1);
+}
+
+TEST(gpu_descriptor_host_dynamic_uav_release_keeps_dimension_and_channel_class) {
+  // Compare the defined fields only. The final word is union padding.
+  const auto same = [](const auto& restored, const auto& expected) {
+    return restored && std::equal(expected.begin(), expected.begin() + 9, restored->begin());
+  };
+  for (const u32 dim : {2u, 3u, 4u, 5u, 8u}) {
+    for (const u32 format : {28u, 30u, 41u, 42u, 43u}) {
+      CK(same(dh::detail::released_uav_words({format, dim}), dh::null_uav_words(dim, format)));
+    }
+  }
+  for (const u32 format : {28u, 30u, 41u, 42u, 43u}) {
+    CK(same(dh::detail::released_uav_words({format, 1}), dh::null_uav_buffer_words(buffer_uav(format, 0, 0))));
+  }
+  CK(same(dh::detail::released_uav_words({39, 1, 0, 0, 1, 0, 0, 0, 1}), kRawNull));
+  CK(!dh::detail::released_uav_words({0, 4}));
+  CK(!dh::detail::released_uav_words({28, 6}));
 }
 
 TEST(gpu_descriptor_host_a_null_unordered_view_of_no_known_class_is_unsigned) {
@@ -1102,6 +1122,64 @@ TEST(gpu_descriptor_host_shift_mapping_survives_the_host_heap) {
     const dh::Kept witness(buffer);
     heap->set_shift(7, 8);
     CK(heap->held_shift(7) == 8);
+    const auto run = heap->dynamic(2);
+    CK(run.has_value());
+    if (run) {
+      // A slot can show a raw view until its owning list finishes. An
+      // adjacent slot must keep its shift and reference until its own release.
+      CK(heap->raw_at(*run, buffer, 0, 256) && heap->raw_at(*run + 1, buffer, 0, 256));
+      heap->set_shift(*run, 4);
+      heap->set_shift(*run + 1, 8);
+      heap->release(*run, 1);
+      CK(heap->held_shift(*run) == 0 && !heap->keeps(*run));
+      CK(heap->held_shift(*run + 1) == 8 && heap->keeps(*run + 1));
+      heap->release(*run + 1, 1);
+      CK(heap->held_shift(*run + 1) == 0 && !heap->keeps(*run + 1));
+    }
+    // A placed texture is held by the recording list, not by kept_[index].
+    // The lookup's actual descriptor is the one to clear when the list ends.
+    static ID3D12Resource* texture = nullptr;
+    D3D12_HEAP_PROPERTIES props{};
+    props.Type = D3D12_HEAP_TYPE_DEFAULT;
+    props.CreationNodeMask = props.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC image{};
+    image.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    image.Width = image.Height = 4;
+    image.DepthOrArraySize = 2;
+    image.MipLevels = 1;
+    image.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    image.SampleDesc.Count = 1;
+    const auto single = heap->dynamic(1);
+    CK(single.has_value());
+    if (single && SUCCEEDED(g_host->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &image,
+                                                           D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                           IID_PPV_ARGS(&texture)))) {
+      auto registry = ds::descriptor_hooks();
+      registry.texevents_takes = [](const ds::View&) { return true; };
+      ds::set_descriptor_hooks(registry);
+      auto lookup = h;
+      lookup.texevents_lookup = [](const ds::View&) {
+        dh::EventFound found;
+        found.found = true;
+        found.texture = texture;
+        found.words = {28, 8, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 0, 0, 1};
+        return found;
+      };
+      dh::set_host_hooks(lookup);
+      {
+        const auto held = heap->make_held(*single, ds::Placed{false, {}, {}});
+        CK(held.get() == texture && !heap->keeps(*single));
+        heap->set_shift(*single, 8);
+        heap->release(*single, 1);
+        CK(heap->held_shift(*single) == 0 && held.get() == texture && !dh::device_removed());
+      }
+      ds::set_descriptor_hooks({});
+      dh::set_host_hooks(h);
+      CK(texture->Release() == 0);
+      texture = nullptr;
+    } else {
+      CK(false);
+    }
     heap.reset();
     const u32 before = references(buffer);
     dh::write_shift(staged.get(), 7, 8);

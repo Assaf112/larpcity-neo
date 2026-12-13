@@ -579,6 +579,8 @@ enum class Channels : u8 {
 struct MadeView {
   Kept kept;
   u32 shift = 0;
+  // An explicit view's matching null, captured while the descriptor is known.
+  u8 release_kind = kNullKindOther;
 };
 // Makes the host descriptor for `view` at `at` (a CPU descriptor handle);
 // none if it cannot.
@@ -711,6 +713,7 @@ class HostHeap {
   HostHeap() = default;
   void fill_null(i32 kind, u32 total) const;
   void unmake(u32 index) const;
+  void remember_dynamic(u32 index, u8 kind) const noexcept;
   [[nodiscard]] std::mutex& made_lock(u32 index) const noexcept;
   void note_buffer(u32 index, const View* view) const;
   [[nodiscard]] bool held_by_lists(u32 index) const noexcept { return index >= count_; }
@@ -747,6 +750,8 @@ class HostHeap {
   std::unique_ptr<std::atomic<u64>[]> made_;
   // Per slot, the null descriptor kind it holds (under the same lock), so
   // buffer views written again and again skip making the same null again.
+  // The tail [count_, count_ + dynamic_) records the null kind to restore on
+  // release. No title pointers, descriptor copies or extra allocations per slot.
   std::unique_ptr<std::atomic<u8>[]> null_kind_;
   // The host resource each slot views, held while the slot does: shaders
   // index heaps directly, so a slot the title has not rewritten since it
@@ -794,6 +799,8 @@ class HostHeap {
 void install() noexcept;
 
 namespace detail {
+// Tests: the UAV null reconstructed from a dynamic slot's release kind.
+[[nodiscard]] std::optional<std::array<u32, 10>> released_uav_words(const std::array<u32, 10>& desc);
 // Tests: the limit is probed again, and the heaps' ranges forgotten.
 void reset() noexcept;
 }  // namespace detail

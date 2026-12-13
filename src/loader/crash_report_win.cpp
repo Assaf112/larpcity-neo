@@ -15,6 +15,7 @@
 #include "larp/core/log.h"
 #include "larp/core/log_ring.h"
 #include "larp/loader/crash.h"
+#include "larp/loader/fault_guard.h"
 
 extern "C" NTSYSAPI NTSTATUS NTAPI RtlGetVersion(PRTL_OSVERSIONINFOW version);
 
@@ -948,10 +949,7 @@ void run(const detail::Job& job) noexcept {
 // what was written until then stays, and a report that was not the end of
 // the run does not become it.
 void run_guarded(const detail::Job& job) noexcept {
-  __try {
-    run(job);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-  }
+  ::larp::loader::guarded([&]() noexcept { run(job); });
 }
 
 DWORD WINAPI worker(void*) {

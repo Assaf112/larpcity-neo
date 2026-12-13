@@ -5,6 +5,7 @@
 // lists.
 #include "larp/hle/modules/gameinput/sdl.h"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <format>
@@ -19,6 +20,25 @@
 #include <windows.h>
 
 namespace larp::hle::gameinput::sdl {
+
+void detail::OpenRetries::keep_listed(std::span<const u32> listed) {
+  std::erase_if(pending_, [&](const auto& entry) {
+    return std::ranges::find(listed, entry.first) == listed.end();
+  });
+}
+
+bool detail::OpenRetries::ready(u32 id, Instant now) const {
+  const auto it = pending_.find(id);
+  return it == pending_.end() || now >= it->second.next;
+}
+
+bool detail::OpenRetries::failed(u32 id, Instant now) {
+  const auto [it, first] = pending_.try_emplace(id);
+  Retry& retry = it->second;
+  retry.next = now + retry.delay;
+  retry.delay = std::min(retry.delay * 2, std::chrono::milliseconds{4000});
+  return first;
+}
 
 namespace {
 
@@ -308,8 +328,7 @@ struct Thread {
   /// Per slot, the changes of its state seen, a pad coming counting as one:
   /// it only rises, whichever pad is in the slot.
   std::array<u32, PADS> changes{};
-  /// Pads SDL did not open, not tried again while it lists them.
-  std::vector<u32> refused;
+  detail::OpenRetries retries;
   /// SDL refused a rumble (said once).
   bool rumble_refused = false;
 
@@ -341,12 +360,11 @@ struct Thread {
       std::lock_guard lock(shared->pads_mutex);
       shared->pads[slot].reset();
     }
-    std::erase_if(refused, [&](u32 id) { return !lists(id); });
+    retries.keep_listed(*listed);
     for (const u32 id : *listed) {
       bool known = false;
-      for (const u32 r : refused) known = known || r == id;
       for (const auto& p : pads) known = known || (p && p->id == id);
-      if (known) continue;
+      if (known || !retries.ready(id, Clock::now())) continue;
       usize slot = PADS;
       for (usize i = 0; i < PADS; ++i) {
         if (!pads[i]) {
@@ -357,12 +375,14 @@ struct Thread {
       if (slot == PADS) return;
       const Gamepad gamepad = api.open_gamepad(id);
       if (gamepad == nullptr) {
-        const std::string why = api.error();
-        LARP_LOG(Warn, "gameinput", "host pads: SDL did not open a pad, it is left out", log_arg("id", id),
-                 log_arg("why", why));
-        refused.push_back(id);
+        if (retries.failed(id, Clock::now())) {
+          const std::string why = api.error();
+          LARP_LOG(Warn, "gameinput", "host pads: SDL could not open a pad, will retry", log_arg("id", id),
+                   log_arg("why", why));
+        }
         continue;
       }
+      retries.opened(id);
       Pad pad;
       pad.id = id;
       pad.gamepad = gamepad;

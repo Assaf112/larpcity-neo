@@ -310,8 +310,8 @@ void reset_for_test(const controls::Controls& controls);
 /// F5's switch: on-foot bindings in a vehicle's seat too.
 [[nodiscard]] bool force_on_foot() noexcept;
 
-/// The capture across the F10 settings menu: 0 idle, 1 F10 let the capture
-/// go before the poll saw the menu open, 2 the menu was seen open.
+/// Mouse capture across F10. State 0 is idle, 1 awaits the menu or key
+/// release, and 2 restores capture on motion once the menu has let go.
 [[nodiscard]] u8 menu_capture() noexcept;
 
 /// The store's controls (controls::active).

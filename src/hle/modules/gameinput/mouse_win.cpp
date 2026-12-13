@@ -140,12 +140,10 @@ std::atomic<bool> g_keyboard_driving{false};
 /// The capture was let go because the world map opened; taken back when it
 /// closes.
 std::atomic<bool> g_map_released{false};
-/// The capture across the F10 settings menu: 0 idle, 1 F10 let the capture go
-/// before the poll saw the menu open, 2 the menu was seen open (capture again
-/// once it closes).
+/// Wait for F10 to open the menu or come up before restoring mouse capture.
 constexpr u8 MENU_CAP_IDLE = 0;
 constexpr u8 MENU_CAP_F10_PENDING = 1;
-constexpr u8 MENU_CAP_OPEN = 2;
+constexpr u8 MENU_CAP_RESTORE = 2;
 std::atomic<u8> g_menu_capture{MENU_CAP_IDLE};
 std::atomic<bool> g_right_stick_mouse_active{false};
 /// The map-open flag as the 8 ms poll last saw it, so `WM_INPUT` packets do
@@ -1102,14 +1100,15 @@ bool handle_window_message(void* hwnd, u32 message, uptr wparam, iptr lparam) {
                           ? false
                           : mapmouse::is_map_active();
   const bool menu_open = f10_open();
-  if (menu_open) {
-    if (owns_capture(target)) {
-      set_capture_of(target, false);
-      g_menu_capture.store(MENU_CAP_OPEN, std::memory_order_relaxed);
-    } else if (g_menu_capture.load(std::memory_order_relaxed) == MENU_CAP_F10_PENDING &&
-               detail::owns_window_focus(capture_hwnd(), raw_input_hwnd(), target)) {
-      g_menu_capture.store(MENU_CAP_OPEN, std::memory_order_relaxed);
-    }
+  const bool f10_up = (message == WM_SYSKEYUP || message == WM_KEYUP) && wparam == VK_F10;
+  if (menu_open && owns_capture(target)) {
+    set_capture_of(target, false);
+    g_menu_capture.store(MENU_CAP_RESTORE, std::memory_order_relaxed);
+  } else if ((menu_open || f10_up) && g_menu_capture.load(std::memory_order_relaxed) == MENU_CAP_F10_PENDING &&
+             detail::owns_window_focus(capture_hwnd(), raw_input_hwnd(), target)) {
+    // A short tap can fall between keyboard polls. Allow motion to take
+    // capture back after key-up even if the menu never took the input.
+    g_menu_capture.store(MENU_CAP_RESTORE, std::memory_order_relaxed);
   }
   if (on_map) {
     const detail::MapRoute route = detail::map_route(mapmouse::wheel_only(), message);
@@ -1122,7 +1121,7 @@ bool handle_window_message(void* hwnd, u32 message, uptr wparam, iptr lparam) {
       return false;
     }
   } else if ((g_map_released.load(std::memory_order_relaxed) ||
-              g_menu_capture.load(std::memory_order_relaxed) == MENU_CAP_OPEN) &&
+              g_menu_capture.load(std::memory_order_relaxed) == MENU_CAP_RESTORE) &&
              (message == WM_MOUSEMOVE || message == WM_INPUT) && !menu_open &&
              detail::owns_window_focus(capture_hwnd(), raw_input_hwnd(), target) && set_capture_of(target, true)) {
     idle();
@@ -1229,24 +1228,19 @@ bool handle_window_message(void* hwnd, u32 message, uptr wparam, iptr lparam) {
       }
       return false;
     case WM_SYSKEYDOWN:
-      // F10 comes as WM_SYSKEYDOWN, not WM_KEYDOWN. The capture is let go as
-      // the menu opens, and marked to be taken again when it closes.
-      if (wparam == 0x79 /* VK_F10 */ && owns_capture(target) && !menu_open) {
-        set_capture_of(target, false);
-        g_menu_capture.store(MENU_CAP_F10_PENDING, std::memory_order_relaxed);
-      }
-      return false;
     case WM_KEYDOWN: {
       // F10 lets the capture go (and takes it again on close); F5 switches
       // the force on-foot mode, F6 the capture, F8 the vehicle camera's
       // auto-centre when hooked, and `[` / `]` change the look sensitivity.
       const bool is_repeat = (lparam & (iptr{1} << 30)) != 0;
-      if (wparam == 0x79 /* VK_F10 */) {
-        if (owns_capture(target) && !menu_open) {
+      // A held F10 can still repeat after the post-close input guard expires.
+      if (wparam == VK_F10) {
+        if (!is_repeat && owns_capture(target) && !menu_open) {
           set_capture_of(target, false);
           g_menu_capture.store(MENU_CAP_F10_PENDING, std::memory_order_relaxed);
         }
-      } else if (!is_repeat && !menu_open && !g_rebind_capturing.load(std::memory_order_relaxed)) {
+      } else if (message == WM_KEYDOWN && !is_repeat && !menu_open &&
+                 !g_rebind_capturing.load(std::memory_order_relaxed)) {
         if (wparam == 0x74 /* VK_F5 */) {
           // The window's thread alone switches it.
           const bool next = !g_force_on_foot.load(std::memory_order_relaxed);

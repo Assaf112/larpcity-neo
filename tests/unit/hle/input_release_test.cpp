@@ -61,7 +61,9 @@ constexpr u32 kActivate = 0x0006;
 constexpr u32 kSetCursor = 0x0020;
 constexpr u32 kInput = 0x00FF;
 constexpr u32 kKeyDown = 0x0100;
+constexpr u32 kKeyUp = 0x0101;
 constexpr u32 kSysKeyDown = 0x0104;
+constexpr u32 kSysKeyUp = 0x0105;
 constexpr u32 kMouseMove = 0x0200;
 constexpr u32 kLDown = 0x0201;
 constexpr u32 kLUp = 0x0202;
@@ -1294,6 +1296,31 @@ TEST(mouse_f10_lets_the_capture_go_and_takes_it_back) {
   gi::set_f10_open_for_test(false);
   CHECK(!mouse::handle_window_message(hwnd, kMouseMove, 0, 0));
   CHECK(!mouse::mouse_captured());
+}
+
+TEST(mouse_f10_tap_between_polls_and_repeats_do_not_strand_capture) {
+  const Mocked mocked(true);
+  void* const hwnd = window(0x1001);
+  REQUIRE(mouse::set_capture(hwnd, true));
+  CHECK(!mouse::handle_window_message(hwnd, kSysKeyDown, 0x75, 0));  // Alt+F6
+  CHECK(mouse::mouse_captured());
+  for (const auto down : {kSysKeyDown, kKeyDown}) {
+    const u32 up = down == kSysKeyDown ? kSysKeyUp : kKeyUp;
+    // The closing F10 is still held after the input guard expires.
+    CHECK(!mouse::handle_window_message(hwnd, down, 0x79, iptr{1} << 30));
+    CHECK(mouse::mouse_captured() && md::menu_capture() == 0);
+
+    // A new press and release precede the next poll. Only this window's
+    // release can allow motion to take the capture back.
+    CHECK(!mouse::handle_window_message(hwnd, down, 0x79, 0));
+    CHECK(!mouse::handle_window_message(window(0x1002), up, 0x79, 0));
+    CHECK(!mouse::handle_window_message(hwnd, kMouseMove, 0, 0));
+    CHECK(!mouse::mouse_captured() && md::menu_capture() == 1);
+    CHECK(!mouse::handle_window_message(hwnd, up, 0x79, 0));
+    CHECK(!mouse::mouse_captured() && md::menu_capture() == 2);
+    CHECK(!mouse::handle_window_message(hwnd, kMouseMove, 0, 0));
+    CHECK(mouse::mouse_captured() && md::menu_capture() == 0);
+  }
 }
 
 TEST(mouse_a_click_between_polls_is_seen_once_and_capture_changes_drop_it) {

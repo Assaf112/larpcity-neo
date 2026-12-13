@@ -17,6 +17,24 @@ using ui::Item;
 using ui::Kind;
 using ui::Tone;
 
+// Another program may have changed the file since this page opened. Only a missing
+// file can start from a template. Preserve an existing file if the read fails.
+Result<Ini> ini_for_edit(const Path& file, std::string_view initial) {
+  if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND)
+    return Ini::parse(initial);
+  const Result<std::string> text = read_file(file);
+  if (!text) return fail(text.error());
+  return Ini::parse(*text);
+}
+
+Result<void> save_edit(const Path& file, const Ini& ini, bool& backed_up) {
+  if (!backed_up) {
+    if (Result<void> saved = backup_file(file); !saved) return saved;
+    backed_up = true;
+  }
+  return write_file(file, ini.text());
+}
+
 // Adds a page's items one after another.
 struct Build {
   std::vector<Item>& out;
@@ -127,6 +145,7 @@ void page_play(Build& b, const State& s, const Result<LaunchPlan>& plan) {
   b.button("play:go", s.run == Run::Running ? "Running…" : "Play", plan.has_value() && s.run != Run::Running, true)
       .big = true;
   if (!plan && s.run != Run::Running) b.banner(plan.error(), Tone::Warn);
+  if (!s.choices_error.empty()) b.banner(s.choices_error, Tone::Warn);
   switch (s.run) {
     case Run::Idle: break;
     case Run::Running:
@@ -246,6 +265,7 @@ void page_this_pc(Build& b, const State& s) {
 
   b.group("Graphics mode");
   if (!s.options_error.empty()) b.banner(s.options_error, Tone::Warn);
+  if (!s.edit_error.empty()) b.banner(s.edit_error, Tone::Warn);
   const std::string recommended = s.report ? recommended_mode(*s.report) : std::string();
   option_row(b, s, "graphics_mode", "Graphics mode",
              std::format("For older and weaker cards. Recommended for 8 GB or less: low for 6 to 8 GB, lowest for 4 GB.{} "
@@ -264,6 +284,7 @@ void page_settings(Build& b, const State& s) {
   b.heading("Settings");
   const bool running = s.run == Run::Running;
   if (!s.options_error.empty()) b.banner(s.options_error, Tone::Warn);
+  if (!s.edit_error.empty()) b.banner(s.edit_error, Tone::Warn);
   b.group("At start (options.ini)");
   option_row(b, s, "frame_rate", "Frame-rate cap",
              "Frames a second the game aims for. It wins over the cap in settings.ini and in the game's menu.");
@@ -603,30 +624,33 @@ std::map<std::wstring, std::wstring> App::tool_env() const {
 
 void App::save_choices() {
   const Path file = s.root / L"launcher.ini";
-  Ini ini;
-  if (Result<std::string> text = read_file(file)) ini = Ini::parse(*text);
-  else ini = Ini::parse("; LarpCity Neo's launcher: what the Play page was last set to. Safe to delete.\r\n");
-  ini.put("console", name(s.console));
-  ini.put("input", name(s.input));
-  ini.put("intro", s.intro ? "on" : "off");
-  (void)write_file(file, ini.text());
+  s.choices_error.clear();
+  Result<Ini> ini = ini_for_edit(file, "; LarpCity Neo's launcher: what the Play page was last set to. Safe to delete.\r\n");
+  if (!ini) {
+    s.choices_error = "Play choices were not saved. " + ini.error();
+    return;
+  }
+  ini->put("console", name(s.console));
+  ini->put("input", name(s.input));
+  ini->put("intro", s.intro ? "on" : "off");
+  if (Result<void> done = write_file(file, ini->text()); !done)
+    s.choices_error = "Play choices were not saved. " + done.error();
 }
 
 void App::set_option(std::string_view key, std::string_view value) {
   if (!option_valid(s.flavor, key, value)) return;
   const Path file = s.root / L"options.ini";
-  // The file as it is now: another program may have changed it since the page was made.
-  Ini ini;
-  if (Result<std::string> text = read_file(file)) ini = Ini::parse(*text);
-  if (!options_saved_) {
-    if (Result<void> saved = backup_file(file); !saved) {
-      s.options_error = saved.error();
-      return;
-    }
-    options_saved_ = true;
+  Result<Ini> ini = ini_for_edit(file, "");
+  if (!ini) {
+    s.edit_error = ini.error();
+    return;
   }
-  ini.put(key, value);
-  if (Result<void> done = write_file(file, ini.text()); !done) s.options_error = done.error();
+  ini->put(key, value);
+  if (Result<void> done = save_edit(file, *ini, options_saved_); !done) {
+    s.edit_error = done.error();
+    return;
+  }
+  s.edit_error.clear();
   load();
 }
 
@@ -634,17 +658,24 @@ void App::set_setting(std::string_view key, std::string_view value) {
   if (s.run == Run::Running) return;
   const Path file = settings_path(s.root);
   Result<std::string> text = read_file(file);
-  if (!text) return;
+  if (!text) {
+    s.edit_error = text.error();
+    return;
+  }
   Ini ini = Ini::parse(*text);
   // The list the file itself gives for the key decides, as it is now.
   bool valid = false;
   for (const SettingDef& def : setting_defs(ini)) valid = valid || (def.key == key && setting_valid(def, value));
-  if (!valid) return;
-  if (!settings_saved_) {
-    if (!backup_file(file)) return;
-    settings_saved_ = true;
+  if (!valid || !ini.set(key, value)) {
+    s.edit_error = "The choices in settings.ini have changed. Check the updated list and try again.";
+    load();
+    return;
   }
-  if (ini.set(key, value)) (void)write_file(file, ini.text());
+  if (Result<void> done = save_edit(file, ini, settings_saved_); !done) {
+    s.edit_error = done.error();
+    return;
+  }
+  s.edit_error.clear();
   load();
 }
 

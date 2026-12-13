@@ -455,6 +455,76 @@ TEST(launcher_refuses_to_start_what_the_script_would_not) {
   CHECK(!is_file(root / L"stub-record.txt"));
 }
 
+TEST(launcher_edit_refuses_unreadable_files_even_after_the_first_backup) {
+  const test::Folder folder("edits-read");
+  const Path root = folder.path() / L"LarpNeo";
+  make_package(root);
+  App app(root, {});
+  app.load();
+  app.act({"opt:graphics_mode", 1});
+  REQUIRE(test::get(root / L"options.ini.bak") == kOptions);
+
+  // The launcher refuses text larger than 16 MiB. Keep both files untouched.
+  const Path options = root / L"options.ini";
+  const Path choices = root / L"launcher.ini";
+  test::put(choices, "; keep this comment\r\n");
+  constexpr u64 too_large = (16u << 20) + 1u;
+  std::filesystem::resize_file(options, too_large);
+  std::filesystem::resize_file(choices, too_large);
+  app.act({"opt:frame_rate", 0});
+  CHECK(app.s.edit_error.find("too large") != std::string::npos);
+  CHECK(std::filesystem::file_size(options) == too_large);
+  CHECK(test::get(root / L"options.ini.bak") == kOptions);
+  app.act({"play:input", 1});
+  CHECK(app.s.choices_error.find("too large") != std::string::npos);
+  CHECK(std::filesystem::file_size(choices) == too_large);
+
+  test::put(options, kOptions);
+  test::put(choices, "; keep this comment\r\n");
+  app.act({"opt:frame_rate", 0});
+  CHECK(app.s.edit_error.empty() && app.s.options.at("frame_rate") == "30");
+  app.act({"play:input", 2});
+  CHECK(app.s.choices_error.empty() && test::get(choices).starts_with("; keep this comment\r\n"));
+}
+
+TEST(launcher_failed_writes_remain_visible_and_can_be_retried) {
+  const test::Folder folder("edits-write");
+  const Path root = folder.path() / L"LarpNeo";
+  make_package(root);
+  const std::string settings_text = test::fixture("settings.ini");
+  test::put(settings_path(root), settings_text);
+  App app(root, {});
+  app.load();
+  const auto shows = [&](Page page, std::wstring_view which) {
+    app.s.page = page;
+    const auto view = app.view();
+    for (const auto& item : view.items)
+      if (item.kind == ui::Kind::Banner && item.text.find(which) != std::wstring::npos) return true;
+    return false;
+  };
+
+  // A directory at the temporary filename makes the atomic write fail.
+  const Path blocked = root / L"options.ini.tmp";
+  REQUIRE(std::filesystem::create_directory(blocked));
+  app.act({"opt:frame_rate", 0});
+  CHECK(shows(Page::Settings, L"options.ini.tmp") && shows(Page::ThisPc, L"options.ini.tmp"));
+  CHECK(app.s.options_error.empty() && app.plan().has_value());
+  CHECK(test::get(root / L"options.ini") == kOptions);
+  std::filesystem::rename(blocked, root / L"unblocked");
+  app.act({"opt:frame_rate", 0});
+  CHECK(app.s.edit_error.empty() && app.s.options.at("frame_rate") == "30");
+
+  Path backup = settings_path(root);
+  backup += L".bak";
+  REQUIRE(std::filesystem::create_directory(backup));
+  app.act({"set:resolution", 0});
+  CHECK(shows(Page::Settings, L"settings.ini.bak"));
+  CHECK(test::get(settings_path(root)) == settings_text);
+  REQUIRE(std::filesystem::create_directory(root / L"launcher.ini.tmp"));
+  app.act({"play:input", 1});
+  CHECK(shows(Page::Play, L"launcher.ini.tmp"));
+}
+
 TEST(launcher_page_actions_write_the_files_and_keep_their_comments) {
   const test::Folder folder("actions");
   const Path root = folder.path() / L"LarpNeo";

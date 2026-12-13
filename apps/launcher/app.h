@@ -49,6 +49,9 @@ struct State {
   Ini options_ini;
   Options options;
   std::string options_error;
+  // An edit can fail even when the file on disk is valid. Keep retrying and Play available.
+  std::string edit_error;
+  std::string choices_error;
   std::vector<std::string> options_warnings;  // lines of options.ini left out, as the script warns of them
   bool have_settings = false;
   Ini settings_ini;

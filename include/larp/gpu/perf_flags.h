@@ -28,6 +28,8 @@ namespace larp::gpu::perf_flags {
 [[nodiscard]] bool opt_release_held();
 // LARP_OPT_SKIP_UNTOUCHED_LISTS: skip submitting untouched title command lists.
 [[nodiscard]] bool opt_skip_untouched_lists();
+// One in-run measurement only. The persistent priority modes remain disabled.
+[[nodiscard]] bool record_priority_ab(std::optional<std::string_view> value) noexcept;
 // LARP_OPT_COPY_FEEDER: the fed heap's copies sent between submissions by a thread of their own.
 [[nodiscard]] bool opt_copy_feeder();
 // Opt-in (1 or on): signal the last copy list before CPU cleanup, and

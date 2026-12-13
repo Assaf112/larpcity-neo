@@ -19,6 +19,7 @@
 #include "larp/gpu/device.h"
 #include "larp/gpu/perf_flags.h"
 #include "larp/gpu/pix.h"
+#include "larp/gpu/record_priority.h"
 #include "larp/gpu/signature.h"
 
 namespace larp::gpu::list {
@@ -842,8 +843,42 @@ Hresult close(This self) {
   return object::kOk;
 }
 
+// A zero handle asks about this worker. The retained handle is used only
+// by the meter and teardown to restore the same worker, even while idle.
+struct RecordThreads {
+  static constexpr int highest = THREAD_PRIORITY_HIGHEST;
+  static std::optional<int> priority(usize id) noexcept {
+    const int value = GetThreadPriority(id ? reinterpret_cast<HANDLE>(id) : GetCurrentThread());
+    if (value == THREAD_PRIORITY_ERROR_RETURN) return std::nullopt;
+    return value;
+  }
+  static usize keep_current() noexcept {
+    HANDLE thread = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &thread,
+                         THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION | SYNCHRONIZE, FALSE, 0))
+      return 0;
+    return reinterpret_cast<usize>(thread);
+  }
+  static bool set(usize id, int value) noexcept {
+    return SetThreadPriority(reinterpret_cast<HANDLE>(id), value) != 0;
+  }
+  static bool ended(usize id) noexcept { return WaitForSingleObject(reinterpret_cast<HANDLE>(id), 0) == WAIT_OBJECT_0; }
+  static void close(usize id) noexcept { CloseHandle(reinterpret_cast<HANDLE>(id)); }
+};
+
+std::atomic<detail::RecordTiming*> g_record_timing{nullptr};
+
+void recording_priority() {
+  if (auto* timing = g_record_timing.load(std::memory_order_acquire)) {
+    thread_local u64 observed = 0;
+    RecordThreads threads;
+    timing->recording(threads, observed);
+  }
+}
+
 Hresult reset(This self, This allocator, This pipeline) {
   if (allocator == nullptr) return object::kInvalidArg;
+  recording_priority();
   LARP_ZONE("list: reset");
   if (const auto f = hooks().dlssfg_discard_recording) f(self);
   // Every submission of the list has run (submissions are waited for).
@@ -2276,6 +2311,43 @@ void install() noexcept {
   h.list_tables_done = &tables_done;
   h.list_recycle = &recycle;
   queue::set_queue_hooks(h);
+}
+
+RecordPriorityRun::RecordPriorityRun() {
+  char value[64];
+  const DWORD n = GetEnvironmentVariableA("LARP_OPT_RECORD_PRIORITY", value, sizeof value);
+  if (n == 0 || n >= sizeof value || !perf_flags::record_priority_ab(std::string_view(value, n))) return;
+  // A worker that observed the pointer just before shutdown can arrive late.
+  // Keep the stopped object for the process lifetime, with its handles closed.
+  static auto* const timing = new (std::nothrow) detail::RecordTiming;
+  if (!timing) {
+    LARP_LOG(Warn, "gpu", "recording threads: no memory for the priority measurement");
+    return;
+  }
+  detail::RecordTiming* expected = nullptr;
+  active_ = g_record_timing.compare_exchange_strong(expected, timing, std::memory_order_release);
+}
+
+RecordPriorityRun::~RecordPriorityRun() {
+  if (!active_) return;
+  RecordThreads threads;
+  if (auto* timing = g_record_timing.exchange(nullptr, std::memory_order_acq_rel)) {
+    if (!timing->finish(threads))
+      LARP_LOG(Warn, "gpu", "recording threads: could not restore every saved thread priority on exit");
+  }
+}
+
+void record_priority_line() {
+  auto* const timing = g_record_timing.load(std::memory_order_acquire);
+  if (!timing) return;
+  RecordThreads threads;
+  const auto window = timing->advance(threads);
+  if (window == detail::RecordWindow::RestoreFailed)
+    LARP_LOG(Warn, "gpu", "recording threads: priority restoration failed, measurement stopped, retrying restoration");
+  else if (window == detail::RecordWindow::Invalid)
+    LARP_LOG(Warn, "gpu", "recording threads: skipped a window with an unverified priority change");
+  else if (const auto line = detail::record_line(window); !line.empty())
+    log_text(Level::Info, "larp_gpu::list", line);
 }
 
 namespace detail {

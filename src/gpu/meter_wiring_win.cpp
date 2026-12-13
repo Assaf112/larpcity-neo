@@ -32,6 +32,7 @@
 #include "larp/gpu/overlay_perf.h"
 #include "larp/gpu/pager.h"
 #include "larp/gpu/pipeline.h"
+#include "larp/gpu/record_priority.h"
 #include "larp/gpu/reflex.h"
 #include "larp/gpu/resource.h"
 #include "larp/gpu/slotfree.h"
@@ -141,9 +142,8 @@ void meter_side(Side which, f64 frames) {
     case Side::EveryReport:
       if (void (*const report)() = every_report()) report();
       break;
-    // Release patches 0207 and 0208: list.rs's record_priority_line and pipeline.rs's gameplay notes are not ported
-    // yet (their own defaults are off / do nothing to the release's pipelines until then).
-    case Side::RecordPriorityLine:
+    case Side::RecordPriorityLine: list::record_priority_line(); break;
+    // The pipeline gameplay notes remain unwired here.
     case Side::PipelineGameplayFrames:
     case Side::PipelineNonGameplayWindow: break;
   }

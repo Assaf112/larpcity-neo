@@ -91,6 +91,13 @@ bool opt_skip_untouched_lists() {
   return answer(Flag::OptSkipUntouchedLists, on);
 }
 
+bool record_priority_ab(std::optional<std::string_view> value) noexcept {
+  auto v = value.value_or("");
+  while (!v.empty() && blank(v.front())) v.remove_prefix(1);
+  while (!v.empty() && blank(v.back())) v.remove_suffix(1);
+  return v.size() == 2 && (v[0] == 'a' || v[0] == 'A') && (v[1] == 'b' || v[1] == 'B');
+}
+
 bool opt_copy_feeder() {
   static const bool on = read("LARP_OPT_COPY_FEEDER", "fed heap copies sent between submissions");
   return answer(Flag::OptCopyFeeder, on);

@@ -90,7 +90,7 @@ TEST(gpu_meter_wiring_load_take) {
 TEST(gpu_meter_wiring_sides) {
   MeterScope scope;
   const gh::MeterCalls& c = gh::meter_calls();
-  // The release patches' sides do nothing yet; the empty copy line says nothing.
+  // With no recording trial, the priority report is silent. The empty copy line says nothing.
   c.side(gh::Side::RecordPriorityLine, 0);
   c.side(gh::Side::PipelineGameplayFrames, 60);
   c.side(gh::Side::PipelineNonGameplayWindow, 0);

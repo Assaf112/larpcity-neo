@@ -47,6 +47,7 @@
 #include "larp/game/builds.h"
 #include "larp/gpu/console.h"
 #include "larp/gpu/dxgi.h"
+#include "larp/gpu/record_priority.h"
 #include "larp/hle/host.h"
 #include "larp/hle/modules/d3d12x.h"
 #include "larp/hle/modules/dstorage.h"
@@ -449,6 +450,7 @@ int run(const RunArgs& args, const nvprofile::StartHeap& heap) {
     ~PadReleaseGuard() { hle::gameinput::shutdown(); }
   };
   const PadReleaseGuard pad_release;
+  const gpu::list::RecordPriorityRun record_priority;
   // Which processors title threads run on, before anything starts one.
   hle::placement::start();
   // The settings file before the hooks that read it.

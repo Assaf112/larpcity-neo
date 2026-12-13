@@ -244,7 +244,6 @@ struct Async {
   // Per stream: commands accepted whose results are not dequeued.
   std::unique_ptr<std::atomic<u32>[]> queued;
   std::atomic<u32> accepted{0};
-  std::atomic<u32> finished{0};
   u32 dequeued = 0;  // under dequeue_mu
   Doorbell bell;
   std::atomic<bool> stop{false};
@@ -570,7 +569,6 @@ void work(Connection* connection) {
     report(id, connection->process, result);
     // Never full: the ring holds every command the connection may hold.
     while (!async.results.push(result)) Sleep(0);
-    async.finished.fetch_add(1, std::memory_order_release);
     if ((id.options & kSignal) != 0 && connection->event != nullptr) SetEvent(connection->event);
     g_figures.worker.add(thread::ticks() - start);
   };
@@ -582,13 +580,16 @@ void work(Connection* connection) {
     }
     if (ran) say_figures();
     const u32 seen = async.bell.about_to_sleep();
+    // Observe disconnect before the last queue check. Otherwise a command
+    // accepted between an empty pop and the stop check could be skipped.
+    const bool stopping = async.stop.load(std::memory_order_acquire);
     if (const std::optional<Queued> queued = async.commands.pop()) {
       async.bell.awake();
       run(*queued);
       continue;
     }
     // Stopped, with everything accepted run.
-    if (async.stop.load(std::memory_order_acquire)) {
+    if (stopping) {
       async.bell.awake();
       return;
     }
@@ -781,9 +782,10 @@ u32 XApuGetResultCount(Connection* handle, u32* total) {
     const std::lock_guard lock(async->dequeue_mu);
     // An optional out parameter.
     if (total != nullptr) *total = async->dequeued;
-    // Finished and not dequeued (the ring's own count, read on its
-    // consumer's side, is exact for what the worker has put in).
-    return async->finished.load(std::memory_order_acquire) - async->dequeued;
+    // The consumer lock keeps the head fixed while size() reads the published
+    // tail. A separate count updated after push could lag a successful pop
+    // and underflow when subtracting the number already dequeued.
+    return static_cast<u32>(async->results.size());
   }
   std::lock_guard lock(handle->mu);
   // An optional out parameter.

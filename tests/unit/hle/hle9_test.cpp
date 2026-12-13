@@ -1047,7 +1047,14 @@ TEST(apu_worker_gives_the_inline_path_s_samples_bit_for_bit) {
 // stream, the counts, results in the order queued, the event.
 TEST(apu_worker_keeps_the_queue_s_rules) {
   const AudioWorker w(true);
-  apu::set_decoder(kChained);
+  static std::atomic<u32> decoded{0};
+  decoded.store(0);
+  auto counted = kChained;
+  counted.decode = [](void* d, const u8* packet, usize len, f32* pcm, usize max_frames) {
+    decoded.fetch_add(1);
+    return chained_decode(d, packet, len, pcm, max_frames);
+  };
+  apu::set_decoder(counted);
   apu::ConnectOutput out{};
   apu::Connection* c = connect(4, 2, apu::kResultEvent, &out);
   REQUIRE(c != nullptr);
@@ -1075,8 +1082,8 @@ TEST(apu_worker_keeps_the_queue_s_rules) {
   CHECK(r.id.sequence == 12);
   CHECK(apu::XApuDequeueResult(c, &r) == apu::kPendingResults);
   CHECK(apu::XApuGetResultCount(c, &total) == 0 && total == 3);  // none waiting, three dequeued
-  // Disconnecting with commands still queued ends cleanly (they are run or
-  // dropped, the worker joined) and frees the streams' decoders.
+  // Disconnect drains accepted commands before freeing the stream and
+  // connection memory, even if the final command has not started yet.
   apu::Activate act{};
   act.id = id_of(apu::kActivate, 0, 1);
   act.channels = 2;
@@ -1094,7 +1101,38 @@ TEST(apu_worker_keeps_the_queue_s_rules) {
   p.output_length = 480 * 8;
   CHECK(apu::XApuEnqueueCommand(c, &p.id, nullptr) == 0);
   CHECK(apu::XApuDisconnect(c) == 0);
+  CHECK(decoded.load() == 1);
   apu::set_decoder({});
+}
+
+// A signal on the last command guarantees all preceding results are ready.
+// Reuse every slot to check the ready count separately from the running total.
+TEST(apu_worker_result_count_follows_the_published_ring) {
+  const AudioWorker w(true);
+  apu::ConnectOutput out{};
+  constexpr u32 kCapacity = 4;
+  apu::Connection* c = connect(1, kCapacity, apu::kResultEvent, &out);
+  REQUIRE(c != nullptr);
+  CHECK(apu::detail::on_worker(c));
+  u32 taken = 0;
+  for (u32 batch = 0; batch < 8; ++batch) {
+    for (u32 i = 0; i < kCapacity; ++i) {
+      const auto note = id_of(apu::kNotify, 0, taken + i, i + 1 == kCapacity ? apu::kSignal : 0);
+      CHECK(apu::XApuEnqueueCommand(c, &note, nullptr) == 0);
+    }
+    const bool ready = WaitForSingleObject(out.result_event, 5000) == WAIT_OBJECT_0;
+    CHECK(ready);
+    if (!ready) break;
+    for (u32 left = kCapacity; left != 0; --left) {
+      u32 total = 0;
+      CHECK(apu::XApuGetResultCount(c, &total) == left && total == taken);
+      apu::ApuResult r{};
+      CHECK(apu::XApuDequeueResult(c, &r) == 0 && r.id.sequence == taken);
+      ++taken;
+    }
+    CHECK(apu::XApuGetResultCount(c, nullptr) == 0);
+  }
+  CHECK(apu::XApuDisconnect(c) == 0);
 }
 
 // Two threads of the title's on one connection (one queues, one dequeues),
@@ -1103,10 +1141,12 @@ TEST(apu_worker_with_a_queueing_and_a_dequeueing_thread) {
   const AudioWorker w(true);
   apu::set_decoder(kChained);
   apu::ConnectOutput out{};
-  apu::Connection* c = connect(1, 8, 0, &out);
+  constexpr u32 kCapacity = 8;
+  apu::Connection* c = connect(1, kCapacity, 0, &out);
   REQUIRE(c != nullptr);
   constexpr u32 kCommands = 5000;
   std::atomic<u32> in_order{0};
+  u32 bad_counts = 0;  // Only the reader writes this, checked after join.
   std::thread reader([&] {
     u32 expected = 1;
     apu::ApuResult r{};
@@ -1116,6 +1156,10 @@ TEST(apu_worker_with_a_queueing_and_a_dequeueing_thread) {
         continue;
       }
       if (r.id.sequence == expected) in_order.fetch_add(1);
+      // Poll immediately after a pop while the producer can still be active.
+      u32 total = 0;
+      const u32 ready = apu::XApuGetResultCount(c, &total);
+      if (total != expected || ready > kCapacity || ready > kCommands - expected) ++bad_counts;
       ++expected;
     }
   });
@@ -1133,10 +1177,12 @@ TEST(apu_worker_with_a_queueing_and_a_dequeueing_thread) {
   }
   reader.join();
   CHECK(in_order.load() == kCommands);
+  CHECK(bad_counts == 0);
+  // The worker records timing after publishing its result.
+  CHECK(apu::XApuDisconnect(c) == 0);
   const apu::detail::Figures figures = apu::detail::take_figures();
   CHECK(figures.worker_commands >= kCommands);
   CHECK(figures.calls >= kCommands);
-  CHECK(apu::XApuDisconnect(c) == 0);
   apu::set_decoder({});
 }
 

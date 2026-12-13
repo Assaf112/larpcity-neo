@@ -59,9 +59,9 @@ struct Calls {
     c.reset_list = [](ID3D12GraphicsCommandList*, ID3D12CommandAllocator*) -> std::expected<void, std::string> {
       return {};
     };
-    c.run_own = [](ID3D12GraphicsCommandList* l, void*, u64 value) -> std::expected<void, std::string> {
+    c.run_own = [](ID3D12GraphicsCommandList* l, void*, u64 value) -> fg::RunResult {
       g_said.push_back("run " + n(l) + " " + std::to_string(value));
-      return {};
+      return {fg::Submission::Tracked, {}};
     };
     c.back_buffer = [](void*) -> std::expected<ID3D12Resource*, std::string> { return ptr<ID3D12Resource>(9); };
     c.barrier = [](ID3D12GraphicsCommandList*, ID3D12Resource* r, i32 before, i32 after) {

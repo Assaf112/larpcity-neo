@@ -4,6 +4,7 @@
 #include <atomic>
 #include <format>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <utility>
@@ -141,7 +142,12 @@ void NgxFeature::let_go() noexcept {
   const std::unique_lock<std::mutex> held = dlss::lock();
   const u32 result = n->release(reinterpret_cast<void*>(handle));
   if (!dlss::succeeded(result)) {
-    say(2, std::format("DLSS frame generation: the feature could not be released result={}", dlss::result_text(result)));
+    try {
+      say(2, std::format("DLSS frame generation: the feature could not be released result={}",
+                         dlss::result_text(result)));
+    } catch (const std::bad_alloc&) {
+      // The parameter map still needs destruction when the warning cannot be allocated.
+    }
   }
   (void)n->destroy(reinterpret_cast<dlss::Params*>(params));
 }

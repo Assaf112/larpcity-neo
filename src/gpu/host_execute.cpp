@@ -9,6 +9,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <tuple>
 
 #include "larp/gpu/host_cardwork.h"
@@ -264,15 +265,25 @@ void execute_late(Host& host, queue::Taken lists, usize queue, std::array<u64, 2
   sent.reset();
 }
 
-std::expected<void, WinError> run_own(Host& host, ID3D12GraphicsCommandList* list, ID3D12Fence* fence, u64 value) {
+std::expected<void, WinError> run_own(Host& host, ID3D12GraphicsCommandList* list, ID3D12Fence* fence, u64 value,
+                                      OwnProgress* progress) {
+  if (progress) *progress = {};
   const ExecuteCalls& k = table();
   const auto cast = k.cast(list);
   if (!cast) return std::unexpected(cast.error());
-  ID3D12CommandList* const one[] = {*cast};
+  std::unique_ptr<ID3D12CommandList, decltype(k.let_go)> acquired(*cast, k.let_go);
+  ID3D12CommandList* const one[] = {acquired.get()};
+  if (progress) progress->submitted = true;  // Execute can throw after the list reaches the queue.
   k.execute(host.queues[queues::kGraphics], one);
-  k.let_go(*cast);
-  if (const auto r = k.signal(host.queues[queues::kGraphics], fence, value); !r) return std::unexpected(r.error());
-  k.card_sent(host, queues::kGraphics);
+  acquired.reset();
+  if (auto r = k.signal(host.queues[queues::kGraphics], fence, value); !r) return r;
+  // This list already has a working completion marker. A failure of the
+  // separate timing clock must never schedule a second signal for it.
+  try {
+    k.card_sent(host, queues::kGraphics);
+  } catch (const std::bad_alloc&) {
+    if (progress) progress->clock_failed = true;
+  }
   return {};
 }
 

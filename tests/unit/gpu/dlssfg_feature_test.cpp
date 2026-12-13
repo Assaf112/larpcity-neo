@@ -6,6 +6,7 @@
 #include <expected>
 #include <map>
 #include <memory>
+#include <new>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -209,6 +210,26 @@ TEST(dlssfg_feature_ngx_made_evaluated_and_let_go) {
   g_said.clear();
   feature.reset();
   CK(g_said.size() == 2 && g_said[0] == "release 119" && g_said[1] == "destroy");
+}
+
+TEST(dlssfg_feature_destroys_parameters_if_release_warning_cannot_allocate) {
+  Calls calls;
+  auto c = fg::dlssfg_calls();
+  c.log = [](int, const std::string&) {
+    g_said.emplace_back("warning");
+    throw std::bad_alloc{};
+  };
+  fg::set_dlssfg_calls(c);
+  const auto saved = g_ngx.release;
+  g_ngx.release = [](void*) -> u32 {
+    g_said.emplace_back("release");
+    return 0xBAD0'0001u;
+  };
+  {
+    fg::NgxFeature feature(0x77, reinterpret_cast<usize>(&g_params));
+  }
+  g_ngx.release = saved;
+  CK(g_said == std::vector<std::string>{"release", "warning", "destroy"});
 }
 
 TEST(dlssfg_feature_only_an_unsupported_creation_disables_dlss_for_the_session) {

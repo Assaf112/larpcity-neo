@@ -11,6 +11,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <variant>
 #include <vector>
@@ -163,4 +164,62 @@ TEST(gpu_host_execute_fill_hooks) {
   ho::set_show_calls(show);
   gp::dlssfg::set_dlssfg_calls(fg);
   ho::set_settle_calls(settle);
+}
+
+TEST(gpu_host_run_own_reports_submission_even_when_the_signal_fails) {
+  const Saved restore;
+  ho::Host host;
+  ho::ExecuteCalls k;
+  g_log.clear();
+  k.cast = [](ID3D12GraphicsCommandList*) -> std::expected<ID3D12CommandList*, ho::WinError> {
+    return std::unexpected(ho::error_from_hresult(-1));
+  };
+  k.execute = [](void*, std::span<ID3D12CommandList* const>) { note("execute"); };
+  k.let_go = [](ID3D12CommandList*) { note("release"); };
+  k.signal = [](void*, ID3D12Fence*, u64) -> std::expected<void, ho::WinError> {
+    note("failed signal");
+    return std::unexpected(ho::error_from_hresult(-2));
+  };
+  k.card_sent = [](ho::Host&, usize) { note("sent"); };
+  ho::set_execute_calls(k);
+  ho::OwnProgress progress{true, true};
+  CHECK(!ho::run_own(host, nullptr, nullptr, 1, &progress));
+  CHECK(!progress.submitted && !progress.clock_failed && g_log.empty());
+  k.cast = [](ID3D12GraphicsCommandList*) -> std::expected<ID3D12CommandList*, ho::WinError> {
+    return reinterpret_cast<ID3D12CommandList*>(usize{1});
+  };
+  ho::set_execute_calls(k);
+  CHECK(!ho::run_own(host, nullptr, nullptr, 1, &progress));
+  CHECK(progress.submitted && !progress.clock_failed && g_log == "execute\nrelease\nfailed signal\n");
+  k.signal = [](void*, ID3D12Fence*, u64) -> std::expected<void, ho::WinError> {
+    note("signal");
+    return {};
+  };
+  ho::set_execute_calls(k);
+  g_log.clear();
+  progress = {};
+  CHECK(ho::run_own(host, nullptr, nullptr, 2, &progress).has_value());
+  CHECK(progress.submitted && !progress.clock_failed && g_log == "execute\nrelease\nsignal\nsent\n");
+  k.card_sent = [](ho::Host&, usize) {
+    note("clock");
+    throw std::bad_alloc{};
+  };
+  ho::set_execute_calls(k);
+  g_log.clear();
+  CHECK(ho::run_own(host, nullptr, nullptr, 3, &progress).has_value());
+  CHECK(progress.submitted && progress.clock_failed && g_log == "execute\nrelease\nsignal\nclock\n");
+  k.execute = [](void*, std::span<ID3D12CommandList* const>) {
+    note("execute");
+    throw std::bad_alloc{};
+  };
+  ho::set_execute_calls(k);
+  g_log.clear();
+  progress = {};
+  bool failed = false;
+  try {
+    (void)ho::run_own(host, nullptr, nullptr, 4, &progress);
+  } catch (const std::bad_alloc&) {
+    failed = true;
+  }
+  CHECK(failed && progress.submitted && !progress.clock_failed && g_log == "execute\nrelease\n");
 }

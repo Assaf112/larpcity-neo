@@ -5,6 +5,7 @@
 // saved and restored.
 #include <d3d12.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include <mutex>
 #include <new>
 #include <numbers>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -114,7 +116,7 @@ struct Calls {
     c.reset_list = [](ID3D12GraphicsCommandList*, ID3D12CommandAllocator*) -> std::expected<void, std::string> {
       return {};
     };
-    c.run_own = [](ID3D12GraphicsCommandList*, void*, u64) -> std::expected<void, std::string> { return {}; };
+    c.run_own = [](ID3D12GraphicsCommandList*, void*, u64) -> fg::RunResult { return {fg::Submission::Tracked, {}}; };
     c.back_buffer = [](void*) -> std::expected<ID3D12Resource*, std::string> { return ptr<ID3D12Resource>(9); };
     c.present = [](void* sc, u32) -> i32 {
       g_said.push_back("present " + n(sc));
@@ -384,4 +386,114 @@ TEST(dlssfg_present_failing_generation_is_counted_and_said_once) {
   CK(errors == 1 && g_generated == 0);
   std::lock_guard held(s.lock);
   CK(s.presenting->failures == 2 && s.presenting->anew && !s.presenting->earlier.has_value());
+}
+
+TEST(dlssfg_uncertain_generation_holds_title_inputs_without_resubmitting) {
+  Calls calls;
+  auto c = fg::dlssfg_calls();
+  c.run_own = [](ID3D12GraphicsCommandList*, void*, u64) -> fg::RunResult {
+    g_said.emplace_back("execute");
+    return {fg::Submission::Uncertain, "signal failed"};
+  };
+  c.signal_only = [](void* fence, u64 target) {
+    CK(fence == ptr(7) && target == 1);
+    g_said.emplace_back("retry");
+    return true;
+  };
+  c.hold_sources = [](ID3D12Resource* source, std::span<const fg::PlaneOver> planes) {
+    CK(source == ptr<ID3D12Resource>(501) && planes.size() == 1 && planes[0].first == ptr<ID3D12Resource>(502));
+    g_said.emplace_back("retained");
+    return std::shared_ptr<void>(ptr(1001), [](void*) { g_said.emplace_back("released"); });
+  };
+  fg::set_dlssfg_calls(c);
+  fsr_wanted();
+  CK(!present());  // Start the generator before collecting inputs.
+  submit(true);
+  const std::array<fg::Over, 1> over{{{&host_texture(502), 28}}};
+  CK(!fg::present(ptr(5), host_texture(501), over, {64, 64}, {64, 64}, 28, false));
+  auto& s = fg::detail::presenting_state();
+  REQUIRE(s.draining.load() && s.presenting);
+  CK(s.uncertain_submissions == 1 && s.presenting->sent == 1 && s.presenting->waiting.empty());
+  fg::detail::state().asked.store(0);
+  CK(!present() && g_clock == 0);
+  CK(std::ranges::count(g_said, std::string("execute")) == 1);
+  CK(std::ranges::count(g_said, std::string("retry")) == 1);
+  CK(std::ranges::count(g_said, std::string("retained")) == 1);
+  CK(std::ranges::count(g_said, std::string("released")) == 0);
+  c.fence_completed = [](void*) -> u64 { return 1; };
+  fg::set_dlssfg_calls(c);
+  CK(!present() && !s.draining.load() && !s.presenting && s.deferred_released == 1);
+  CK(std::ranges::count(g_said, std::string("released")) == 1 && g_generated == 0);
+}
+
+TEST(dlssfg_failed_show_falls_back_without_scheduling_even_after_failed_evaluation) {
+  for (const bool evaluate : {false, true}) {
+    Calls calls;
+    auto c = fg::dlssfg_calls();
+    c.run_own = [](ID3D12GraphicsCommandList*, void*, u64 target) -> fg::RunResult {
+      g_said.emplace_back("execute");
+      if (target == 1) return {fg::Submission::Tracked, {}};
+      CK(target == 2);
+      return {fg::Submission::Uncertain, "show signal"};
+    };
+    c.device_removed = [] { return true; };
+    c.signal_only = [](void*, u64) {
+      CHECK(false);  // Do not send more work after confirmed device loss.
+      return false;
+    };
+    c.release = [](ID3D12Resource* texture) { g_said.push_back("rel " + n(texture)); };
+    fg::set_dlssfg_calls(c);
+    fsr_wanted();
+    CK(!present());
+    submit(true);
+    g_ffx_answer = evaluate ? ffx::kOk : 1;
+    CK(!present());
+    auto& s = fg::detail::presenting_state();
+    REQUIRE(s.presenting && s.draining.load());
+    CK(!s.presenting->anchor && s.presenting->waiting.empty() && s.presenting->sent == 2);
+    const auto count = [](const char* line) { return std::ranges::count(g_said, std::string(line)); };
+    CK(count("execute") == 2 && count("present 5") == 0 && count("rel 9") == 0);
+    CK(count("rel 60") == 0 && count("rel 61") == 0 && fg::generated_each() == 0);
+    CK(!present() && s.device_lost && !s.presenting && !s.draining.load());
+    CK(count("execute") == 2 && count("rel 9") == 1 && count("rel 60") == 1 && count("rel 61") == 1);
+  }
+}
+
+TEST(dlssfg_allocation_failure_after_execution_keeps_inputs_until_confirmed) {
+  Calls calls;
+  auto c = fg::dlssfg_calls();
+  c.run_own = [](ID3D12GraphicsCommandList*, void*, u64 target) -> fg::RunResult {
+    CK(target == 1);
+    g_said.emplace_back("execute");
+    throw std::bad_alloc{};
+  };
+  c.hudless_presented = [](ID3D12Resource*) -> ID3D12Resource* {
+    return ++g_hudless == 2 ? ptr<ID3D12Resource>(998) : nullptr;
+  };
+  c.add_ref_object = [](void* p) { CK(p != ptr(998)); };  // transfer the original reference on failure
+  c.release = [](ID3D12Resource* texture) { g_said.push_back("rel " + n(texture)); };
+  c.hold_sources = [](ID3D12Resource*, std::span<const fg::PlaneOver>) {
+    return std::shared_ptr<void>(ptr(1001), [](void*) { g_said.emplace_back("source released"); });
+  };
+  c.signal_only = [](void*, u64) {
+    CHECK(false);  // The original signal completed before the host polled.
+    return false;
+  };
+  fg::set_dlssfg_calls(c);
+  fsr_wanted();
+  CK(!present());
+  submit(true);
+  CK(!present());
+  auto& s = fg::detail::presenting_state();
+  REQUIRE(s.presenting && s.draining.load());
+  CK(s.reason == fg::DeferredReason::Allocation && s.presenting->retained);
+  const auto count = [](const char* line) { return std::ranges::count(g_said, std::string(line)); };
+  CK(count("execute") == 1 && count("obj 998") == 0 && count("source released") == 0);
+  CK(count("rel 60") == 0 && count("rel 61") == 0);
+  fg::detail::state().asked.store(0);
+  c.fence_completed = [](void*) -> u64 { return 1; };
+  fg::set_dlssfg_calls(c);
+  CK(!present() && !s.draining.load() && !s.presenting && s.deferred_released == 1);
+  CK(count("execute") == 1 && count("obj 998") == 1 && count("source released") == 1);
+  CK(count("rel 60") == 1 && count("rel 61") == 1);
 }

@@ -85,6 +85,8 @@ void wcheap_hooked(bool creates) noexcept;
 namespace copyback {
 // After the mips' hooks.
 [[nodiscard]] std::optional<std::string> install(std::string_view blake3_hex, uptr base);
+// Resolve a newly created water target before publishing its CPU address.
+[[nodiscard]] layer::Address water_target_buffer(uptr target, layer::Address (*lookup)(uptr, layer::Case));
 // For `readback_dest`: whether the item's texture (its resource object) is
 // one the card writes, and the block such an item reads; returns its size.
 [[nodiscard]] bool card_written(uptr resource);

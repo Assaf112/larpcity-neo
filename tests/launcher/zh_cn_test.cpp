@@ -43,6 +43,22 @@ int main() {
     std::set<std::wstring_view> keys;
     for (const auto& pair : zh_cn::kText)
       check(keys.insert(pair.en).second, "duplicate exact translation key");
+    const auto placeholders = [](std::wstring_view value) {
+      std::array<size_t, 10> count{};
+      for (size_t i = 0; i < value.size(); ++i) {
+        if (value[i] == L'}') throw std::runtime_error("unmatched closing brace in template");
+        if (value[i] != L'{') continue;
+        check(i + 2 < value.size() && value[i + 1] >= L'0' && value[i + 1] <= L'9' &&
+                  value[i + 2] == L'}', "invalid launcher template placeholder");
+        ++count[static_cast<size_t>(value[i + 1] - L'0')];
+        i += 2;
+      }
+      return count;
+    };
+    for (const auto& pair : zh_cn::kPatterns) {
+      check(keys.insert(pair.en).second, "duplicate template key");
+      check(placeholders(pair.en) == placeholders(pair.zh), "translated template changes placeholders");
+    }
 
     check(zh_cn::text(L"Game folder set: E:\\Games\\Title.v1.0.2.1.") ==
           L"已设置游戏目录：E:\\Games\\Title.v1.0.2.1。", "dotted path suffix");

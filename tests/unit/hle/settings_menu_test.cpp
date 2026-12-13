@@ -501,6 +501,10 @@ TEST(settings_menu_does_not_replace_a_file_that_was_unreadable_at_load) {
   CHECK(text_at(g_panel->rows[kStatus], 1).find("unreadable at startup") != std::string::npos);
   CHECK(read(m.path) == original);
   CHECK(g_reflex == std::vector<u8>{0});  // A live setting still works in memory.
+  (void)m.press(menu::PREV_PAGE);
+  (void)m.press(menu::CONFIRM);
+  CHECK(text_at(g_panel->rows[kStatus], 1).find("unreadable at startup") != std::string::npos);
+  CHECK(read(m.path) == original);
 }
 
 TEST(settings_menu_reports_an_unsaved_live_change) {
@@ -690,6 +694,43 @@ TEST(settings_menu_driving_distinguishes_a_request_from_active_controls) {
   mouse::detail::reset_for_test(controls::Controls{});
 }
 
+TEST(settings_menu_shadow_action_changes_only_the_five_switches_on_confirm) {
+  constexpr std::string_view original =
+      "; keep this comment\n[picture]\nresolution = 2560x1440\n[untested]\nshadow_grass_shadows = high\n"
+      "rt_local_shadows = high\nrt_dynamic_shadows = on ; moving\n";
+  Loaded m(original);
+  (void)m.press(menu::TOGGLE);
+  (void)m.press(menu::PREV_PAGE);
+  REQUIRE(g_panel.has_value());
+  CHECK(text_at(g_panel->rows[kFirstOption], 2) == "Turn off five shadow effects");
+  CHECK(read(m.path) == original);
+  (void)m.press(menu::CONFIRM);
+  const auto changed = read(m.path);
+  for (const auto key : {"rt_lod_light_shadows", "rt_dynamic_shadows", "shadow_alpha_tinted_shadows",
+                         "shadow_long_shadows", "shadow_particle_shadows"})
+    CHECK(changed.find(std::string(key) + " = off") != std::string::npos);
+  CHECK(changed.find("; keep this comment\n[picture]\nresolution = 2560x1440") != std::string::npos);
+  CHECK(changed.find("shadow_grass_shadows = high") != std::string::npos);
+  CHECK(changed.find("rt_local_shadows = high") != std::string::npos);
+  CHECK(changed.find("rt_dynamic_shadows = off ; moving") != std::string::npos);
+  (void)m.press(menu::CONFIRM);
+  CHECK(read(m.path) == changed);
+}
+
+TEST(settings_menu_shadow_action_keeps_the_previous_file_if_the_save_fails) {
+  constexpr std::string_view original = "[untested]\nrt_dynamic_shadows = on\n";
+  Loaded m(original);
+  auto blocked = m.path;
+  blocked.replace_extension(L"ini.new");
+  REQUIRE(std::filesystem::create_directory(blocked));
+  (void)m.press(menu::TOGGLE);
+  (void)m.press(menu::PREV_PAGE);
+  (void)m.press(menu::CONFIRM);
+  REQUIRE(g_panel.has_value());
+  CHECK(text_at(g_panel->rows[kStatus], 1).starts_with("Not saved."));
+  CHECK(read(m.path) == original);
+}
+
 TEST(settings_menu_pages_and_the_controls_tab) {
   hle::gameinput::controls::Controls c;
   c.profile = hle::gameinput::controls::Profile::Custom;
@@ -726,7 +767,7 @@ TEST(settings_menu_pages_and_the_controls_tab) {
   usize untested = 0;
   for (const gs::Setting& s : gs::SETTINGS)
     if (s.page == gs::Page::Untested) ++untested;
-  CHECK(text_at(g_panel->rows[1], 66) == std::format("1/{}", untested));
+  CHECK(text_at(g_panel->rows[1], 66) == std::format("1/{}", untested + 1));
   (void)m.press(menu::NEXT_PAGE);
   CHECK(text_at(g_panel->rows[0], 39) == "[Picture]");
   (void)m.press(menu::PREV_PAGE);

@@ -691,24 +691,33 @@ namespace {
 namespace fs = std::filesystem;
 
 // A folder of a test's own under the temporary folder, empty.
+// Removes `dir` behind \\?\: fs::remove_all stops at the first entry past
+// MAX_PATH, and the blob store's entries may be (a deep temporary folder).
+void remove_tree(const Path& dir) {
+  std::error_code ec;
+  fs::remove_all(Path(L"\\\\?\\" + fs::absolute(dir).lexically_normal().native()), ec);
+}
 Path scratch(std::string_view name) {
   const Path dir = check::temp_dir() / "larp-unit-pipeline-test-scratch" / name;
+  remove_tree(dir);
   std::error_code ec;
-  fs::remove_all(dir, ec);
   fs::create_directories(dir, ec);
   return dir;
 }
-void drop_scratch() {
-  std::error_code ec;
-  fs::remove_all(check::temp_dir() / "larp-unit-pipeline-test-scratch", ec);
-}
+void drop_scratch() { remove_tree(check::temp_dir() / "larp-unit-pipeline-test-scratch"); }
 
+// `path` behind \\?\ from 248 characters on, as the blob store opens its
+// entries, so a deep temporary folder's entries are read and written.
+Path long_form(const Path& path) {
+  if (path.native().size() < MAX_PATH - 12 || path.native().starts_with(L"\\\\?\\")) return path;
+  return Path(L"\\\\?\\" + fs::absolute(path).lexically_normal().native());
+}
 std::string read_text(const Path& path) {
-  std::ifstream in(path, std::ios::binary);
+  std::ifstream in(long_form(path), std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 void write_text(const Path& path, std::string_view text, bool append = false) {
-  std::ofstream out(path, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+  std::ofstream out(long_form(path), std::ios::binary | (append ? std::ios::app : std::ios::trunc));
   out.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 std::span<const u8> bytes_of(std::string_view text) { return {reinterpret_cast<const u8*>(text.data()), text.size()}; }
@@ -1082,7 +1091,7 @@ std::string entry_bytes(std::string_view blob) {
 }
 void write_entry(const Path& folder, std::string_view blob) {
   std::error_code ec;
-  fs::create_directories(entry_path(folder).parent_path(), ec);
+  fs::create_directories(long_form(entry_path(folder).parent_path()), ec);
   write_text(entry_path(folder), entry_bytes(blob));
 }
 bool persisted(const bl::detail::Store& store, std::string_view blob) {
@@ -1181,6 +1190,37 @@ TEST(gpu_pipeline_blobs_write_when_only_the_final_name_fits) {
   CHECK(!driver.request(*store, kBlobA, true) && driver.called({"compiled"}));
   REQUIRE(persisted(*store, kBlobA));
   CHECK(driver.request(*store, kBlobA, true) && driver.called({}));
+}
+
+// An entry past MAX_PATH is written and read back, as Rust's std::fs does
+// it (a cache folder deep enough that its entries are 300 characters).
+TEST(gpu_pipeline_blobs_write_and_read_past_max_path) {
+  const auto id = identity_a();
+  const Path root = scratch("blobs-long-path");
+  const usize base = entry_path(*bl::detail::store_entries(*disk_store(root, id))).native().size();
+  constexpr usize target = 300;
+  // Folders of 100 characters at most (a folder's name may be up to 255).
+  Path deep = root;
+  for (usize at = base; at < target;) {
+    const usize part = std::min<usize>(target - at, 100);
+    deep /= std::string(part, 'd');
+    at += part + 1;
+  }
+  const u64 written_before = bl::detail::counts().written;
+  {
+    const auto store = disk_store(deep, id);
+    REQUIRE(entry_path(*bl::detail::store_entries(*store)).native().size() >= target);
+    Driver driver;
+    CHECK(!driver.request(*store, kBlobA, true) && driver.called({"compiled"}));
+    REQUIRE(until([] { return bl::detail::counts().queue == 0; }));
+  }
+  CHECK(bl::detail::counts().written >= written_before + 1);
+  // A store made now has nothing queued: a warmup hit is the entry on disk.
+  const auto again = disk_store(deep, id);
+  Driver driver;
+  CHECK(driver.request(*again, kBlobA, true) && driver.called({}));
+  CHECK(!driver.request(*again, kBlobA, false) && driver.called({"accepted " + std::string(kBlobA)}));
+  drop_scratch();
 }
 
 TEST(gpu_pipeline_blobs_are_scoped_by_adapter_driver_and_capture) {

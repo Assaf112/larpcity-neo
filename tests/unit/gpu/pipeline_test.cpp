@@ -1356,6 +1356,51 @@ TEST(gpu_pipeline_blobs_corrupt_or_refused_is_repaired_once) {
   drop_scratch();
 }
 
+TEST(gpu_pipeline_wait_creations_are_local_to_the_active_make) {
+  Driver driver;
+  const auto store = memory_store(scratch("blobs-title-wait"), kCap);
+  bl::WaitCreations cold, warm, fallback;
+  const auto before = bl::in_play_counts();
+  bl::in_play(
+      [&] {
+        bl::in_play([&] { driver.request(*store, kBlobA, false); }, &cold);
+        // A simultaneous worker creation cannot count towards either
+        // the enclosing title-thread wait or the in-play totals.
+        bool created = false;
+        std::jthread worker([&] {
+          int token = 0;
+          void* out = nullptr;
+          const auto hr = bl::detail::pipeline_in(
+              nullptr, kPso, "graphics",
+              [&](const std::vector<u8>*, void** pso) {
+                *pso = &token;
+                return ob::kOk;
+              },
+              {}, &out);
+          created = hr == ob::kOk && out == &token;
+        });
+        worker.join();
+        CHECK(created);
+        driver.request(*store, kBlobA, false);
+      },
+      &warm);
+  CHECK(driver.called({"compiled", "accepted " + std::string(kBlobA)}));
+  CHECK(cold.compiled == 1 && cold.loaded == 0 && cold.loaded_us == 0);
+  CHECK(warm.loaded == 1 && warm.compiled == 0 && warm.compiled_us == 0);
+
+  // A refused cached create is not a hit. Only its successful fallback
+  // contributes time. A fast fake driver can take zero microseconds.
+  bl::in_play([&] { driver.request(*store, kBlobB, false); }, &fallback);
+  CHECK(driver.called({"rejected " + std::string(kBlobA), "compiled"}));
+  CHECK(fallback.compiled == 1 && fallback.loaded == 0 && fallback.loaded_us == 0);
+  const auto after = bl::in_play_counts();
+  CHECK(after.first.n == before.first.n + 1 && after.second.n == before.second.n + 2);
+  driver.request(*store, kBlobB, false);
+  CHECK(bl::in_play_counts() == after);
+  CHECK(bl::take_last_name() == std::optional<std::string>(kPso));
+  drop_scratch();
+}
+
 TEST(gpu_pipeline_ahead_requires_a_valid_blob_and_driver_acceptance) {
   const Path root = scratch("blobs-ahead");
   Driver driver;

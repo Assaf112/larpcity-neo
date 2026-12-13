@@ -14,6 +14,8 @@ more, 1500 unless --draws says otherwise), from a Neo or a regular build's log:
   streamed memory       the pager's refusals a minute
   pipelines             sampled waits and warmup timing. JSON pipeline_wait_records contains the
                         fields observed per wait. Totals are cumulative across title threads.
+                        title_creations counts only successful driver calls on the thread that
+                        claimed this make. Driver timings exclude failed attempts and queue time.
                         Older split records without a common nth cannot be joined reliably.
   in-run A/B records    per-switch comparisons for explicit transitions in timed text logs
                         (0207, #227 and #346). Each run and switch is scored separately.
@@ -57,9 +59,10 @@ DEVICE_COUNTERS = ("working_set_mib", "private_mib", "private_ws_mib", "shared_c
 REFLEX = re.compile(r"Reflex: \d+ sleeps before a game tick since the last line, ([\d.]+) ms on average")
 PAGER = re.compile(r"streamed memory: (\d+) refusals of [\d.]+ MB in all .*? in the last 60 s")
 WAIT_HEAD = "waited for its pipeline in play"
-WAIT = re.compile(r"\b(pipeline wait identity|pipeline wait driver totals|"
+WAIT = re.compile(r"\b(pipeline wait identity|pipeline wait driver totals|pipeline wait title creations|"
                   r"waited for its pipeline in play(?: \(created in play\))?) (?=\w+=)")
 WAIT_FIELD = re.compile(r'(?:^|\s)(\w+)=("[^"]*"|\[[^\]]*\]|\S+)')
+WAIT_TITLE = ("wait_from_blob", "wait_compiled", "wait_blob_driver_us", "wait_compile_driver_us")
 WAIT_COUNTS = ("created_in_play", "created_in_play_from_blob", "created_in_play_compiled")
 WAIT_TIMES = ("from_blob_driver_ms", "from_blob_longest_ms", "compiled_driver_ms", "compiled_longest_ms",
               "blocked_ms_total")
@@ -272,7 +275,7 @@ def wait_fields(tail: str) -> dict:
     fields = {}
     for key, value in WAIT_FIELD.findall(tail):
         value = value.strip('"')
-        if key in ("ms", "nth", "frame", *WAIT_COUNTS) and re.fullmatch(r"[0-9]{1,20}", value):
+        if key in ("ms", "nth", "frame", *WAIT_COUNTS, *WAIT_TITLE) and re.fullmatch(r"[0-9]{1,20}", value):
             fields[key] = int(value)
         elif key in WAIT_TIMES and re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]+)?", value):
             fields[key] = float(value)
@@ -309,6 +312,9 @@ def pipeline_waits(records: list[tuple[int, str, dict]]) -> list[dict]:
         totals = {k: event.pop(k) for k in (*WAIT_COUNTS, *WAIT_TIMES) if k in event}
         if totals:
             event["totals"] = totals
+        title = {k: event.pop(k) for k in WAIT_TITLE if k in event}
+        if event.get("made_by_this_thread") and title:
+            event["title_creations"] = title
     return events
 
 
@@ -602,6 +608,8 @@ def render_text(report: dict) -> str:
                            ("run", "nth", "frame", "pso", "quad", "base_pso", "made_by_this_thread", "shaders")
                            if key in longest)
         lines.append(f"  longest logged pipeline wait {longest['ms']} ms, {details}")
+        if title := longest.get("title_creations"):
+            lines.append("  successful driver calls by this waiter " + " ".join(f"{k}={v}" for k, v in title.items()))
         if totals := longest.get("totals"):
             lines.append("  cumulative title-thread totals across waits, including earlier work "
                          + " ".join(f"{k}={v}" for k, v in totals.items()))

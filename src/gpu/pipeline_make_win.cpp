@@ -557,9 +557,9 @@ bool claim(Pending& p) {
 // Makes `p` on this thread (claimed): counted as a worker counts it, and the
 // last one made says the queue ran out as a worker would. Its creation is
 // counted towards the in-play split (blobs::in_play).
-void make_here(Pending& p) {
+void make_here(Pending& p, blobs::WaitCreations* sample = nullptr) {
   g_here_now.fetch_add(1, kRelaxed);
-  blobs::in_play([&] { p.make(); });
+  blobs::in_play([&] { p.make(); }, sample);
   g_here_now.fetch_sub(1, kRelaxed);
   g_made_here.fetch_add(1, kRelaxed);
   finished();
@@ -728,9 +728,10 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
   const auto started = Clock::now();
   // Neo common/0001: in play, an idle worker makes it while this thread waits (LARP_NEO_PIPELINE_MISS_WORKER).
   const bool here = !ahead::miss_to_worker(*p) && claim(*p);
+  blobs::WaitCreations title;
   if (here) {
     const Noted noted(Doing::PipelineMake, frame);
-    make_here(*p);
+    make_here(*p, &title);
   } else {
     const Noted noted(Doing::PipelineWait, frame);
     // A worker took it (claim saw it taken, and Queue::pop set its maker
@@ -775,6 +776,11 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
                log_arg("from_blob_longest_ms", from_blob.longest_ms),
                log_arg("compiled_driver_ms", compiled.total_ms), log_arg("compiled_longest_ms", compiled.longest_ms),
                log_arg("blocked_ms_total", blocked_ms()));
+      if (here) {
+        LARP_LOG(Info, "gpu", "pipeline wait title creations", log_arg("nth", nth),
+                 log_arg("wait_from_blob", title.loaded), log_arg("wait_compiled", title.compiled),
+                 log_arg("wait_blob_driver_us", title.loaded_us), log_arg("wait_compile_driver_us", title.compiled_us));
+      }
     }
   }
   std::lock_guard lock(s.episode_mu);

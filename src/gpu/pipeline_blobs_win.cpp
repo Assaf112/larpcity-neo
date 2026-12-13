@@ -176,7 +176,7 @@ thread_local std::string t_label;
 thread_local std::pair<bool, bool> t_warming{false, false};
 thread_local bool t_cached_only = false;
 // This thread is making a pipeline a title thread waited for (in_play).
-thread_local bool t_in_play = false;
+thread_local WaitCreations* t_in_play = nullptr;
 // The name of the pipeline `pipeline` was last asked for on this thread
 // (take_last_name).
 thread_local std::optional<std::string> t_last_name;
@@ -634,6 +634,14 @@ void note_in_play(bool from_blob, Clock::duration driver) {
   if (!t_in_play) return;
   CountsState& c = state().counts;
   (from_blob ? c.in_play_from_blob : c.in_play_compiled).add(driver);
+  const u64 us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(driver).count());
+  if (from_blob) {
+    ++t_in_play->loaded;
+    t_in_play->loaded_us += us;
+  } else {
+    ++t_in_play->compiled;
+    t_in_play->compiled_us += us;
+  }
 }
 
 // Whether compiled pipelines are kept on disk and loaded from there
@@ -995,7 +1003,7 @@ CachedOnly::~CachedOnly() {
 
 void set_warming(bool warming_now, bool passed) { t_warming = {warming_now, passed}; }
 std::pair<bool, bool> warming() { return t_warming; }
-bool set_in_play(bool now) noexcept { return std::exchange(t_in_play, now); }
+WaitCreations* set_in_play(WaitCreations* now) noexcept { return std::exchange(t_in_play, now); }
 
 std::optional<Path> entries() { return entries_dir(); }
 

@@ -243,6 +243,27 @@ class NeoPerfReportTests(unittest.TestCase):
         self.assertNotIn("pso", sparse)
         self.assertIn("sampled pipeline waits", render_text(report))
 
+    def test_waiter_driver_calls_are_separate_from_all_time_counters(self):
+        head = "INFO gpu: a draw or dispatch waited for its pipeline in play"
+        details = "INFO gpu: pipeline wait title creations"
+        log = (
+            f"{head} ms=600 made_by_this_thread=true nth=1\n"
+            f"{head} ms=300 made_by_this_thread=true nth=2\n"
+            f"{head} ms=480 made_by_this_thread=false nth=3\n"
+            f"{head} (created in play) nth=1 created_in_play_from_blob=700 created_in_play_compiled=64\n"
+            f"{details} nth=2 wait_from_blob=0 wait_compiled=1 wait_blob_driver_us=0 wait_compile_driver_us=210123\n"
+            f"{details} nth=1 wait_from_blob=1 wait_compiled=0 wait_blob_driver_us=599000 wait_compile_driver_us=0\n"
+            f"{details} nth=3 wait_from_blob=1 wait_compiled=0 wait_blob_driver_us=265000 wait_compile_driver_us=0\n"
+        )
+        report = analyze(log)
+        warm, cold, worker = report["pipeline_wait_records"]
+        self.assertEqual(warm["totals"]["created_in_play_compiled"], 64)
+        self.assertEqual(warm["title_creations"]["wait_compiled"], 0)
+        self.assertEqual(warm["title_creations"]["wait_blob_driver_us"], 599000)
+        self.assertEqual(cold["title_creations"]["wait_compile_driver_us"], 210123)
+        self.assertNotIn("title_creations", worker)
+        self.assertIn("successful driver calls by this waiter", render_text(report))
+
     def test_pipeline_waits_reject_untagged_duplicate_and_cross_run_details(self):
         head = "INFO gpu: a draw or dispatch waited for its pipeline in play"
         identity = "INFO gpu: pipeline wait identity pso=" + "d0" * 16 + " frame=30"

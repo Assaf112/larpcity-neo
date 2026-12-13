@@ -367,10 +367,16 @@ struct InPlay {
 };
 // In-play creations from their blob and compiled without one (`in_play`).
 [[nodiscard]] std::pair<InPlay, InPlay> in_play_counts() noexcept;
-// Runs `f` counting the pipelines it creates as in play: made by a title
-// thread that waited for them (make's wait_for).
+// Successful driver calls on this title thread within one make. A live
+// shared pipeline or a failed attempt records no successful driver time.
+struct WaitCreations {
+  u64 loaded = 0, compiled = 0;
+  u64 loaded_us = 0, compiled_us = 0;
+};
+// Count all in-play creations and optionally retain the innermost scope's
+// contribution separately. Never infer the latter from global deltas.
 template <class F>
-auto in_play(F&& f);
+auto in_play(F&& f, WaitCreations* sample = nullptr);
 // The entries given to the writer and not written yet; and the most at once
 // since the start.
 [[nodiscard]] u64 queued_writes() noexcept;
@@ -410,8 +416,8 @@ class CachedOnly {
 
 void set_warming(bool warming, bool passed);
 [[nodiscard]] std::pair<bool, bool> warming();
-// Sets whether this thread is in `in_play`; what it was.
-bool set_in_play(bool now) noexcept;
+// Exchange this thread's active scope. Outside an in-play make it is null.
+WaitCreations* set_in_play(WaitCreations* now) noexcept;
 // The entries' folder (entries_dir).
 [[nodiscard]] std::optional<Path> entries();
 
@@ -472,12 +478,13 @@ void reset();
 }  // namespace detail
 
 template <class F>
-auto in_play(F&& f) {
+auto in_play(F&& f, WaitCreations* sample) {
   // Puts the thread's earlier state back, however `f` ends.
+  WaitCreations local;
   struct Restore {
-    bool was;
+    WaitCreations* was;
     ~Restore() { detail::set_in_play(was); }
-  } restore{detail::set_in_play(true)};
+  } restore{detail::set_in_play(sample != nullptr ? sample : &local)};
   return f();
 }
 

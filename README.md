@@ -13,19 +13,96 @@ LarpCity Neo is an experimental C++ compatibility layer for Windows. Use your ow
 
 ### Contributors to this update
 
-The following pull requests supplied fixes, tests or ideas adapted for Neo. Some entries cover only part of the proposal. For example, #309 and #310 extend earlier tests, #331 contributes the remap fix, and #341 contributes compiler lookups.
+Thanks to [al-elessar](https://github.com/al-elessar), [DuckCaller](https://github.com/DuckCaller), [Habluer](https://github.com/Habluer), [jfm1894](https://github.com/jfm1894), [leixner](https://github.com/leixner), [mariocjun](https://github.com/mariocjun) and [starmrgamer123-hub](https://github.com/starmrgamer123-hub) for the fixes and tests below. See the [Test 10 credits](#test-10-credits) for earlier work.
 
-| Contributor | Work included | Pull requests |
+The [development snapshot](https://github.com/larpcity/larpcity-neo/commit/336f30b2ac50716e7fcab036d7a6c41da6617d14) already included the fixes. Of the 52 merges, 50 preserved the reviewed files and brought the original commits into the project history. [#114](https://github.com/larpcity/larpcity-neo/pull/114) and [#201](https://github.com/larpcity/larpcity-neo/pull/201) added more tests. The tables show which parts of each proposal we used. We closed [#341](https://github.com/larpcity/larpcity-neo/pull/341#issuecomment-7672517863) with credit for two compiler changes.
+
+<details>
+<summary>Controls and settings (10)</summary>
+
+| PR | Contributor | What landed |
 | --- | --- | --- |
-| [al-elessar](https://github.com/al-elessar) | Crash reports, help text, controls lookup, startup settings and NVIDIA profile checks | [#114](https://github.com/larpcity/larpcity-neo/pull/114) [#115](https://github.com/larpcity/larpcity-neo/pull/115) [#132](https://github.com/larpcity/larpcity-neo/pull/132) [#208](https://github.com/larpcity/larpcity-neo/pull/208) [#209](https://github.com/larpcity/larpcity-neo/pull/209) [#268](https://github.com/larpcity/larpcity-neo/pull/268) |
-| [DuckCaller](https://github.com/DuckCaller) | MSVC compatibility in the shader comparison tool | [#29](https://github.com/larpcity/larpcity-neo/pull/29) |
-| [Habluer](https://github.com/Habluer) | UTF-8 switch values and Windows paths | [#306](https://github.com/larpcity/larpcity-neo/pull/306) |
-| [jfm1894](https://github.com/jfm1894) | Cache writes, input, adapter checks, ray tracing, texture copies and barriers | [#94](https://github.com/larpcity/larpcity-neo/pull/94) [#97](https://github.com/larpcity/larpcity-neo/pull/97) [#123](https://github.com/larpcity/larpcity-neo/pull/123) [#284](https://github.com/larpcity/larpcity-neo/pull/284) [#285](https://github.com/larpcity/larpcity-neo/pull/285) [#286](https://github.com/larpcity/larpcity-neo/pull/286) [#287](https://github.com/larpcity/larpcity-neo/pull/287) [#288](https://github.com/larpcity/larpcity-neo/pull/288) [#289](https://github.com/larpcity/larpcity-neo/pull/289) [#291](https://github.com/larpcity/larpcity-neo/pull/291) [#295](https://github.com/larpcity/larpcity-neo/pull/295) [#315](https://github.com/larpcity/larpcity-neo/pull/315) [#317](https://github.com/larpcity/larpcity-neo/pull/317) [#322](https://github.com/larpcity/larpcity-neo/pull/322) [#330](https://github.com/larpcity/larpcity-neo/pull/330) |
-| [leixner](https://github.com/leixner) | Texture layout, GPU resource lifetimes, queue ordering and optional ray-tracing counters | [#201](https://github.com/larpcity/larpcity-neo/pull/201) [#206](https://github.com/larpcity/larpcity-neo/pull/206) [#210](https://github.com/larpcity/larpcity-neo/pull/210) [#223](https://github.com/larpcity/larpcity-neo/pull/223) [#252](https://github.com/larpcity/larpcity-neo/pull/252) [#254](https://github.com/larpcity/larpcity-neo/pull/254) [#256](https://github.com/larpcity/larpcity-neo/pull/256) [#258](https://github.com/larpcity/larpcity-neo/pull/258) [#260](https://github.com/larpcity/larpcity-neo/pull/260) [#270](https://github.com/larpcity/larpcity-neo/pull/270) [#271](https://github.com/larpcity/larpcity-neo/pull/271) [#272](https://github.com/larpcity/larpcity-neo/pull/272) [#276](https://github.com/larpcity/larpcity-neo/pull/276) [#277](https://github.com/larpcity/larpcity-neo/pull/277) |
-| [mariocjun](https://github.com/mariocjun) | Shader and texture lookups, remap ordering, allocation checks and regression tests | [#309](https://github.com/larpcity/larpcity-neo/pull/309) [#310](https://github.com/larpcity/larpcity-neo/pull/310) [#327](https://github.com/larpcity/larpcity-neo/pull/327) [#328](https://github.com/larpcity/larpcity-neo/pull/328) [#331](https://github.com/larpcity/larpcity-neo/pull/331) [#343](https://github.com/larpcity/larpcity-neo/pull/343) [#345](https://github.com/larpcity/larpcity-neo/pull/345) [#346](https://github.com/larpcity/larpcity-neo/pull/346) |
-| [starmrgamer123-hub](https://github.com/starmrgamer123-hub) | AMD fog bounds, inline ray queries and shader compiler lookups | [#339](https://github.com/larpcity/larpcity-neo/pull/339) [#341](https://github.com/larpcity/larpcity-neo/pull/341) |
+| [#123](https://github.com/larpcity/larpcity-neo/pull/123) | [jfm1894](https://github.com/jfm1894) | Keep mouse triggers active in the vehicle radial menu. |
+| [#132](https://github.com/larpcity/larpcity-neo/pull/132) | [al-elessar](https://github.com/al-elessar) | Trim Unicode whitespace around keys and values in `controls.ini`. |
+| [#209](https://github.com/larpcity/larpcity-neo/pull/209) | [al-elessar](https://github.com/al-elessar) | Use a saved F10 setting when the startup variable is blank. |
+| [#284](https://github.com/larpcity/larpcity-neo/pull/284) | [jfm1894](https://github.com/jfm1894) | Keep brief button presses between input polls and expire stale presses. |
+| [#285](https://github.com/larpcity/larpcity-neo/pull/285) | [jfm1894](https://github.com/jfm1894) | Respect directional mouse bindings without adding an unintended click. |
+| [#286](https://github.com/larpcity/larpcity-neo/pull/286) | [jfm1894](https://github.com/jfm1894) | Restore controller input when a stick is still held after closing F10. |
+| [#287](https://github.com/larpcity/larpcity-neo/pull/287) | [jfm1894](https://github.com/jfm1894) | Send mouse motion to the most recently started stick drag. |
+| [#288](https://github.com/larpcity/larpcity-neo/pull/288) | [jfm1894](https://github.com/jfm1894) | Clear drags on F10 and suppress shortcut keys until release. |
+| [#289](https://github.com/larpcity/larpcity-neo/pull/289) | [jfm1894](https://github.com/jfm1894) | Preserve punctuation and comment characters in quoted settings paths. |
+| [#306](https://github.com/larpcity/larpcity-neo/pull/306) | [Habluer](https://github.com/Habluer) | Read UTF-8 switch values and fall back to the Windows code page for older files. |
 
-Thanks to [geektechniquestudios](https://github.com/geektechniquestudios) for the [upstream fog tile bounds check](https://github.com/larpcity/larp/pull/2998) adapted in #339.
+</details>
+
+<details>
+<summary>Startup and diagnostics (7)</summary>
+
+| PR | Contributor | What landed |
+| --- | --- | --- |
+| [#114](https://github.com/larpcity/larpcity-neo/pull/114) | [al-elessar](https://github.com/al-elessar) | Name confirmed callers from the call site, preserve fault addresses and compare a live caller with the Windows stack trace. |
+| [#115](https://github.com/larpcity/larpcity-neo/pull/115) | [al-elessar](https://github.com/al-elessar) | Recognize help after subcommands and reject flags in place of executable names. |
+| [#208](https://github.com/larpcity/larpcity-neo/pull/208) | [al-elessar](https://github.com/al-elessar) | Check the active settings directory when locating controls for diagnostics. |
+| [#268](https://github.com/larpcity/larpcity-neo/pull/268) | [al-elessar](https://github.com/al-elessar) | Look up the NVIDIA profile by the original executable path. |
+| [#291](https://github.com/larpcity/larpcity-neo/pull/291) | [jfm1894](https://github.com/jfm1894) | Report hardware scheduling support and state for each adapter. |
+| [#295](https://github.com/larpcity/larpcity-neo/pull/295) | [jfm1894](https://github.com/jfm1894) | Warn when the driver and runtime disagree on the vendor of the same physical adapter. |
+| [#322](https://github.com/larpcity/larpcity-neo/pull/322) | [jfm1894](https://github.com/jfm1894) | Stop retrying unsupported DLSS creation while allowing retries after temporary failures. |
+
+</details>
+
+<details>
+<summary>Storage and memory (12)</summary>
+
+| PR | Contributor | What landed |
+| --- | --- | --- |
+| [#94](https://github.com/larpcity/larpcity-neo/pull/94) | [jfm1894](https://github.com/jfm1894) | Release queued writes if the cache file cannot open. |
+| [#97](https://github.com/larpcity/larpcity-neo/pull/97) | [jfm1894](https://github.com/jfm1894) | Reserve disk space for cache data and index writes together. |
+| [#258](https://github.com/larpcity/larpcity-neo/pull/258) | [leixner](https://github.com/leixner) | Register GPU copies before other threads can mark them dirty. |
+| [#260](https://github.com/larpcity/larpcity-neo/pull/260) | [leixner](https://github.com/leixner) | Preserve pending writes when a read unlock or an invalid range shares their address. |
+| [#270](https://github.com/larpcity/larpcity-neo/pull/270) | [leixner](https://github.com/leixner) | Keep the mapped shifts buffer alive with its table. |
+| [#271](https://github.com/larpcity/larpcity-neo/pull/271) | [leixner](https://github.com/leixner) | Retire released copies after dropping the table lock. |
+| [#272](https://github.com/larpcity/larpcity-neo/pull/272) | [leixner](https://github.com/leixner) | Publish the CPU address, size and GPU address together for streamed buffers. |
+| [#309](https://github.com/larpcity/larpcity-neo/pull/309) | [mariocjun](https://github.com/mariocjun) | Extend Test 10 coverage for resources awaiting GPU completion. |
+| [#310](https://github.com/larpcity/larpcity-neo/pull/310) | [mariocjun](https://github.com/mariocjun) | Extend Test 10 placement tests with dense overlaps and timing checks. |
+| [#331](https://github.com/larpcity/larpcity-neo/pull/331) | [mariocjun](https://github.com/mariocjun) | Fix a queued remap waiting on its own reader in `on_gap` and add a regression. The page directory is unchanged. |
+| [#343](https://github.com/larpcity/larpcity-neo/pull/343) | [mariocjun](https://github.com/mariocjun) | Check growth and placement for overflow. The streaming policy is unchanged. |
+| [#346](https://github.com/larpcity/larpcity-neo/pull/346) | [mariocjun](https://github.com/mariocjun) | Guard heap size rounding and contribute to optional ray tracing counters. Keep the existing heap and priority defaults. |
+
+</details>
+
+<details>
+<summary>Shaders, textures and pipelines (12)</summary>
+
+| PR | Contributor | What landed |
+| --- | --- | --- |
+| [#29](https://github.com/larpcity/larpcity-neo/pull/29) | [DuckCaller](https://github.com/DuckCaller) | Use static tables for MSVC compatibility in the shader comparison tool. |
+| [#201](https://github.com/larpcity/larpcity-neo/pull/201) | [leixner](https://github.com/leixner) | Extend texture layout tests to cover volume mips, padded rows and partially resident data. |
+| [#206](https://github.com/larpcity/larpcity-neo/pull/206) | [leixner](https://github.com/leixner) | Test pipeline cache names and manifest updates across sampler generations. |
+| [#210](https://github.com/larpcity/larpcity-neo/pull/210) | [leixner](https://github.com/leixner) | Spread descriptor checks across frames and release detached views outside the locks. |
+| [#252](https://github.com/larpcity/larpcity-neo/pull/252) | [leixner](https://github.com/leixner) | Validate texture readback footprints, including depth slices. |
+| [#254](https://github.com/larpcity/larpcity-neo/pull/254) | [leixner](https://github.com/leixner) | Limit texture copy ranges and stream indices to valid bounds. |
+| [#256](https://github.com/larpcity/larpcity-neo/pull/256) | [leixner](https://github.com/leixner) | Bound texture layout updates and combine uniform ranges. |
+| [#317](https://github.com/larpcity/larpcity-neo/pull/317) | [jfm1894](https://github.com/jfm1894) | Refresh the layout before the first texture copy after alias reuse. |
+| [#327](https://github.com/larpcity/larpcity-neo/pull/327) | [mariocjun](https://github.com/mariocjun) | Precompute shader opcode names and control flow properties. |
+| [#328](https://github.com/larpcity/larpcity-neo/pull/328) | [mariocjun](https://github.com/mariocjun) | Use precomputed swizzle tables and direct column offsets in the checked texture loops. |
+| [#341](https://github.com/larpcity/larpcity-neo/pull/341) | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) | Cache conditional expressions with a compact node table and improve scalar interning and lookup. [Closed with credit for these two changes](https://github.com/larpcity/larpcity-neo/pull/341#issuecomment-7672517863). |
+| [#345](https://github.com/larpcity/larpcity-neo/pull/345) | [mariocjun](https://github.com/mariocjun) | Add synthetic shader bitcode cases alongside the existing NVIDIA saturation tests. |
+
+</details>
+
+<details>
+<summary>Ray tracing, rendering and synchronization (6)</summary>
+
+| PR | Contributor | What landed |
+| --- | --- | --- |
+| [#223](https://github.com/larpcity/larpcity-neo/pull/223) | [leixner](https://github.com/leixner) | Add an opt-in path for mapped ray tracing counters with a fallback if allocation fails. |
+| [#276](https://github.com/larpcity/larpcity-neo/pull/276) | [leixner](https://github.com/leixner) | Order acceleration structure copies when destinations or position buffers are reused. |
+| [#277](https://github.com/larpcity/larpcity-neo/pull/277) | [leixner](https://github.com/leixner) | Synchronize conflicting acceleration structure accesses across queues. |
+| [#315](https://github.com/larpcity/larpcity-neo/pull/315) | [jfm1894](https://github.com/jfm1894) | Check packed geometry reads and aligned offsets while keeping existing position handling. |
+| [#330](https://github.com/larpcity/larpcity-neo/pull/330) | [jfm1894](https://github.com/jfm1894) | Validate global barrier access masks. |
+| [#339](https://github.com/larpcity/larpcity-neo/pull/339) | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) | Bound fog tile writes and check inline ray intervals on AMD. Includes the [upstream fog fix](https://github.com/larpcity/larp/pull/2998) by [geektechniquestudios](https://github.com/geektechniquestudios). |
+
+</details>
 
 ## Test 10 downloads
 
@@ -44,7 +121,7 @@ The AMD build uses AMD thread placement, device checks and matching replacement 
 - [jfm1894](https://github.com/jfm1894) contributed GPU resource retention [#316](https://github.com/larpcity/larpcity-neo/pull/316), storage file ownership [#111](https://github.com/larpcity/larpcity-neo/pull/111), real-time storage scheduling [#95](https://github.com/larpcity/larpcity-neo/pull/95) and async callback lifetime [#119](https://github.com/larpcity/larpcity-neo/pull/119).
 - [Logan1h](https://github.com/Logan1h) contributed worker scratch reuse and direct reads into transient mip buffers [#79](https://github.com/larpcity/larpcity-neo/pull/79). This build limits retained scratch to 1 MiB per buffer.
 - [mariocjun](https://github.com/mariocjun) contributed slab placement lifetime and heap reference fixes [#309](https://github.com/larpcity/larpcity-neo/pull/309) and faster alias heap placement [#310](https://github.com/larpcity/larpcity-neo/pull/310). This build keeps reference placement by default and makes tighter packing optional.
-- [jfm1894](https://github.com/larpcity/larpcity-neo/pull/314) contributed ray-tracing update checks and ordering in #314.
+- [jfm1894](https://github.com/jfm1894) contributed ray-tracing update checks and ordering in [#314](https://github.com/larpcity/larpcity-neo/pull/314).
 - DixonEurAnoos provided the original upstream destination-range patch, adapted here for the C++ recorder.
 - [LiquidChrist](https://github.com/larpcity/larpcity-neo/issues/324#issuecomment-7662293328) isolated the AMD compute shader and tested the workaround in #324.
 

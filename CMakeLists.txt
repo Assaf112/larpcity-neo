@@ -1520,7 +1520,7 @@ if(LARP_TESTS)
   add_test(NAME refdiff_gpu_host_submit COMMAND ${CMAKE_COMMAND}
     -DREFDIFF=$<TARGET_FILE:refdiff> -DMODE=gpu-host-submit -DARGS=2000
     -DOUT=${PROJECT_BINARY_DIR}/gpu_host_submit_out.txt -DGOLDEN=${PROJECT_SOURCE_DIR}/tests/unit/gpu_host_submit_golden.txt
-    -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffGolden.cmake)
+    -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffSubmit.cmake)
   # These four references encode two distinct host queues. Exercise the
   # shared route separately in a fresh process because routing is cached.
   set_tests_properties(refdiff_gpu_queues_slotfree refdiff_gpu_host_order refdiff_gpu_host_pix

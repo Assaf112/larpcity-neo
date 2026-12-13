@@ -240,6 +240,27 @@ std::optional<i64> Module::int_value(V v) const {
   return c.value;
 }
 
+std::optional<f32> Module::float_k(V v) const {
+  for (;;) {
+    if (v.kind == V::Const) {
+      if (v.index >= consts_.size()) return std::nullopt;
+      const auto& [ty, c] = consts_[v.index];
+      if (c.kind == Const::Float) return std::bit_cast<f32>(static_cast<u32>(c.value));
+      if (c.kind == Const::Int && ty.id < types_.size() && types_[ty.id].kind == TypeDef::Int && types_[ty.id].n == 32)
+        return std::bit_cast<f32>(static_cast<u32>(c.value));
+      return std::nullopt;
+    }
+    if (v.kind == V::Inst && v.index < insts_.size()) {
+      const Op& op = insts_[v.index].op;
+      if (op.kind == Op::Cast && op.code == static_cast<u32>(Cast::Bitcast)) {
+        v = op.a;
+        continue;
+      }
+    }
+    return std::nullopt;
+  }
+}
+
 void Module::replace_const(V old, V to) {
   if (old.kind != V::Const || to.kind != V::Const) return;
   if (old.index >= consts_.size() || to.index >= consts_.size()) {

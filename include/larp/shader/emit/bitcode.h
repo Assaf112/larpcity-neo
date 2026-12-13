@@ -411,6 +411,9 @@ class Module {
 
   // The value of an integer constant; nothing for anything else.
   [[nodiscard]] std::optional<i64> int_value(V v) const;
+  // The float a value is when it is a constant, through bitcasts: a float constant, or an i32 constant's bits
+  // (Rust main's Module::float_k, used by the ray query's validity check, 9d77f0d4 + 3c5225dc).
+  [[nodiscard]] std::optional<f32> float_k(V v) const;
 
   // Gives constant `old` the content of `to` (both stay valid).
   void replace_const(V old, V to);

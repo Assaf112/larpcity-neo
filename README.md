@@ -44,7 +44,7 @@ These settings apply to the development source. Change one setting at a time and
 
 ### Contributors to this update
 
-Thanks to the authors of these 39 pull requests. The table describes the changes we carried into the C++ implementation.
+Thanks to the authors of these 42 pull requests. The table describes the changes we carried into the C++ implementation.
 
 | PR | Contributor | What landed |
 | --- | --- | --- |
@@ -87,6 +87,9 @@ Thanks to the authors of these 39 pull requests. The table describes the changes
 | [#212](https://github.com/larpcity/larpcity-neo/pull/212) | [al-elessar](https://github.com/al-elessar) | Validate export tables when reading a D3D12 SDK version. |
 | [#275](https://github.com/larpcity/larpcity-neo/pull/275) | [Excaliburcccc](https://github.com/Excaliburcccc) | Add an optional Simplified Chinese interface for the Windows launcher. |
 | [#121](https://github.com/larpcity/larpcity-neo/pull/121) | [RedactedMule](https://github.com/RedactedMule) | Track candidate skin texture bindings for debug reports. This does not change how faces render. |
+| [#369](https://github.com/larpcity/larpcity-neo/pull/369) | [Assaf112](https://github.com/Assaf112) | Check flat map capacity arithmetic before growing. |
+| [#370](https://github.com/larpcity/larpcity-neo/pull/370) | [Assaf112](https://github.com/Assaf112) | Preserve descriptor table tracking at the address limit. |
+| [#377](https://github.com/larpcity/larpcity-neo/pull/377) | [popcoinm8-stack](https://github.com/popcoinm8-stack) | Wait for steady inputs before resuming Streamline frame generation after a gap. Independently identified the missing gameplay meter callbacks and supplied regression coverage. |
 
 For two compute shaders that reuse the same lanes for different values, the translator now retries a refused conversion only when it can match the saved masks to their restores. This adapts work by Bruno Magalhães in [upstream #432](https://github.com/larpcity/larp/pull/432) and rufi in [upstream #5459](https://github.com/larpcity/larp/pull/5459).
 

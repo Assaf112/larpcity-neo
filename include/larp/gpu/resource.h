@@ -419,7 +419,7 @@ class TextureHold {
   ~TextureHold();
 
   [[nodiscard]] explicit operator bool() const noexcept { return self_ != nullptr; }
-  // Drop the hold. False if no other reference remained at the drop.
+  // Drop the hold. True only if a reference outside readback setup remained.
   [[nodiscard]] bool release();
 
  private:

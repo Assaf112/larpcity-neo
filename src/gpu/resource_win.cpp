@@ -9,7 +9,6 @@
 #include <format>
 #include <limits>
 #include <map>
-#include <set>
 
 #include "larp/core/log.h"
 #include "larp/core/prof.h"
@@ -390,7 +389,9 @@ This as_this(usize at) noexcept { return reinterpret_cast<This>(at); }
 // three before it is freed.
 struct Tables {
   std::mutex textures_mu;
-  std::set<usize> textures;
+  // Object address -> temporary readback holds. These references keep the
+  // object alive during setup but cannot own the CPU pointer afterwards.
+  std::map<usize, u32> textures;
   std::mutex targets_mu;
   std::map<u64, usize> targets_at;
   std::mutex addressed_mu;
@@ -850,7 +851,7 @@ Hresult hand_out_resource(const ResourceDesc& desc, const HeapProperties& heap, 
     Tables& t = tables();
     {
       std::lock_guard lock(t.textures_mu);
-      t.textures.insert(at);
+      t.textures.try_emplace(at, 0u);
     }
     if (!fills(desc)) {
       {
@@ -1620,15 +1621,17 @@ TextureHold::TextureHold(usize candidate) {
   std::lock_guard lock(t.textures_mu);
   // Release removes the texture under this lock before freeing its header.
   // An unknown title value must never be dereferenced, even to read a table.
-  if (!t.textures.contains(candidate)) return;
+  const auto entry = t.textures.find(candidate);
+  if (entry == t.textures.end()) return;
   const This self = as_this(candidate);
   if (!is_resource(self)) return;
-  // Never resurrect an object between its last Release and removal, or
-  // acquire one still waiting for its first reference in hand_out_resource.
+  // Require an owner beyond our own holds, including on concurrent requests.
+  // This also excludes objects before handout and after their final Release.
   auto& refs = const_cast<object::Object*>(self)->refs;
   u32 n = refs.load(std::memory_order_acquire);
-  while (n != 0 && n != std::numeric_limits<u32>::max()) {
+  while (n > entry->second && n != std::numeric_limits<u32>::max()) {
     if (refs.compare_exchange_weak(n, n + 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      ++entry->second;
       self_ = self;
       return;
     }
@@ -1638,7 +1641,19 @@ TextureHold::TextureHold(usize candidate) {
 TextureHold::~TextureHold() { (void)release(); }
 
 bool TextureHold::release() {
-  return self_ != nullptr && resource_release(std::exchange(self_, nullptr)) != 0;
+  const This self = std::exchange(self_, nullptr);
+  if (self == nullptr) return false;
+  Tables& t = tables();
+  std::unique_lock lock(t.textures_mu);
+  // Keep both counts in step with every other hold. On final release the
+  // zero reference count already prevents acquisition, and the destructor
+  // needs this mutex to remove the entry before running release hooks.
+  const u32 others = --t.textures.at(reinterpret_cast<usize>(self));
+  const u32 left = object::release_held<Resource>(self, [&lock] {
+    lock.unlock();
+    return 0;
+  });
+  return left > others;
 }
 
 Creation creation(This self) {

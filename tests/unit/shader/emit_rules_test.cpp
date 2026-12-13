@@ -54,6 +54,61 @@ TEST(emit_table_bias_profile) {
     CHECK(res::pack_bias(item, 12) == item);
 }
 
+TEST(emit_sample_level_keeps_the_instruction_minimum_lod) {
+  // The same vertex shader reads a texture, then exports the sample and
+  // the three constants as its position. Only the final address register
+  // changes. Without _cl that byte is padding, so both translations match.
+  const auto lower = [](u32 opcode, u32 last, std::vector<u8>& dxil) {
+    std::vector<u32> words{
+        0xBE81'0380, 0xF40C'0400, 0xFA00'0000,  // SRV in s[16:23] from table s0
+        0xBE83'0380, 0xF408'0601, 0xFA00'0000,  // sampler in s[24:27] from table s2
+        0x7E02'0280, 0x7E04'02F4, 0x7E06'02F2,  // v1 = 0, v2 = 2, v3 = 1
+    };
+    const u32 image = 0xF000'0100u | (opcode << 18);
+    if (opcode == 0x22 || opcode == 0x23) {
+      // Cube, gradients (1,0) and (0,1), coordinates (1,1,0), then clamp.
+      words.insert(words.end(), {image | 0x1Cu, 0x00C4'0403, 0x0303'0101, 0x0103u | (last << 16)});
+    } else if (opcode == 0x25 || opcode == 0x26) {
+      // 2D, bias 1, coordinates (0,2), then clamp.
+      words.insert(words.end(), {image | 0x0Au, 0x00C4'0403, 0x0201u | (last << 16)});
+    } else {
+      // 2D, coordinates (0,2), then clamp.
+      words.insert(words.end(), {image | 0x0Au, 0x00C4'0401, 2u | (last << 8)});
+    }
+    words.insert(words.end(), {0xF800'08CF, 0x0302'0104, 0xBF81'0000});  // exp pos0 v4,v1,v2,v3, end
+    shader::NativeProgram n;
+    n.stage = shader::HwStage::Vs;
+    n.io = shader::VsIo{};
+    n.vgprs = 5;
+    n.layout = {{shader::RootType::Table, 0, 1, 0, 0, 0}, {shader::RootType::Table, 0, 1, 0, 2, 1}};
+    n.used = {{shader::ResourceType::Srv, shader::RootType::Table, 0, 0, 0, 8, 0, 0},
+              {shader::ResourceType::Sampler, shader::RootType::Table, 0, 0, 0, 4, 2, 1}};
+    n.code.resize(words.size() * sizeof(u32));
+    std::memcpy(n.code.data(), words.data(), n.code.size());
+    const auto p = ir::build(n.code, false, n.vgprs);
+    REQUIRE(p);
+    const auto st = shader::structure::structure(*p);
+    const auto io = shader::io::raise(*p, n);
+    REQUIRE(st && io);
+    const auto res = shader::resource::track(*p, n.layout, n.stage, &*st);
+    REQUIRE(res);
+    const em::container::SigElement pos{"SV_Position", 0, 3, 9, 4, 0, 0, 4, 15, false};
+    const auto out = em::lower::lower({n, *p, *st, *io, *res, {}, {pos}, {}});
+    REQUIRE(out && !out->dxil.empty());
+    dxil = out->dxil;
+  };
+  // image_sample, image_sample_b and image_sample_d, each with and without _cl.
+  for (const u32 plain : {0x20u, 0x25u, 0x22u}) {
+    std::vector<u8> a, b, low, high;
+    lower(plain, 1, a);
+    lower(plain, 2, b);
+    CHECK(a == b);
+    lower(plain + 1, 1, low);
+    lower(plain + 1, 2, high);
+    CHECK(low != high);
+  }
+}
+
 TEST(emit_table_cbv_fixed_and_computed) {
   // Load a descriptor from table slot 3, entry 1, then load s8 at
   // byte 20 and s9 at the offset in s8. Keep the result live in LDS.

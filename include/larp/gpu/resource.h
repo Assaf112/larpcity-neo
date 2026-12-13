@@ -314,6 +314,7 @@ class HostTexture {
   void note_cast_view() noexcept;
   // The host texture's resource flags, as made.
   [[nodiscard]] u32 flags() const noexcept { return flags_; }
+  [[nodiscard]] u32 skin_candidate() const noexcept { return skin_candidate_; }
   // Whether its contents come from title memory (the memory line's).
   [[nodiscard]] bool filled() const noexcept { return filled_; }
   // Whether its contents go up at the title's events.
@@ -331,6 +332,7 @@ class HostTexture {
   std::array<u32, 3> shape_{};
   u64 bytes_ = 0;
   u32 flags_ = 0;
+  u32 skin_candidate_ = 0;
   bool filled_ = false;
   std::atomic<bool> fed_{false};
   std::vector<u32> casts_;

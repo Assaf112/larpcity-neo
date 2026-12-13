@@ -13,6 +13,7 @@
 #include "larp/core/log.h"
 #include "larp/core/prof.h"
 #include "larp/gpu/layouts.h"
+#include "larp/gpu/skinstat.h"
 #include "larp/gpu/residency.h"
 
 namespace larp::gpu::resource {
@@ -1393,9 +1394,11 @@ HostTexture::HostTexture(ID3D12Resource* t, u32 layout) : texture(t), layouts_{l
   g_host_textures[1].fetch_add(bytes_, std::memory_order_relaxed);
   shape_ = shape_of(t, desc);
   flags_ = static_cast<u32>(desc.Flags);
+  skin_candidate_ = skinstat::identify(desc, log_cap() >= Level::Debug);
 }
 
 HostTexture::~HostTexture() {
+  if (skin_candidate_) skinstat::forget(skin_candidate_);
   g_host_textures[0].fetch_sub(1, std::memory_order_relaxed);
   g_host_textures[1].fetch_sub(bytes_, std::memory_order_relaxed);
   if (!casts_.empty()) {

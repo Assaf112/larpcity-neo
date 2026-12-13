@@ -35,6 +35,7 @@
 #include "larp/gpu/record_priority.h"
 #include "larp/gpu/reflex.h"
 #include "larp/gpu/resource.h"
+#include "larp/gpu/skinstat.h"
 #include "larp/gpu/slotfree.h"
 #include "larp/gpu/watch.h"
 
@@ -133,7 +134,10 @@ void meter_side(Side which, f64 frames) {
     case Side::BackLine: shadow::back_line(frames); break;
     case Side::PagerLine: pager::line(frames); break;
     case Side::MipsLine: mips::line(frames); break;
-    case Side::SlotfreeLine: slotfree::line(frames); break;
+    case Side::SlotfreeLine:
+      slotfree::line(frames);
+      if (log_cap() >= Level::Debug) skinstat::line(frames);
+      break;
     case Side::MadeLog: made::log(frames); break;
     case Side::AllocatorsLog: allocators::log(frames); break;
     case Side::ReflexLine: reflex::line(); break;

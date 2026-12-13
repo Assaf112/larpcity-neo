@@ -4,7 +4,9 @@
 #include <array>
 #include <cstring>
 #include <expected>
+#include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,12 +29,26 @@ namespace {
 std::vector<std::string> g_said;
 std::vector<std::string> g_set;
 
+std::map<std::string, fg::F4> g_matrices;
+std::map<std::string, f32> g_scalars;
+
 void set_u32(dl::Params*, const char* name, u32 v) { g_set.push_back(std::string(name) + "=" + std::to_string(v)); }
-void set_f32(dl::Params*, const char* name, f32) { g_set.emplace_back(name); }
+void set_f32(dl::Params*, const char* name, f32 v) {
+  g_set.emplace_back(name);
+  g_scalars[name] = v;
+}
 void set_resource(dl::Params*, const char* name, void* v) {
   g_set.push_back(std::string(name) + "=" + std::to_string(reinterpret_cast<usize>(v)));
 }
-void set_pointer(dl::Params*, const char* name, const void*) { g_set.emplace_back(name); }
+void set_pointer(dl::Params*, const char* name, const void* v) {
+  g_set.emplace_back(name);
+  const std::string_view key(name);
+  if (v && (key == "DLSSG.CameraViewToClip" || key == "DLSSG.ClipToCameraView" ||
+            key == "DLSSG.ClipToPrevClip" || key == "DLSSG.PrevClipToClip")) {
+    // Some of the matrices live only until evaluate returns.
+    std::memcpy(g_matrices[name].data(), v, sizeof(fg::F4));
+  }
+}
 std::array<usize, 17> g_vtable{};
 dl::Params g_params{};
 u32 allocate(dl::Params** out) {
@@ -65,6 +81,8 @@ struct Calls {
   fg::DlssfgCalls before = fg::dlssfg_calls();
   Calls() {
     g_said.clear();
+    g_matrices.clear();
+    g_scalars.clear();
     g_set.clear();
     g_create_result = 1;
     const dl::Layout& layout = dl::kLayouts[1];
@@ -141,19 +159,47 @@ TEST(dlssfg_feature_ngx_made_evaluated_and_let_go) {
     inputs.copies->vectors = res(5);
     inputs.render = {1280, 720};
     inputs.vectors_size = {1280, 720};
-    fg::View view{};
+    inputs.depth_inverted = true;
+    fg::Camera camera{fg::kIdentity, 0.2f, 900.0f, 60.0f, 16.0f / 9.0f};
+    const fg::ViewInputs projection{{900.0f, 0.2f}, std::numbers::pi_v<f32> / 3.0f, true};
+    const auto earlier = fg::View::of(camera, projection);
+    REQUIRE(earlier.has_value());
+    camera.matrix[3][0] = 2.0f;
+    const auto now = fg::View::of(camera, projection);
+    REQUIRE(now.has_value());
     fg::Evaluation e;
     e.feature = &std::get<0>(feature->of);
     e.pictures = &pictures;
     e.inputs = &inputs;
-    e.view = &view;
+    e.view = &*earlier;
+    e.clip_to_earlier = e.earlier_to_clip = fg::kIdentity;
     e.reset = true;
     e.count = 2;
+    g_set.clear();
+    CK(fg::evaluate(list, e, 1) == 1);
+    CK(has_set("DLSSG.Reset=1") && has_set("DLSSG.DepthInverted=1"));
+    CK(g_matrices["DLSSG.ClipToPrevClip"] == fg::kIdentity && g_matrices["DLSSG.PrevClipToClip"] == fg::kIdentity);
     g_set.clear();
     CK(fg::evaluate(list, e, 2) == 1);
     CK(has_set("DLSSG.OutputInterpolated=3") && has_set("DLSSG.MVecs=5") && has_set("DLSSG.Depth=4"));
     CK(has_set("DLSSG.HUDLess=0") && has_set("DLSSG.ColorBuffersHDR=1") && has_set("DLSSG.Reset=0"));
     CK(has_set("DLSSG.MultiFrameCount=2") && has_set("DLSSG.MultiFrameIndex=2"));
+
+    // A camera moving right needs opposite offsets in the two clip transforms.
+    e.view = &*now;
+    e.clip_to_earlier = fg::single(now->clip_to_clip_of(*earlier));
+    e.earlier_to_clip = fg::single(earlier->clip_to_clip_of(*now));
+    e.reset = false;
+    g_set.clear();
+    g_matrices.clear();
+    g_scalars.clear();
+    CK(fg::evaluate(list, e, 1) == 1);
+    CK(has_set("DLSSG.Reset=0") && has_set("DLSSG.CameraMotionIncluded=1"));
+    CK(g_matrices["DLSSG.CameraViewToClip"] == fg::single(now->to_clip));
+    CK(g_matrices["DLSSG.ClipToCameraView"] == fg::single(now->from_clip));
+    CK(g_matrices["DLSSG.ClipToPrevClip"] == e.clip_to_earlier && e.clip_to_earlier[2][0] > 0.0f);
+    CK(g_matrices["DLSSG.PrevClipToClip"] == e.earlier_to_clip && e.earlier_to_clip[2][0] < 0.0f);
+    CK(g_scalars["DLSSG.CameraPosX"] == 2.0f && g_scalars["DLSSG.CameraFwdZ"] == -1.0f);
     CK(g_said.back() == "evaluate 119");
     g_said.clear();
   }

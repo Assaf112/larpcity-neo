@@ -5,11 +5,13 @@
 #include <dxgi1_6.h>
 #include <winioctl.h>
 #include <psapi.h>
+#include <powerbase.h>
 #if __has_include(<d3dkmthk.h>)
 #include <winternl.h>
 #include <d3dkmthk.h>
 #endif
 
+#include <algorithm>
 #include <bit>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +29,7 @@
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "powrprof.lib")
 
 extern "C" __declspec(dllimport) LONG __stdcall RtlGetVersion(OSVERSIONINFOW* info);
 #pragma comment(lib, "ntdll.lib")
@@ -152,10 +155,31 @@ void probe_card(Profile& pc) {
   factory->Release();
 }
 
+// Each logical processor's maximum MHz as the power manager states it
+// (PROCESSOR_POWER_INFORMATION, not in the SDK's headers); the highest, or 0.
+u32 rated_mhz() {
+  struct PowerInformation {
+    ULONG number, max_mhz, current_mhz, mhz_limit, max_idle_state, current_idle_state;
+  };
+  static_assert(sizeof(PowerInformation) == 6 * sizeof(ULONG));
+  SYSTEM_INFO info{};
+  GetSystemInfo(&info);
+  const usize count = info.dwNumberOfProcessors;
+  if (count == 0 || count > 4096) return 0;
+  const std::unique_ptr<PowerInformation[]> rows(new (std::nothrow) PowerInformation[count]{});
+  if (!rows) return 0;
+  const ULONG bytes = static_cast<ULONG>(count * sizeof(PowerInformation));
+  if (CallNtPowerInformation(ProcessorInformation, nullptr, 0, rows.get(), bytes) != 0) return 0;
+  u32 best = 0;
+  for (usize i = 0; i < count; ++i) best = std::max<u32>(best, rows[i].max_mhz);
+  return best;
+}
+
 void probe_processor(Profile& pc) {
   const wchar_t* const key = L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
   pc.cpu = trimmed(utf8(reg_text(HKEY_LOCAL_MACHINE, key, L"ProcessorNameString")));
   pc.mhz = reg_dword(HKEY_LOCAL_MACHINE, key, L"~MHz");
+  pc.set_rated_mhz(rated_mhz());
   DWORD size = 0;
   GetLogicalProcessorInformationEx(RelationAll, nullptr, &size);
   if (size == 0 || size > (1u << 22)) return;

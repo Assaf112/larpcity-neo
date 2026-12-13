@@ -61,6 +61,12 @@ struct Profile {
   std::optional<u32> cores;
   std::optional<u32> threads;
   std::optional<u32> mhz;
+  bool clock_from_power_manager = false;
+  void set_rated_mhz(u32 value) noexcept {
+    if (value == 0) return;
+    mhz = value;
+    clock_from_power_manager = true;
+  }
   std::optional<bool> hybrid;  // cores of two efficiency classes
   std::optional<u32> dies;     // separate third-level caches of the largest size
   // Memory and the page file.

@@ -377,6 +377,25 @@ TEST(syscheck_counts_the_commit_limit_and_uses_adapter_scheduling) {
   CHECK(fix_with(syscheck::recommend(pc, now), "page file") == nullptr);
 }
 
+TEST(syscheck_labels_the_rated_clock_and_registry_fallback) {
+  Profile pc = pc_with("AMD Radeon RX 6800 XT", Vendor::Amd, 16368);
+  pc.mhz = 2112;
+  const Current now;
+  const auto shows = [&](std::string_view label) {
+    for (const auto& line : syscheck::block(pc, now, syscheck::recommend(pc, now)))
+      if (line.find(label) != std::string::npos) return true;
+    return false;
+  };
+  pc.set_rated_mhz(0);
+  CHECK(shows("2112 MHz registry"));
+  pc.set_rated_mhz(3600);
+  CHECK(shows("3600 MHz rated"));
+  CHECK(!shows("2112 MHz"));
+  pc.mhz.reset();
+  pc.set_rated_mhz(3200);
+  CHECK(shows("3200 MHz rated"));
+}
+
 TEST(syscheck_asks_this_pc_quickly_and_without_failing) {
   const auto began = std::chrono::steady_clock::now();
   const Profile pc = syscheck::probe(std::filesystem::temp_directory_path());

@@ -320,7 +320,8 @@ std::vector<std::string> block(const Profile& pc, const Current& now, const Advi
       yes_no(kind.ray_tracing, "yes", "no"),
       !known ? "DLSS support unknown" : kind.dlss ? "DLSS and FSR" : "FSR (no DLSS)"));
   out.push_back(std::format("  processor    {}, {} cores, {} threads, {}{}{}", pc.cpu.empty() ? "unknown" : pc.cpu,
-                            or_unknown(pc.cores), or_unknown(pc.threads), or_unknown(pc.mhz, " MHz"),
+                            or_unknown(pc.cores), or_unknown(pc.threads),
+                            or_unknown(pc.mhz, pc.clock_from_power_manager ? " MHz rated" : " MHz registry"),
                             pc.hybrid && *pc.hybrid ? ", fast and slow cores" : "",
                             pc.dies && *pc.dies > 1 ? std::format(", {} dies", *pc.dies) : std::string()));
   out.push_back(std::format("  memory       {}, {} free; page file {}{}",

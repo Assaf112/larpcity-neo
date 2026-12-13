@@ -177,8 +177,8 @@ TEST(emit_table_cbv_fixed_and_computed) {
 
 TEST(emit_sdk_layout_defaults_follow_the_selected_adapter) {
   using Vendor = em::HostVendor;
-  for (const Vendor vendor : {Vendor::Other, Vendor::Nvidia, Vendor::Amd}) {
-    CHECK(em::sdk_layout_for(vendor, {}) == (vendor == Vendor::Amd));
+  for (const Vendor vendor : {Vendor::Other, Vendor::Nvidia, Vendor::Amd, Vendor::Intel}) {
+    CHECK(em::sdk_layout_for(vendor, {}) == (vendor == Vendor::Amd || vendor == Vendor::Intel));
     CHECK(em::sdk_layout_for(vendor, "sdk"));
     CHECK(!em::sdk_layout_for(vendor, "original"));
     CHECK(!em::sdk_layout_for(vendor, "unknown"));
@@ -192,12 +192,13 @@ TEST(emit_adapter_vendor_and_fog_scope) {
     ~Restore() { em::set_host_vendor(vendor); }
   } restore;
   CHECK(em::vendor_for_pci(0) == Vendor::Other);
-  CHECK(em::vendor_for_pci(0x8086) == Vendor::Other);
+  CHECK(em::vendor_for_pci(0x8086) == Vendor::Intel);
+  CHECK(em::vendor_for_pci(0xffff) == Vendor::Other);
   CHECK(em::vendor_for_pci(0x10de) == Vendor::Nvidia);
   CHECK(em::vendor_for_pci(0x1002) == Vendor::Amd);
   static_assert(static_cast<u8>(Vendor::Nvidia) == 1 && static_cast<u8>(Vendor::Other) == 0);
-  static_assert(Vendor::Amd != Vendor::Other && Vendor::Amd != Vendor::Nvidia);
-  for (const Vendor vendor : {Vendor::Other, Vendor::Nvidia, Vendor::Amd}) {
+  static_assert(static_cast<u8>(Vendor::Amd) == 2 && static_cast<u8>(Vendor::Intel) == 3);
+  for (const Vendor vendor : {Vendor::Other, Vendor::Nvidia, Vendor::Amd, Vendor::Intel}) {
     em::set_host_vendor(vendor);
     CHECK(em::host_nvidia() == (vendor == Vendor::Nvidia));
     CHECK(em::host_amd() == (vendor == Vendor::Amd));
@@ -338,7 +339,7 @@ TEST(emit_sdk_layout_rekeys_after_adapter_selection) {
   const char* value = std::getenv("LARP_DXIL_LAYOUT");  // NOLINT(concurrency-mt-unsafe)
   const std::string setting = value ? value : "";
   const auto program = cs_program(false, {32, 1, 1});
-  for (const Vendor vendor : {Vendor::Other, Vendor::Amd, Vendor::Nvidia, Vendor::Amd, Vendor::Other}) {
+  for (const Vendor vendor : {Vendor::Other, Vendor::Amd, Vendor::Nvidia, Vendor::Intel, Vendor::Amd, Vendor::Other}) {
     em::set_host_vendor(vendor);
     const bool sdk = em::sdk_layout_for(vendor, setting);
     auto options = em::translation_options();

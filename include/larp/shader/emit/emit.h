@@ -73,25 +73,26 @@ void set_host_max_wave(u32 lanes) noexcept;
 // One byte in the translation, offline index and pipeline cache identities.
 // Keep the earlier generic and NVIDIA values. Unknown adapters must not opt
 // into AMD-specific corrections.
-enum class HostVendor : u8 { Other = 0, Nvidia = 1, Amd = 2 };
+enum class HostVendor : u8 { Other = 0, Nvidia = 1, Amd = 2, Intel = 3 };
 [[nodiscard]] constexpr HostVendor vendor_for_pci(u32 id) noexcept {
   if (id == 0x10de) return HostVendor::Nvidia;
   if (id == 0x1002) return HostVendor::Amd;
+  if (id == 0x8086) return HostVendor::Intel;
   return HostVendor::Other;
 }
 void set_host_vendor(HostVendor vendor) noexcept;
 [[nodiscard]] HostVendor host_vendor() noexcept;
 [[nodiscard]] inline bool host_amd() noexcept { return host_vendor() == HostVendor::Amd; }
 
-// Empty and absent settings share a cache key. On AMD, default to signatures
+// Empty and absent settings share a cache key. On AMD and Intel use signatures
 // and pipeline validation records that agree with the Windows SDK validator.
 // LARP_DXIL_LAYOUT=original selects the earlier layout for comparisons.
 [[nodiscard]] constexpr bool sdk_layout_for(HostVendor vendor, std::string_view setting) noexcept {
-  return setting.empty() ? vendor == HostVendor::Amd : setting == "sdk";
+  return setting.empty() ? (vendor == HostVendor::Amd || vendor == HostVendor::Intel) : setting == "sdk";
 }
 
 // This compatibility setter treats false as an unspecified vendor.
-// Use set_host_vendor for AMD.
+// Use set_host_vendor for AMD and Intel.
 void set_host_nvidia(bool nvidia) noexcept;
 // NVIDIA's graphics stages add the host's zero to their user-data rows
 // (shader::kUserZero says why, Neo patch upstream/0105).

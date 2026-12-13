@@ -1,8 +1,8 @@
 /* Offline join of pipeline timing names to cached DXIL. Never opens a cache
  * for conversion. Run with the original translator switches in the environment.
- * Defaults to the build vendor. Use --vendor=amd, --vendor=nvidia or
- * --vendor=other before CACHE to match the original capture. The last
- * selects the runtime's generic path, including Intel adapters.
+ * Defaults to the build vendor. Use --vendor=amd, --vendor=nvidia,
+ * --vendor=intel or --vendor=other before CACHE to match a capture.
+ * Use other for generic translations from before Intel was distinguished.
  * Use --native-f16 when indexing a run with native 16-bit hardware support.
  * --replay-quad takes pixel input IDs and emits the runtime quad-mask variant.
  * As with --replay, these are translations before any file replacements.
@@ -95,10 +95,12 @@ auto digest(const fs::path& overlay) {
 constexpr std::optional<em::HostVendor> parse_vendor(std::string_view name) {
   if (name == "nvidia") return em::HostVendor::Nvidia;
   if (name == "amd") return em::HostVendor::Amd;
+  if (name == "intel") return em::HostVendor::Intel;
   if (name == "other") return em::HostVendor::Other;
   return std::nullopt;
 }
-static_assert(parse_vendor("other") == em::vendor_for_pci(0x8086));
+static_assert(parse_vendor("intel") == em::vendor_for_pci(0x8086));
+static_assert(parse_vendor("other") == em::vendor_for_pci(0));
 static_assert(parse_vendor("amd") == em::vendor_for_pci(0x1002));
 static_assert(parse_vendor("nvidia") == em::vendor_for_pci(0x10de));
 static_assert(!parse_vendor("") && !parse_vendor("unknown"));
@@ -114,7 +116,7 @@ int run(int argc, char** argv) {
   if (argc > 1 && std::string_view(argv[1]).starts_with("--vendor=")) {
     const auto vendor = parse_vendor(std::string_view(argv[1]).substr(9));
     if (!vendor) {
-      std::cerr << "expected --vendor=amd, --vendor=nvidia or --vendor=other\n";
+      std::cerr << "expected --vendor=amd, --vendor=nvidia, --vendor=intel or --vendor=other\n";
       return 2;
     }
     selected = *vendor;
@@ -129,8 +131,8 @@ int run(int argc, char** argv) {
   const bool replay = link || quad || (argc > 5 && std::string_view(argv[5]) == "--replay");
   std::vector<u8> mesh, pixel;
   if ((replay && argc < 8) || (!replay && index_args != 5 && index_args != 6)) {
-    std::cerr << "usage: shader_index [--vendor=amd|nvidia|other] CACHE VIEW_COUNT TITLE_END WAVE_LANES [--native-f16] [SOURCE_OVERLAY]\n"
-                 "       shader_index [--vendor=amd|nvidia|other] CACHE VIEW_COUNT TITLE_END WAVE_LANES (--replay[-quad] NEW_DIR HASH ... | --link[-columns] NEW_DIR MESH PIXEL)\n";
+    std::cerr << "usage: shader_index [--vendor=amd|nvidia|intel|other] CACHE VIEW_COUNT TITLE_END WAVE_LANES [--native-f16] [SOURCE_OVERLAY]\n"
+                 "       shader_index [--vendor=amd|nvidia|intel|other] CACHE VIEW_COUNT TITLE_END WAVE_LANES (--replay[-quad] NEW_DIR HASH ... | --link[-columns] NEW_DIR MESH PIXEL)\n";
     return 2;
   }
   const fs::path dir(argv[1]);

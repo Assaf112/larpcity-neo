@@ -897,6 +897,9 @@ pub extern "C" fn larp_rs_tablefill_persistent_tables(
 /// order prebuild, build, rehydrate, copy.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_bvh_functions(out: *mut [usize; 4]) {
+    if out.is_null() {
+        return;
+    }
     use larp_gpu::bvh;
     let f = [
         bvh::prebuild as *const () as usize,
@@ -905,6 +908,21 @@ pub unsafe extern "C" fn larp_rs_bvh_functions(out: *mut [usize; 4]) {
         bvh::copy as *const () as usize,
     ];
     unsafe { out.write(f) };
+}
+
+#[cfg(test)]
+mod bvh_functions_tests {
+    #[test]
+    fn null_output_is_ignored() {
+        unsafe { super::larp_rs_bvh_functions(std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn fills_all_function_slots() {
+        let mut functions = [0usize; 4];
+        unsafe { super::larp_rs_bvh_functions(&mut functions) };
+        assert!(functions.iter().all(|function| *function != 0));
+    }
 }
 
 /// `bvh::structure_block`: `title(ctx, size)` is the function as it was.

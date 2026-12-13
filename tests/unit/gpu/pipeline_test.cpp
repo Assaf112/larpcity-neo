@@ -21,6 +21,7 @@
 
 #include "check.h"
 #include "larp/shader/native.h"
+#include "larp/gpu/pipeline_ahead.h"
 #include "larp/gpu/pipeline_neighbors.h"
 #include "larp/gpu/pipeline_seed.h"
 #include "larp/gpu/live_pipeline.h"
@@ -1756,6 +1757,41 @@ TEST(gpu_pipeline_make_policies) {
   const auto bad = d::parse_leave_out(" , all,not-a-hash,0x,1234, ");
   CHECK(bad.first.empty() && bad.second == std::vector<std::string>({"all", "not-a-hash", "0x", "1234"}));
   CHECK(d::parse_leave_out(std::nullopt).first.empty() && d::parse_leave_out(" , ").second.empty());
+}
+
+TEST(gpu_pipeline_family_selection_revisits_only_deferred_blobs) {
+  using namespace pl::make;
+  namespace d = pl::make::detail;
+  d::Queue queue;
+  const auto p = pending("pixel", "deferred before selection");
+  REQUIRE(queue.push(p, kQueued) == std::optional(true) && queue.pop(0) == p);
+  const auto eligible_for_ahead = [&] {
+    return ahead::detail::candidate(p->computes(), p->base != nullptr, p->made.get() != nullptr,
+                                    p->warmed.load(), p->asked.load() != kNotAsked, p->queue_state.load() == kNotQueued);
+  };
+  REQUIRE(p->release_if_unasked(false, true));
+  CHECK(!eligible_for_ahead());
+  CHECK(p->queue_state.load() == kNotQueued && !p->warmed.load());
+  CHECK(d::queue_skips_warmed(p->warmed.load(), false, p->deferred.load()));
+  CHECK(!d::queue_skips_warmed(p->warmed.load(), true, p->deferred.load()));
+  CHECK(p->select_family());
+  CHECK(p->predicted.load() && !d::queue_skips_warmed(p->warmed.load(), false, p->deferred.load()));
+  REQUIRE(queue.push(p, kQueued) == std::optional(true) && queue.pop(0) == p);
+  CHECK(p->needs_blob_only(false) && p->release_if_unasked(false));
+  CHECK(!p->select_family());
+  CHECK(p->warmed.load() && !p->deferred.load() && eligible_for_ahead());
+
+  const auto q = pending("pixel", "selection before deferral");
+  REQUIRE(queue.push(q, kQueued) == std::optional(true) && queue.pop(0) == q);
+  CHECK(!q->select_family());
+  CHECK(!q->release_if_unasked(false, true));
+  CHECK(q->queue_state.load() == kMaking && q->needs_blob_only(false));
+  CHECK(q->release_if_unasked(false) && q->warmed.load());
+
+  const auto r = pending("pixel", "first draw wins");
+  r->asked.store(5);
+  CHECK(!r->release_if_unasked(false, true));
+  CHECK(!r->deferred.load() && !r->warmed.load() && !r->needs_blob_only(false));
 }
 
 TEST(gpu_pipeline_make_queue_lanes_and_makers) {

@@ -1049,11 +1049,11 @@ void start(const std::shared_ptr<Pending>& p, u8 priority) {
 // Hands `p` to the workers unless it is queued or made, or one of its
 // shaders is skipped (LARP_SKIP_PIPELINES).
 void enqueue(const std::shared_ptr<Pending>& p) {
-  // One made and released already has its blob: its first draw makes it,
-  // unless the title created it during its world's load: a blob on disk is
-  // not a live pipeline, so that one is made and kept now.
+  // Leave both released and deferred pipelines to the first draw, unless
+  // requested for residency or a family prediction reopened the deferral.
   if (detail::queue_skips_warmed(p->warmed.load(kRelaxed),
-                                 p->world.load(kRelaxed) || (p->predicted.load(kRelaxed) && !family_profile()))) return;
+                                 p->world.load(kRelaxed) || (p->predicted.load(kRelaxed) && !family_profile()),
+                                 p->deferred.load(kRelaxed))) return;
   if (!pipeline::detail::skipped(p->shaders) && !p->shaders.empty()) start(p, kQueued);
 }
 
@@ -1301,17 +1301,17 @@ void listed() {
           }
           LARP_LOG(Info, "gpu", "profile warmup: mesh state alternatives", log_arg("count", extras));
         }
-        u64 selected = 0;
+        u64 selected = 0, reopened = 0;
         for (usize i = 0; i < graphics.size(); ++i) {
           const auto& p = graphics[i];
           if (matched && !history[i].drawn && !g_drawn_commit_low.load(kRelaxed) && families.select(family(i), false)) {
-            p->predicted.store(true, kRelaxed);
+            if (p->select_family()) ++reopened;
             ++selected;
           }
           queue_one(p, history[i].quad);
         }
         LARP_LOG(Info, "gpu", "profile warmup: additional shader family blobs selected",
-                 log_arg("count", selected));
+                 log_arg("count", selected), log_arg("previously_deferred", reopened));
       } else if (predict) {
         std::unordered_map<const GraphicsState*, neighbors::StateUse> states;
         if (by_state) {
@@ -1663,11 +1663,22 @@ bool Pending::lasting() const noexcept {
          });
 }
 
-bool Pending::release_if_unasked(bool keep_resident) {
+bool Pending::select_family() {
+  // The title may have queued this entry while the history was being read.
+  // If a worker already deferred it, the following enqueue must try again.
+  std::lock_guard lock(state().queue_mu);
+  predicted.store(true, kRelaxed);
+  return deferred.exchange(false, kRelaxed);
+}
+
+bool Pending::release_if_unasked(bool keep_resident, bool defer) {
   if (keep_resident) return false;
   std::lock_guard lock(state().queue_mu);
-  if (asked.load(kRelaxed) != kNotAsked) return false;
-  warmed.store(true, kRelaxed);
+  // If selection won the lock, a worker with an older snapshot must
+  // continue into the normal warmup path instead of discarding the work.
+  if (asked.load(kRelaxed) != kNotAsked || (defer && predicted.load(kRelaxed))) return false;
+  warmed.store(!defer, kRelaxed);
+  deferred.store(defer, kRelaxed);
   queue_state.store(kNotQueued, kRelaxed);
   return true;
 }
@@ -1730,7 +1741,7 @@ void Pending::make() {
   if (profile_requested() && !selected && warming && g_hold.load(kRelaxed) &&
       keep_drawn_pipelines_enabled() && !async_pipelines_opt_in() && !g_drawn_commit_low.load(kRelaxed) &&
       detail::can_defer_warmup(compute, base != nullptr, keep_resident, eligible_history(),
-                               drawn_keys().contains(key_)) && release_if_unasked(keep_resident)) {
+                               drawn_keys().contains(key_)) && release_if_unasked(keep_resident, true)) {
     g_profile_deferred.fetch_add(1, kRelaxed);
     notify_done();
     return;

@@ -749,7 +749,10 @@ class Pending {
   // Leaves a disk-warmed pipeline available to be queued by its first draw
   // (under the queue's lock); whether it did: not one kept resident, nor one
   // asked for.
-  bool release_if_unasked(bool keep_resident);
+  bool release_if_unasked(bool keep_resident, bool defer = false);
+  // Mark a family prediction under the same lock as a worker's deferral.
+  // True when this reopens a previously deferred entry for blob warmup.
+  [[nodiscard]] bool select_family();
   [[nodiscard]] bool needs_blob_only(bool keep_resident) const noexcept {
     return !keep_resident && asked.load(std::memory_order_relaxed) == kNotAsked;
   }
@@ -768,6 +771,9 @@ class Pending {
   // It was made with nothing asking for it and released: the title's
   // creation of it queues it no more, the first draw or dispatch with it does.
   std::atomic<bool> warmed{false};
+  // A deferral also suppresses ordinary requeueing, but no blob was checked.
+  // In particular, it is ineligible for the pipelines-ahead worker.
+  std::atomic<bool> deferred{false};
   // Created by the title during its world's load (after the menu's hold,
   // before the render phases): made and kept, since the world draws it
   // within seconds.
@@ -931,9 +937,11 @@ auto warm_or_make(bool skip, Describe&& describe, Release&& release, Host&& host
 [[nodiscard]] constexpr bool long_in_play(std::chrono::nanoseconds waited, bool holding) noexcept {
   return !holding && waited >= std::chrono::milliseconds(kLongWaitMs);
 }
-// Whether queueing leaves a pipeline to its first draw: one warmed from its
-// blob and released, unless it is kept for the world's load.
-[[nodiscard]] constexpr bool queue_skips_warmed(bool warmed, bool world) noexcept { return warmed && !world; }
+// A released or deferred entry waits for the first draw unless now
+// requested for residency. A family selection clears only the deferral.
+[[nodiscard]] constexpr bool queue_skips_warmed(bool warmed, bool world, bool deferred = false) noexcept {
+  return (warmed || deferred) && !world;
+}
 [[nodiscard]] constexpr bool world_load_may_mark(u64 marked, bool commit_low) noexcept {
   return kept_under_commit_guard(marked < kWorldLoadMax, commit_low);
 }

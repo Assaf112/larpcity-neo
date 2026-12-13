@@ -10,6 +10,10 @@
 #include "larp/core/log.h"
 #include "larp/core/prof.h"
 
+#if defined(_WIN32)
+#include "larp/gpu/framewaits.h"
+#endif
+
 namespace larp::gpu::frame {
 namespace {
 
@@ -134,15 +138,23 @@ Hresult wait(const void*, u32 kind, u32 timeout_ms, const u8*, u32 flags, u64* t
   LARP_ZONE("frame wait");
   const bool origin = kind == kOrigin;
   detail::Next next;
+  nanoseconds interval{};
   {
     std::lock_guard lock(g_mu);
     if (!g_clock) g_clock = Pace{Clock::now(), detail::paced(g_asked, g_cap), 0};
-    next = detail::next_tick(g_clock->first, g_clock->interval, Clock::now() - g_clock->start,
+    interval = g_clock->interval;
+    next = detail::next_tick(g_clock->first, interval, Clock::now() - g_clock->start,
                              last(kind).load(std::memory_order_relaxed));
   }
   u64 tick = next.tick;
   nanoseconds wait = next.wait;
   const nanoseconds limit = std::chrono::milliseconds(timeout_ms);
+#if defined(_WIN32)
+  // Same classification as frame.rs. Use the period sampled with next_tick,
+  // even if a live cap change arrives while the wait runs. The remaining
+  // fraction of a tick does not determine whether the caller is polling.
+  const framewaits::Timed timed(limit < interval ? framewaits::Call::EventPoll : framewaits::Call::EventWait);
+#endif
   // A blocking wait for an event that has happened since the last wait for it
   // ended (a frame took longer than a tick) ends at once, on the tick that
   // passed: sleeping on to the next one cost 17 ms of every 730 ms frame.

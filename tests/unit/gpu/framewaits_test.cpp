@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "check.h"
+#include "larp/gpu/frame.h"
 #include "larp/gpu/framewaits.h"
 
 using namespace larp;
@@ -68,6 +69,41 @@ TEST(gpu_framewaits_calls_do_not_nest) {
   fw::slept(250);
   CHECK(fw::detail::slept_sums() == (std::array<u64, 2>{1, 250}));
   use_hooks(false);
+}
+
+TEST(gpu_framewaits_count_polls_and_waits_at_the_effective_period) {
+  namespace fr = larp::gpu::frame;
+  const auto saved = fr::frame_hooks();
+  fr::set_frame_hooks({});
+  fr::detail::reset();
+  use_hooks(false);
+  constexpr u32 flip = 2;
+  CHECK(fr::set_interval(nullptr, nullptr, 2000, 1, 0) == fr::kOk);
+  CHECK(fr::wait(nullptr, flip, 0, nullptr, 0, nullptr) == fr::kTimeout);
+  CHECK(fw::detail::calls() == (std::array<std::array<u64, 3>, fw::kCalls>{}));
+
+  use_hooks(true);
+  u64 token = 0;
+  CHECK(fr::wait(nullptr, fr::kOrigin, 0, nullptr, fr::kTokenOnTimeout, &token) == fr::kTimeout);
+  CHECK(token == 1);
+  // A 1 ms timeout polls a 2 ms clock regardless of scheduler timing.
+  (void)fr::wait(nullptr, flip, 1, nullptr, 0, &token);
+  fr::set_cap(1000);
+  // The same budget now permits a whole tick. Count a longer budget too.
+  (void)fr::wait(nullptr, flip, 1, nullptr, 0, &token);
+  (void)fr::wait(nullptr, flip, 2, nullptr, 0, &token);
+  {
+    const fw::Timed outer(fw::Call::Present);
+    (void)fr::wait(nullptr, flip, 0, nullptr, 0, &token);
+  }
+  const auto calls = fw::detail::calls();
+  CHECK(calls[static_cast<usize>(fw::Call::EventPoll)][0] == 2);
+  CHECK(calls[static_cast<usize>(fw::Call::EventWait)][0] == 2);
+  CHECK(calls[static_cast<usize>(fw::Call::Present)][0] == 1);
+  CHECK(token == 1 && fr::current() == 1);
+  use_hooks(false);
+  fr::detail::reset();
+  fr::set_frame_hooks(saved);
 }
 
 TEST(gpu_framewaits_fences_reach_their_values) {

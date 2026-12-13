@@ -57,9 +57,12 @@ constexpr std::array<std::string_view, 2> kRuntimeOnlyPrefixes = {"LARP_PRELOAD_
 // launchers and larp.exe's start set more LARP_ variables than the release's launchers did: the data folder, the
 // frame-rate cap, and the choices of the layer's menu put in the environment at each start. None of them reaches
 // a pipeline's description: they are input, display, logging and Neo's own runtime switches.
-constexpr std::array<std::string_view, 35> kNeoRuntimeNames = {
+constexpr std::array<std::string_view, 37> kNeoRuntimeNames = {
     "LARP_DATA_DIR",
     "LARP_FRAME_RATE",
+    // Pacing diagnostics change only the records written to the log.
+    "LARP_FRAME_INTERVALS",
+    "LARP_PERF_LOG",
     "LARP_DEVICE_MEMORY_TRACE",
     // The launcher sets different values for keyboard and controller runs.
     // These exact names affect input only. Keep unknown switches in the hash.

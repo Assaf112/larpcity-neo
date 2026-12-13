@@ -5,6 +5,18 @@
 
 namespace mf = larp::gpu::pipeline::manifest;
 
+TEST(gpu_manifest_pacing_diagnostics_keep_the_same_warmup) {
+  const std::vector<std::pair<std::string, std::string>> base = {{"LARP_SHADER_OPT", "1"}};
+  auto measured = base;
+  measured.emplace_back("LARP_FRAME_INTERVALS", "1");
+  measured.emplace_back("larp_perf_log", "1");
+  CHECK(mf::detail::blob_env(measured) == base);
+  CHECK(!mf::detail::affects_blobs("larp_frame_intervals"));
+  CHECK(!mf::detail::affects_blobs("LARP_PERF_LOG"));
+  CHECK(mf::detail::affects_blobs("LARP_FRAME_INTERVALS_EXTRA"));
+  CHECK(mf::detail::affects_blobs("LARP_PERF_LOG_EXTRA"));
+}
+
 TEST(gpu_manifest_neo_menu_and_launcher_variables_leave_the_identity_alone) {
   for (const char* key : {"LARP_DISPLAY_MODE", "LARP_FRAME_RATE", "LARP_DATA_DIR", "LARP_DS_TRIGGERS", "LARP_PANEL_CORNER",
                           "LARP_NEO_PIPELINES_AHEAD", "LARP_ASYNC_PIPELINES", "larp_perf_overlay"})

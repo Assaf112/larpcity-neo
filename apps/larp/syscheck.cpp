@@ -230,20 +230,18 @@ Advice recommend(const Profile& pc, const Current& now) {
   if (pc.game_on_hdd && *pc.game_on_hdd)
     add(Where::Fix, "", "move the game and this folder to an SSD",
         "the game's folder is on a hard disk: streaming and the shader cache read all the time");
+  const bool check_page_file = pc.pagefile_mb && pc.ram_mb && *pc.ram_mb < 32000;
   if (pc.commit_free_mb && *pc.commit_free_mb < kCommitReserve) {
     add(Where::Fix, "", "close unused apps and check that Windows can grow the page file",
         std::format("only {} MiB of Windows commit space remains. The renderer pauses pipeline retention below 4 GiB",
                     *pc.commit_free_mb));
-  } else if (pc.pagefile_mb && pc.ram_mb && *pc.ram_mb < 32000 &&
-             (*pc.pagefile_mb == 0 || ((small_card || *pc.ram_mb <= kSixteenGbMemory) && *pc.pagefile_mb < 16000))) {
-    if (*pc.pagefile_mb == 0) {
-      add(Where::Fix, "", "turn the page file on (system managed, on an SSD)",
-          "no page file: what does not fit the card and the memory ends the game");
-    } else {
-      add(Where::Fix, "", "let the page file grow to 16 GB or more (system managed, on an SSD)",
-          std::format("a page file of {} GB: what the card cannot hold spills into memory and then into it",
-                      whole_gb(*pc.pagefile_mb)));
-    }
+  } else if (check_page_file && *pc.pagefile_mb == 0) {
+    add(Where::Fix, "", "turn the page file on (system managed, on an SSD)",
+        "no page file: what does not fit the card and the memory ends the game");
+  } else if (check_page_file && (small_card || *pc.ram_mb <= kSixteenGbMemory) && *pc.pagefile_mb < 16000) {
+    add(Where::Fix, "", "let the page file grow to 16 GB or more (system managed, on an SSD)",
+        std::format("a page file of {} GB: what the card cannot hold spills into memory and then into it",
+                    whole_gb(*pc.pagefile_mb)));
   } else if (pc.commit_limit_mb && *pc.commit_limit_mb < kCommitTarget) {
     add(Where::Fix, "", "check that Windows can grow the page file before loading the world",
         std::format("the Windows commit limit is {} MiB. World loading can leave too little space to retain pipelines",
@@ -332,7 +330,8 @@ std::vector<std::string> block(const Profile& pc, const Current& now, const Advi
                                                    : std::format("{} MiB", *pc.pagefile_mb),
                             pc.pagefile_at.empty() ? std::string() : std::format(" ({})", pc.pagefile_at)));
   if (pc.commit_limit_mb && pc.commit_free_mb)
-    out.push_back(std::format("  commit       {} MiB free of {} MiB system-wide", *pc.commit_free_mb, *pc.commit_limit_mb));
+    out.push_back(std::format("  commit       {} MiB free of {} MiB system-wide", *pc.commit_free_mb,
+                              *pc.commit_limit_mb));
   out.push_back(std::format("  game folder  {}", yes_no(pc.game_on_hdd, "on a hard disk", "on an SSD")));
   out.push_back(std::format("  display      {}x{} at {} Hz", or_unknown(pc.display_w), or_unknown(pc.display_h),
                             or_unknown(pc.display_hz)));

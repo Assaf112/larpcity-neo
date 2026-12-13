@@ -363,6 +363,9 @@ TEST(syscheck_counts_the_commit_limit_and_uses_adapter_scheduling) {
   const Advice low = syscheck::recommend(pc, now);
   REQUIRE(fix_with(low, "page file") != nullptr);
   CHECK(fix_with(low, "page file")->why.find("626 MiB") != std::string::npos);
+  CHECK(syscheck::file_text(pc, now, low).find("626 MiB") != std::string::npos);
+  pc.set_commit(35903, 39999, 1 << 20);
+  CHECK(fix_with(syscheck::recommend(pc, now), "page file") != nullptr);
   pc.set_commit(35904, 40000, 1 << 20);
   CHECK(fix_with(syscheck::recommend(pc, now), "page file") == nullptr);
   pc.set_commit(35905, 40000, 1 << 20);

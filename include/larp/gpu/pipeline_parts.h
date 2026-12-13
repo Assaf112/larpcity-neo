@@ -639,6 +639,8 @@ void count_skipped() noexcept;
 using Entries = std::map<std::array<u8, 16>, std::array<u8, 16>>;
 
 namespace detail {
+// Tests only, after the worker fixture has drained and saved its cache.
+void detach_loaded() noexcept;
 [[nodiscard]] Mode parse_mode(std::optional<std::string_view> value);
 // 32 lower-case hex digits as 16 bytes; none for anything else.
 [[nodiscard]] std::optional<std::array<u8, 16>> hex16(std::string_view text) noexcept;

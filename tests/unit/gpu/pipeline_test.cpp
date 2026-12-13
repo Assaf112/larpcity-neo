@@ -672,6 +672,8 @@ TEST(gpu_pipeline_host_pipelines_by_the_workers) {
   // root signatures shared by their bytes and the device's other interface
   // (kept for the process outside tests), then the device.
   pl::make::detail::forget_shared();
+  pl::manifest::detail::detach_loaded();
+  CHECK(pl::manifest::mode() == pl::manifest::Mode::Off);
   pl::detail::forget_host();
   CHECK(g_host->Release() == held_by_others);
   g_host = nullptr;

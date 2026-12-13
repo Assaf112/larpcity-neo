@@ -477,6 +477,12 @@ void count_skipped() noexcept { g_skipped.fetch_add(1, std::memory_order_relaxed
 
 namespace detail {
 
+void detach_loaded() noexcept {
+  // The worker fixture installs one process-lifetime manifest. Detach it
+  // without freeing storage a background writer might still reference.
+  g_manifest.store(nullptr, std::memory_order_release);
+}
+
 Mode parse_mode(std::optional<std::string_view> value) {
   const auto word = switches::word_in("LARP_WARM_MANIFEST", value, kWords);
   if (!word) return Mode::On;

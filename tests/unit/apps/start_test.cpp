@@ -116,6 +116,31 @@ TEST(start_menu_file_values) {
   CHECK(!settings::console_was_from_command_line());
 }
 
+TEST(start_menu_reads_quoted_and_commented_choices_together) {
+  const Scratch scratch("larp-unit-start-menu-quotes");
+  const Path settings_file = scratch.dir / "settings.ini";
+  const Path menu_file = scratch.dir / "menu_style.ini";
+  write(settings_file, "mfg_unlocker = 1\n");
+  CHECK(!settings::menu_value(settings_file, "mfg_unlocker"));
+  write(menu_file, "\xEF\xBB\xBF" "console = \"series-s\" ; a comment\n"
+                   "mfg_unlocker = 0\nmfg_unlocker = \"1\" # selected\nmfg_unlocker = ; blank\n"
+                   "fg_backend = streamline ; runtime\ncontrols = \"mnk\"\n"
+                   "stream_budget = \"3000\" # MB\ncard_budget = 5000 ; MB\n");
+  const auto menu = settings::read_menu(settings_file);
+  CHECK(menu.value("mfg_unlocker") == "1");
+  CHECK(!menu.value("MFG_UNLOCKER"));
+  CHECK(menu.value("fg_backend") == "streamline");
+  CHECK(menu.value("controls") == "mnk");
+  CHECK(menu.value("stream_budget") == "3000" && menu.value("card_budget") == "5000");
+  CHECK(settings::chosen_console(settings_file) == true);
+  // One read yields stable choices even if an editor replaces the file.
+  write(menu_file, "controls = pad\n");
+  CHECK(menu.value("controls") == "mnk" && settings::menu_value(settings_file, "controls") == "pad");
+  CHECK(settings::menu_value_in("a = \"keep #1; text\" ; comment\n", "a") == "keep #1; text");
+  CHECK(settings::menu_value_in("a = alias\na = \"\"\n", "a") == "alias");
+  CHECK(!settings::menu_value_in("# a = 1\n; a = 2\n", "a"));
+}
+
 static bool environment_equals(const wchar_t* key, std::wstring_view expected) {
   const wchar_t* value = _wgetenv(key);
   return value != nullptr && std::wstring_view(value) == expected;
@@ -141,7 +166,8 @@ TEST(start_menu_choices) {
   const Scratch scratch("larp-unit-start-choices");
   const Path file = scratch.dir / "settings.ini";
   write(scratch.dir / "menu_style.ini",
-        "controls = mnk\nprompts = keys\nds_lightbar = green\nstream_budget = 6000\ncard_budget = 0\n");
+        "controls = \"mnk\" ; keyboard\nprompts = keys\nds_lightbar = green\n"
+        "stream_budget = \"6000\" # MB\ncard_budget = 0\n");
   _wputenv_s(L"LARP_CONTROLS", L"");
   _wputenv_s(L"LARP_DS_LIGHTBAR", L"");
   // What the environment sets stays.

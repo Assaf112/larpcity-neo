@@ -175,10 +175,11 @@ std::optional<std::string_view> menu_var_value(const MenuVar& option, std::strin
 
 std::pair<std::optional<u64>, std::optional<u64>> menu_choices_at(const Path& settings, std::optional<u64> stream,
                                                                   std::optional<u64> card) {
+  const hle::settings::MenuFile menu = hle::settings::read_menu(settings);
   for (const MenuVar& option : kMenuVars) {
     const std::wstring var(option.var.begin(), option.var.end());
     if (env_chooses(_wgetenv(var.c_str()))) continue;
-    const std::optional<std::string> value = hle::settings::menu_value(settings, option.key);
+    const std::optional<std::string> value = menu.value(option.key);
     if (!value) continue;
     const std::optional<std::string_view> to = menu_var_value(option, *value);
     if (!to) continue;
@@ -188,7 +189,7 @@ std::pair<std::optional<u64>, std::optional<u64>> menu_choices_at(const Path& se
     say("settings       menu: {}={}", option.var, *to);
   }
   const auto budget = [&](std::string_view key) -> std::optional<u64> {
-    const std::optional<std::string> value = hle::settings::menu_value(settings, key);
+    const std::optional<std::string> value = menu.value(key);
     return value ? parse_budget_mb(*value) : std::nullopt;
   };
   if (!stream) stream = budget("stream_budget");

@@ -129,9 +129,18 @@ inline constexpr std::string_view LAYER_KEYS[] = {"pipeline_cache_dir", "keep_gr
 // The same of a file's text.
 [[nodiscard]] std::optional<std::string> layer_value_in(std::string_view text, std::string_view key);
 
-// A value of the menu's own file beside `settings` (`menu_style.ini`, which
-// the released build's settings menu writes; this build has no menu and only
-// reads it): `key = value` lines, trimmed, the last of a key.
+// Startup choices in menu_style.ini beside settings.ini. Read once for the
+// start options, preserving the last nonempty value for each exact key.
+class MenuFile {
+ public:
+  [[nodiscard]] static MenuFile parse(std::string_view text);
+  [[nodiscard]] std::optional<std::string> value(std::string_view key) const;
+
+ private:
+  std::vector<std::pair<std::string, std::string>> entries_;
+};
+[[nodiscard]] MenuFile read_menu(const Path& settings);
+// A single choice, for callers such as the console selection.
 [[nodiscard]] std::optional<std::string> menu_value(const Path& settings, std::string_view key);
 // The same of a file's text.
 [[nodiscard]] std::optional<std::string> menu_value_in(std::string_view text, std::string_view key);

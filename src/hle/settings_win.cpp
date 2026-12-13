@@ -583,7 +583,12 @@ void load(const Path& path) {
     if (flavor_key(e.key)) continue;
     const auto o = std::find_if(s.opts.begin(), s.opts.end(), [&](const Opt& x) { return x.def->key == e.key; });
     if (o == s.opts.end()) {
-      warn("settings: {} line {}: unknown key `{}`, ignored", shown, e.line, e.key);
+      if (e.key == "mfg_unlocker" || e.key == "fg_backend") {
+        warn("settings: {} line {}: {} is ignored here. Set it in menu_style.ini beside settings.ini before startup.",
+             shown, e.line, e.key);
+      } else {
+        warn("settings: {} line {}: unknown key `{}`, ignored", shown, e.line, e.key);
+      }
       continue;
     }
     if (const std::optional<Pick> pick = parse(*o->def, e.value)) {
@@ -696,35 +701,34 @@ std::optional<std::string> layer_value(const Path& settings, std::string_view ke
   return value;
 }
 
-std::optional<std::string> menu_value_in(std::string_view text, std::string_view key) {
-  const auto trim = [](std::string_view v) {
-    const auto space = [](char c) { return c == ' ' || (c >= 9 && c <= 13); };
-    while (!v.empty() && space(v.front())) v.remove_prefix(1);
-    while (!v.empty() && space(v.back())) v.remove_suffix(1);
-    return v;
-  };
-  std::optional<std::string> value;
-  while (!text.empty()) {
-    const usize end = text.find('\n');
-    const std::string_view line = text.substr(0, end);
-    text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
-    const usize eq = line.find('=');
-    if (eq == std::string_view::npos) continue;
-    const std::string_view k = trim(line.substr(0, eq));
-    const std::string_view v = trim(line.substr(eq + 1));
-    if (k.empty() || v.empty()) continue;
-    if (k == key) value = std::string(v);
-  }
-  return value;
+MenuFile MenuFile::parse(std::string_view text) {
+  MenuFile menu;
+  // Apply the same quotes, whitespace and inline comments as settings.ini.
+  const file::File parsed = file::File::parse(text);
+  for (const file::Entry& e : parsed.entries())
+    if (!e.key.empty() && !e.value.empty()) menu.entries_.emplace_back(e.key, e.value);
+  return menu;
 }
 
-std::optional<std::string> menu_value(const Path& settings, std::string_view key) {
-  // The menu's own file beside the settings file.
+std::optional<std::string> MenuFile::value(std::string_view key) const {
+  for (auto it = entries_.rbegin(); it != entries_.rend(); ++it)
+    if (it->first == key) return it->second;
+  return std::nullopt;
+}
+
+MenuFile read_menu(const Path& settings) {
   Path menu = settings;
   menu.replace_filename(L"menu_style.ini");
   const std::optional<std::string> text = read_text(menu);
-  if (!text) return std::nullopt;
-  return menu_value_in(*text, key);
+  return text ? MenuFile::parse(*text) : MenuFile{};
+}
+
+std::optional<std::string> menu_value_in(std::string_view text, std::string_view key) {
+  return MenuFile::parse(text).value(key);
+}
+
+std::optional<std::string> menu_value(const Path& settings, std::string_view key) {
+  return read_menu(settings).value(key);
 }
 
 std::optional<bool> chosen_console(const Path& settings) {

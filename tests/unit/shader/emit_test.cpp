@@ -1,6 +1,7 @@
 // The emit leaf modules on small inputs: a module's bitcode and the calls
 // that fail where the Rust panics, a sampler's words, an empty container. The
 // modules as a whole are checked against the Rust by `refdiff emit`.
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -268,6 +269,46 @@ TEST(emit_container_sdk_layout) {
   REQUIRE(bytes.size() == 128);
   CHECK(bytes[56] == 20 && bytes[61] == 'T' && bytes[70] == 'T');
   CHECK(bytes[96] == 1 && bytes[112] == 10);
+}
+
+TEST(emit_measure_mesh_outputs_from_cached_signatures) {
+  namespace em = shader::emit;
+  const auto make = [](u32 cols, u32 per_primitive, u32 vertices, u8 stage, bool truncate) {
+    std::vector<ct::SigElement> fields, prims;
+    for (u32 i = 0; i < cols; i += 4) {
+      ct::SigElement field;
+      field.name = "TEXCOORD";
+      field.index = i / 4;
+      field.row = i / 4;
+      field.comp = 9;
+      field.cols = static_cast<u8>(std::min(4u, cols - i));
+      fields.push_back(field);
+    }
+    if (per_primitive != 0) {
+      ct::SigElement prim = fields.front();
+      prim.name = "TRI";
+      prim.cols = static_cast<u8>(per_primitive);
+      prims.push_back(prim);
+    }
+    ct::Psv p{};
+    p.stage = stage;
+    p.mesh = std::pair{em::Mesh{vertices, 33, 2}, 0u};
+    p.outputs = fields;
+    p.prims = prims;
+    auto data = ct::psv(p, true);
+    if (truncate) data.resize(28);
+    const auto out = ct::signature(fields, false, true);
+    const auto prim = ct::signature(prims, false, true);
+    return ct::build(std::array{ct::Part{{'P','S','V','0'}, data}, ct::Part{{'O','S','G','1'}, out},
+                                ct::Part{{'P','S','G','1'}, prim}});
+  };
+  CHECK(em::declared_mesh_bytes(make(64, 0, 128, 13, false)) == ct::kMeshOutputLimit);
+  CHECK(em::declared_mesh_bytes(make(65, 0, 128, 13, false)) == ct::kMeshOutputLimit + 512);
+  CHECK(em::declared_mesh_bytes(make(64, 2, 127, 13, false)) == ct::kMeshOutputLimit + 512);
+  CHECK(!em::declared_mesh_bytes(make(65, 0, 128, 0, false)));
+  CHECK(!em::declared_mesh_bytes(make(65, 0, 128, 13, true)));
+  CHECK(!em::declared_mesh_bytes(make(65, 0, 257, 13, false)));
+  CHECK(!em::declared_mesh_bytes({}));
 }
 
 TEST(emit_container_empty) {

@@ -129,6 +129,8 @@ struct Translated {
   std::optional<std::array<u32, 3>> threads;
   // Its code is a replacement's (shader_replace), not the translation's.
   bool replaced = false;
+  // Derived once from the actual translated DXIL, including shader cache hits.
+  bool oversized_mesh = false;
 };
 
 // A shader container a title passed, shared by every pipeline with the same

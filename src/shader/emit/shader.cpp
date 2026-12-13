@@ -8,7 +8,9 @@
 #include <bit>
 #include <string>
 
+#include "larp/shader/dxbc.h"
 #include "larp/shader/emit/emit.h"
+#include "larp/shader/emit/rect.h"
 #include "larp/shader/emit/mesh_link.h"
 #include "larp/shader/emit/sites.h"
 
@@ -80,7 +82,29 @@ bool specialize(LinkRequest& request, bitcode::Module& m, std::vector<container:
 }
 }  // namespace
 
-std::optional<MeshPair> link_mesh(std::span<const u8> mesh, std::span<const u8> pixel, bool pack_columns) {
+std::optional<u64> declared_mesh_bytes(std::span<const u8> dxil) {
+  const auto c = Container::parse(dxil);
+  if (!c) return std::nullopt;
+  const auto* psv = c->part(fourcc::kPsv0);
+  const auto* osg = c->part(fourcc::kOsg1);
+  const auto* psg = c->part(fourcc::kPsg1);
+  if (!psv || !osg || !psg) return std::nullopt;
+  // The emitter writes a PSV version 2 header followed by binding data.
+  const auto size = ::larp::shader::detail::u32_at(psv->data, 0);
+  if (!size || *size != 48 || psv->data.size() < 4 + *size) return std::nullopt;
+  const auto info = psv->data.subspan(4, *size);
+  if (info[24] != static_cast<u8>(ShaderKind::Mesh)) return std::nullopt;
+  const auto vertices = ::larp::shader::detail::u16_at(info, 12);
+  const auto primitives = ::larp::shader::detail::u16_at(info, 14);
+  if (!vertices || !primitives || *vertices > 256 || *primitives > 256) return std::nullopt;
+  const auto outputs = signature(osg->data);
+  const auto prims = signature(psg->data);
+  if (!outputs || !prims || outputs->size() != info[29] || prims->size() != info[30]) return std::nullopt;
+  return container::mesh_output_bytes(*outputs, *prims, *vertices, *primitives);
+}
+
+std::optional<MeshPair> link_mesh(std::span<const u8> mesh, std::span<const u8> pixel, bool pack_columns,
+                                  bool quad_masked) {
   if (link_request || !translation_options().sdk_layout) return std::nullopt;
   LinkRequest request;
   request.pack_columns = pack_columns;
@@ -88,12 +112,16 @@ std::optional<MeshPair> link_mesh(std::span<const u8> mesh, std::span<const u8> 
     ~Reset() { link_request = nullptr; }
   } reset;
   link_request = &request;
-  auto ps = translate(pixel);
-  if (!ps || !request.applied || (request.omitted.empty() && request.narrowed.empty())) return std::nullopt;
+  auto ps = quad_masked ? translate_quad_masked(pixel) : translate(pixel);
+  // A different discard strategy is not an interface-only specialization.
+  const bool fell_back = live_quads_fell_back().has_value();
+  if (!ps || ps->dxil.empty() || fell_back || !request.applied ||
+      (request.omitted.empty() && request.narrowed.empty()))
+    return std::nullopt;
   request.pixel = false;
   request.applied = false;
   auto ms = translate(mesh);
-  if (!ms || !request.applied) return std::nullopt;
+  if (!ms || ms->dxil.empty() || !request.applied) return std::nullopt;
   return MeshPair{std::move(*ms), std::move(*ps), request.omitted.size()};
 }
 }  // namespace larp::shader::emit

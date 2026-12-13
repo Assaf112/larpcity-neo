@@ -743,33 +743,55 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
   out->sample_mask = g->sample_mask;
   out->quad_stage = quad_stage != nullptr;
   if (mesh != nullptr) {
-    // Read prelinked code only for this exact pair. No extra translation
-    // on first draw. A missing file or a device refusal uses both originals.
+    const bool original_pair = out->stages.size() == 2 && !quad_stage &&
+                               !out->stages[0].limited && !out->stages[1].limited &&
+                               !out->stages[0].translated().replaced && !out->stages[1].translated().replaced;
+    // Both stages are one cache identity, including the root and the quad
+    // variant's graphics state. A skipped warmup must not try the original.
+    enum class PairResult { Made, Skipped, Retry };
+    const auto try_pair = [&](const std::array<std::span<const u8>, 2>& pair) {
+      const auto key = blobs::name("mesh triangles", root_blob, pair, state);
+      ID3D12PipelineState* specialized = nullptr;
+      const auto hr = acquire(key, &specialized, [&] {
+        return mesh_pipeline(device, root, {pair[0].data(), pair[0].size()}, {pair[1].data(), pair[1].size()},
+                             *g, sample_mask, depth_bounds, key, &specialized);
+      });
+      if (hr >= 0 && specialized != nullptr) {
+        out->pso = specialized;
+        if (!reused) name_host(out->pso, shaders);
+        out->mesh = true;
+        LARP_LOG(Trace, "gpu", "linked mesh pipeline made", log_arg("shaders", shaders_text));
+        return PairResult::Made;
+      }
+      if (specialized != nullptr) specialized->Release();
+      if (blobs::passed_over()) return PairResult::Skipped;
+      LARP_LOG(Warn, "gpu", "linked mesh pipeline refused, retrying original", log_arg("shaders", shaders_text));
+      return PairResult::Retry;
+    };
+    // Prefer an explicitly supplied pair for its exact original identity.
+    bool tried_pair = false;
     static const auto folder = detail::env("LARP_MESH_LINK_DIR");
-    if (folder && !folder->empty() && !quad && out->stages.size() == 2 &&
-        !out->stages[0].limited && !out->stages[1].limited &&
-        !out->stages[0].translated().replaced && !out->stages[1].translated().replaced) {
+    if (original_pair && !quad && folder && !folder->empty()) {
       const auto id = mesh_pair::identity(code_bytes(0), code_bytes(1));
       if (auto file = MappedFile::open_read(Path(*folder) / mesh_pair::filename(id))) {
         if (const auto pair = mesh_pair::decode(file->bytes(), id)) {
-          const auto& [ms, ps] = *pair;
-          const auto key = blobs::name("mesh triangles", root_blob, *pair, state);
-          ID3D12PipelineState* specialized = nullptr;
-          const auto hr = acquire(key, &specialized, [&] {
-            return mesh_pipeline(device, root, {ms.data(), ms.size()}, {ps.data(), ps.size()},
-                                 *g, sample_mask, depth_bounds, key, &specialized);
-          });
-          if (hr >= 0 && specialized != nullptr) {
-            out->pso = specialized;
-            if (!reused) name_host(out->pso, shaders);
-            out->mesh = true;
-            LARP_LOG(Trace, "gpu", "linked mesh pipeline made", log_arg("shaders", shaders_text));
-            return out;
-          }
-          if (specialized != nullptr) specialized->Release();
-          if (blobs::passed_over()) return nullptr;
-          LARP_LOG(Warn, "gpu", "linked mesh pipeline refused, retrying original", log_arg("shaders", shaders_text));
+          tried_pair = true;
+          const auto result = try_pair(*pair);
+          if (result == PairResult::Made) return out;
+          if (result == PairResult::Skipped) return nullptr;
         }
+      }
+    }
+    // A generic mesh can exceed 32 KiB even at the lane count. Specialize
+    // only for this real pixel shader and its actual sample-mask variant.
+    if (original_pair && !tried_pair && out->stages[0].translated().oversized_mesh) {
+      const Stage& ms = out->stages[0];
+      const Stage& ps = out->stages[1];
+      if (const auto fitted = mesh_pair::fit(ms.shader->container(), ps.shader->container(), ps.quad,
+                                             ms.translated().host, ps.translated().host)) {
+        const auto result = try_pair({fitted->mesh, fitted->pixel});
+        if (result == PairResult::Made) return out;
+        if (result == PairResult::Skipped) return nullptr;
       }
     }
     // "triangles": the stream names its topology (mesh_pipeline).

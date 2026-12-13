@@ -126,13 +126,14 @@ int run(int argc, char** argv) {
   const bool native = (argc == 6 || argc == 7) && std::string_view(argv[5]) == "--native-f16";
   const int index_args = argc - (native ? 1 : 0);
   const bool columns = argc == 9 && std::string_view(argv[5]) == "--link-columns";
-  const bool link = columns || (argc == 9 && std::string_view(argv[5]) == "--link");
+  const bool link_quad = argc == 9 && std::string_view(argv[5]) == "--link-quad";
+  const bool link = columns || link_quad || (argc == 9 && std::string_view(argv[5]) == "--link");
   const bool quad = argc > 5 && std::string_view(argv[5]) == "--replay-quad";
   const bool replay = link || quad || (argc > 5 && std::string_view(argv[5]) == "--replay");
   std::vector<u8> mesh, pixel;
   if ((replay && argc < 8) || (!replay && index_args != 5 && index_args != 6)) {
     std::cerr << "usage: shader_index [--vendor=amd|nvidia|intel|other] CACHE VIEW_COUNT TITLE_END WAVE_LANES [--native-f16] [SOURCE_OVERLAY]\n"
-                 "       shader_index [--vendor=amd|nvidia|intel|other] CACHE VIEW_COUNT TITLE_END WAVE_LANES (--replay[-quad] NEW_DIR HASH ... | --link[-columns] NEW_DIR MESH PIXEL)\n";
+                 "       shader_index [--vendor=amd|nvidia|intel|other] CACHE VIEW_COUNT TITLE_END WAVE_LANES (--replay[-quad] NEW_DIR HASH ... | --link[-columns|-quad] NEW_DIR MESH PIXEL)\n";
     return 2;
   }
   const fs::path dir(argv[1]);
@@ -168,7 +169,7 @@ int run(int argc, char** argv) {
       if (link) {
         (name == argv[7] ? mesh : pixel) = bytes;
         if (!wanted.empty()) continue;
-        auto linked = em::link_mesh(mesh, pixel, columns);
+        auto linked = em::link_mesh(mesh, pixel, columns, link_quad);
         if (!linked) return 10;
         const auto save = [&](const char* file, const auto& code) {
           std::ofstream out(fs::path(argv[6]) / file, std::ios::binary);
@@ -178,8 +179,9 @@ int run(int argc, char** argv) {
         };
         if (!save("mesh.dxil", linked->mesh.dxil) || !save("pixel.dxil", linked->pixel.dxil)) return 9;
         auto ms = em::translate(mesh);
-        auto ps = em::translate(pixel);
-        if (!ms || !ps) return 11;
+        auto ps = link_quad ? em::translate_quad_masked(pixel) : em::translate(pixel);
+        if (!ms || !ps || (link_quad && !quad_pixel(ps->stage, ps->user_data))) return 11;
+        if (em::declared_mesh_bytes(linked->mesh.dxil).value_or(~u64{0}) > em::container::kMeshOutputLimit) return 11;
         const auto id = gpu::mesh_pair::identity(ms->dxil, ps->dxil);
         const auto pair = gpu::mesh_pair::encode(id, linked->mesh.dxil, linked->pixel.dxil);
         ms->dxil.clear();

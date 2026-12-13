@@ -73,6 +73,7 @@
 #include "larp/gpu/list.h"
 #include "larp/gpu/memory.h"
 #include "larp/gpu/meter_wiring.h"
+#include "larp/gpu/mesh_pair.h"
 #include "larp/gpu/mips.h"
 #include "larp/gpu/mvfg.h"
 #include "larp/gpu/neo_blobs.h"
@@ -112,6 +113,7 @@
 #include "larp/gpu/made.h"
 #include "larp/hle/gpu_hooks.h"
 #include "larp/shader/emit/emit.h"
+#include "larp/shader/emit/mesh_link.h"
 #include "larp/shader/emit/rect.h"
 #include "larp/shader/emit/shader.h"
 #include "larp/shader/emit/sites.h"
@@ -198,6 +200,29 @@ mips::Destination destination_of(hle::MipDestination into) {
 }
 
 }  // namespace
+
+std::optional<mesh_pair::Fitted> mesh_pair::fit(Bytes mesh, Bytes pixel, bool quad,
+                                                  const HostShader& ms, const HostShader& ps) {
+  if (ms.stage != shader::HwStage::Ms || ps.stage != shader::HwStage::Ps || mesh.empty() || pixel.empty())
+    return std::nullopt;
+  // Omit only whole fields whose matching pixel declaration has no reads.
+  // Never pack columns or change group size for this compatibility path.
+  auto pair = em::link_mesh(mesh, pixel, false, quad);
+  if (!pair || !pair->removed) return std::nullopt;
+  const auto bytes = em::declared_mesh_bytes(pair->mesh.dxil);
+  if (!bytes || *bytes > em::container::kMeshOutputLimit) return std::nullopt;
+  Fitted out{std::exchange(pair->mesh.dxil, std::vector<u8>{}), std::exchange(pair->pixel.dxil, std::vector<u8>{}),
+             pair->removed};
+  // Compare every binding exactly as the host sees it, including dynamic
+  // table views, static samplers, user data and the variant's quad word.
+  const auto same = [](const HostShader& original, const em::HostShader& candidate) {
+    HostShader live = original;
+    live.dxil.clear();
+    return live == as_kept(candidate);
+  };
+  if (!same(ms, pair->mesh) || !same(ps, pair->pixel)) return std::nullopt;
+  return out;
+}
 
 bool cpp_gpu_selected() noexcept {
   const char* v = std::getenv("LARP_GPU");  // NOLINT(concurrency-mt-unsafe): read before any thread of the layer

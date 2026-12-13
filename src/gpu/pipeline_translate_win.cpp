@@ -13,6 +13,7 @@
 #include "larp/gpu/shader_cache.h"
 #include "larp/shader/dxbc.h"
 #include "larp/shader/emit/emit.h"
+#include "larp/shader/emit/mesh_link.h"
 #include "larp/shader/gfx10.h"
 
 namespace larp::gpu::pipeline {
@@ -206,6 +207,10 @@ const Translated* Shader::translated() const {
       hooks.replace_untranslated(hash, stage);
     }
     if (done) {
+      if (stage == "mesh" && !done->replaced && shader::emit::translation_options().sdk_layout) {
+        const auto bytes = shader::emit::declared_mesh_bytes(done->host.dxil);
+        done->oversized_mesh = bytes && *bytes > shader::emit::container::kMeshOutputLimit;
+      }
       if (hooks.halves_translated != nullptr) hooks.halves_translated(hash, stage, done->host);
       g_kept_translations.fetch_add(1, std::memory_order_relaxed);
       g_kept_translation_bytes.fetch_add(done->host.dxil.size(), std::memory_order_relaxed);

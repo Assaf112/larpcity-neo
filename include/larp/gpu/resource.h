@@ -408,6 +408,24 @@ enum class Creation : u8 {
 
 // Whether `self` is one of our resources (a pointer the title hands back).
 [[nodiscard]] bool is_resource(This self) noexcept;
+
+// A short-lived reference to the exact registered texture object supplied by
+// the title. Its backing memory, including a shared alias, is never a key.
+class TextureHold {
+ public:
+  explicit TextureHold(usize candidate);
+  TextureHold(const TextureHold&) = delete;
+  TextureHold& operator=(const TextureHold&) = delete;
+  ~TextureHold();
+
+  [[nodiscard]] explicit operator bool() const noexcept { return self_ != nullptr; }
+  // Drop the hold. False if no other reference remained at the drop.
+  [[nodiscard]] bool release();
+
+ private:
+  This self_ = nullptr;
+};
+
 // How `self` (a texture) came to be.
 [[nodiscard]] Creation creation(This self);
 // Whether `self` takes its contents from the title's texture events.

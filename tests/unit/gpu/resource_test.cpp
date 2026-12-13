@@ -496,6 +496,54 @@ TEST(gpu_resource_committed_and_the_title_allocator) {
   rs::set_resource_hooks({});
 }
 
+TEST(gpu_resource_water_target_hold_checks_identity_and_lifetime) {
+  struct Restore {
+    rs::ResourceHooks saved = rs::resource_hooks();
+    ~Restore() { rs::set_resource_hooks(saved); }
+  } restore;
+  static usize forgotten;
+  forgotten = 0;
+  rs::ResourceHooks hooks{};
+  hooks.copyback_buffers_forget = [](usize id) {
+    forgotten = id;
+    CHECK(!rs::TextureHold(id));
+  };
+  rs::set_resource_hooks(hooks);
+
+  const usize memory = reinterpret_cast<usize>(title_memory(3));
+  const D1 desc(tex2d(64, 64, 28, 1, 4));
+  ob::This texture = nullptr;
+  const auto made = rs::create_at_address(nullptr, memory, desc, 0, nullptr, &rs::kResourceIids[0], &texture);
+  REQUIRE(made == ob::kOk && texture != nullptr);
+  const usize id = reinterpret_cast<usize>(texture);
+  ob::Object foreign(texture->table());
+  foreign.refs.store(1);
+  CHECK(rs::is_resource(&foreign));
+  CHECK(!rs::TextureHold(reinterpret_cast<usize>(&foreign)));
+  CHECK(!rs::TextureHold(0));
+  CHECK(!rs::TextureHold(1));
+  CHECK(!rs::TextureHold(memory));
+  CHECK(texture->refs.load() == 1);
+  {
+    rs::TextureHold hold(id);
+    CHECK(hold && texture->refs.load() == 2);
+    CHECK(hold.release());
+    CHECK(!hold);
+  }
+  CHECK(texture->refs.load() == 1);
+  {
+    rs::TextureHold automatic(id);
+    CHECK(automatic && texture->refs.load() == 2);
+  }
+  CHECK(texture->refs.load() == 1);
+  rs::TextureHold during_setup(id);
+  CHECK(drop(texture) == 1);
+  CHECK(forgotten == 0);
+  CHECK(!during_setup.release());
+  CHECK(forgotten == id);
+  CHECK(!rs::TextureHold(id));
+}
+
 TEST(gpu_resource_at_addresses_and_placed_views) {
   const ob::This dev = gpu::device::device();
   auto hooks = seeing();

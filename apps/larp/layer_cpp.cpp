@@ -38,6 +38,7 @@
 #include "larp/gpu/pipeline.h"
 #include "larp/gpu/planes.h"
 #include "larp/gpu/reflex.h"
+#include "larp/gpu/resource.h"
 #include "larp/gpu/rootsize.h"
 #include "larp/gpu/sharpen.h"
 #include "larp/gpu/slfg.h"
@@ -384,6 +385,19 @@ bool copyback_texture_buffer(uintptr_t resource, uint8_t which, uintptr_t* out, 
                              size_t* err_len) {
   using gpu::copyback::Case;
   const Case c = which < 4 ? static_cast<Case>(which) : Case::ReadMap;
+  if (c == Case::WaterTarget) {
+    // Validate before even a cache hit. Keep the object alive through the
+    // lookup, host copy and registration, without holding a table lock.
+    gpu::resource::TextureHold hold(resource);
+    if (!hold)
+      return give_address(std::unexpected("the water target resource is not a live layer texture"), out, err, cap,
+                          err_len);
+    auto result = gpu::copyback::texture_buffer(resource, c);
+    // The final reference would forget the buffer we just made.
+    if (!hold.release() && result)
+      result = std::unexpected("the water target resource was released during readback setup");
+    return give_address(result, out, err, cap, err_len);
+  }
   return give_address(gpu::copyback::texture_buffer(resource, c), out, err, cap, err_len);
 }
 bool copyback_card_written(uintptr_t resource) { return gpu::copyback::card_written(resource); }

@@ -1615,6 +1615,32 @@ Hresult create_placed(This, This heap, u64 offset, const ResourceDesc* pdesc, u3
 
 bool is_resource(This self) noexcept { return self != nullptr && self->table() == kResourceFunctions.data(); }
 
+TextureHold::TextureHold(usize candidate) {
+  Tables& t = tables();
+  std::lock_guard lock(t.textures_mu);
+  // Release removes the texture under this lock before freeing its header.
+  // An unknown title value must never be dereferenced, even to read a table.
+  if (!t.textures.contains(candidate)) return;
+  const This self = as_this(candidate);
+  if (!is_resource(self)) return;
+  // Never resurrect an object between its last Release and removal, or
+  // acquire one still waiting for its first reference in hand_out_resource.
+  auto& refs = const_cast<object::Object*>(self)->refs;
+  u32 n = refs.load(std::memory_order_acquire);
+  while (n != 0 && n != std::numeric_limits<u32>::max()) {
+    if (refs.compare_exchange_weak(n, n + 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      self_ = self;
+      return;
+    }
+  }
+}
+
+TextureHold::~TextureHold() { (void)release(); }
+
+bool TextureHold::release() {
+  return self_ != nullptr && resource_release(std::exchange(self_, nullptr)) != 0;
+}
+
 Creation creation(This self) {
   const Resource& r = res(self);
   switch (r.backing.kind) {

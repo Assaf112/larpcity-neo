@@ -512,7 +512,11 @@ TEST(emit_rules_amd_integer_call_isolation) {
   using Vendor = em::HostVendor;
   struct Restore {
     Vendor vendor = em::host_vendor();
-    ~Restore() { em::set_host_vendor(vendor); }
+    u32 max_wave = em::host_max_wave();
+    ~Restore() {
+      em::set_host_vendor(vendor);
+      em::set_host_max_wave(max_wave);
+    }
   } restore;
 
   // Both copies of the clamp feed the output. Use the same merge walk
@@ -540,12 +544,21 @@ TEST(emit_rules_amd_integer_call_isolation) {
   const auto merged = build(affected, false, false);
   const auto separate = build(affected, true, false);
   REQUIRE(merged && separate && merged != separate);
-  for (const Vendor vendor : {Vendor::Other, Vendor::Amd, Vendor::Nvidia, Vendor::Intel, Vendor::Amd}) {
+  struct Adapter {
+    Vendor vendor;
+    u32 max_wave;
+  };
+  constexpr Adapter cases[] = {
+      {Vendor::Other, 64}, {Vendor::Amd, 0},     {Vendor::Nvidia, 32}, {Vendor::Nvidia, 64},
+      {Vendor::Nvidia, 0}, {Vendor::Intel, 64}, {Vendor::Nvidia, 128}, {Vendor::Amd, 64},
+  };
+  for (const auto [vendor, lanes] : cases) {
     em::set_host_vendor(vendor);
+    em::set_host_max_wave(lanes);
 #ifdef LARP_CPP_AMD
     constexpr bool keep = true;
 #else
-    const bool keep = vendor == Vendor::Amd;
+    const bool keep = vendor == Vendor::Amd || (vendor == Vendor::Nvidia && lanes == 64);
 #endif
     std::vector<u64> tags;
     const auto key = digest(affected, &program, true, &tags);

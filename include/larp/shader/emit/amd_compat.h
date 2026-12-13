@@ -12,9 +12,10 @@ inline bool keep_integer_calls(u64 program) noexcept {
   // Keep the AMD package protected even before an adapter is known.
   return true;
 #else
-  // A generic build can select an AMD adapter, including an offline
-  // translation with shader_index --vendor=amd.
-  return host_amd();
+  // A generic build may select AMD or encounter an adapter reporting
+  // NVIDIA with a 64-lane maximum. Keep this decision in step with the
+  // capability check used for SDK layout, even with an explicit layout.
+  return host_amd() || nvidia_wave64(host_vendor(), host_max_wave());
 #endif
 }
 

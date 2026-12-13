@@ -363,6 +363,57 @@ TEST(release_controls_text_and_key_names) {
   }
 }
 
+// A whole controls file pasted with Unicode white space round each key, value and list item binds the same keys
+// as the file typed with ASCII spaces, in UTF-8 and in UTF-16, and each binding's text is kept as written: only
+// the white space at its ends goes, and a key's name read back is the name written.
+TEST(release_controls_pasted_white_space_binds_as_typed) {
+  // A missing key reads as no text, so a failed check is reported rather than thrown.
+  const auto value = [](const controls::Entries& e, std::string_view key) {
+    const auto it = e.find(key);
+    return it == e.end() ? std::string("<missing>") : it->second;
+  };
+  const std::string_view typed =
+      "sprint = X\njump = Space\nmove_up = W, Up\nshoot_key = MOUSE1\naim_key = RMB\nwalk = G\nhorn = Num5\n";
+  // U+00A0 no-break space, U+3000 ideographic space, U+202F narrow no-break space.
+  const std::string_view pasted =
+      "\xC2\xA0sprint\xC2\xA0=\xC2\xA0X\xC2\xA0\n"
+      "\xE3\x80\x80jump =\xE3\x80\x80Space\xE3\x80\x80\n"
+      "move_up =\xC2\xA0W, Up\xE2\x80\xAF\n"
+      "shoot_key\xE2\x80\xAF=\xE2\x80\xAFMOUSE1\n"
+      "aim_key = RMB\xC2\xA0; right button\n"
+      "walk = G\xE3\x80\x80\n"
+      "horn =\xC2\xA0Num5\n";
+  const controls::Entries as_typed = controls::parse_ini(typed);
+  const controls::Entries as_pasted = controls::parse_ini(pasted);
+  CHECK(as_pasted == as_typed);
+  CHECK(as_typed.size() == 7 && value(as_typed, "move_up") == "W, Up");
+  const controls::Keys keys = controls::build(as_typed);
+  CHECK(controls::build(as_pasted) == keys);
+  CHECK(keys != controls::build({}));
+  CHECK(keys.move_up == std::vector<u8>({'W', 0x26}) && keys.walk == std::vector<u8>({'G'}));
+  CHECK(keys.right_trigger == 0x01 && keys.left_trigger == 0x02);
+  // The same file in UTF-16 (no-break spaces, as a UTF-16 editor saves them).
+  std::vector<u8> wide = {0xFF, 0xFE};
+  for (const char16_t c : std::u16string_view(u"\u00A0sprint\u00A0=\u00A0X\u00A0\r\nmove_up = W,\u00A0Up\u00A0\r\n")) {
+    wide.push_back(static_cast<u8>(c & 0xFF));
+    wide.push_back(static_cast<u8>(c >> 8));
+  }
+  const controls::Entries from_wide = controls::parse_ini(controls::decode(wide));
+  CHECK(from_wide.size() == 2 && value(from_wide, "sprint") == "X" && value(from_wide, "move_up") == "W,\xC2\xA0Up");
+  CHECK(controls::build(from_wide).move_up == keys.move_up);
+  // Each key named reads back by the name the log gives it as the same key.
+  for (const auto& entry : as_pasted) {
+    if (const auto vk = controls::parse_vk(entry.second)) CHECK(controls::parse_vk(controls::vk_name(*vk)) == vk);
+  }
+  // White space inside a value is kept as written; a list item's own ends are trimmed when it is read, so
+  // `W,<NBSP>Up` binds the keys `W, Up` binds. `Left<NBSP>Ctrl` is not `LeftCtrl`, and stays as written.
+  const controls::Entries listed = controls::parse_ini("move_up = W,\xC2\xA0Up\n");
+  CHECK(value(listed, "move_up") == "W,\xC2\xA0Up");
+  CHECK(controls::build(listed).move_up == keys.move_up);
+  const controls::Entries inner = controls::parse_ini("crouch = Left\xC2\xA0" "Ctrl\n");
+  CHECK(value(inner, "crouch") == "Left\xC2\xA0" "Ctrl");
+}
+
 TEST(release_controls_built_in_defaults) {
   const controls::Keys k = controls::build({});
   CHECK(bits_of(k.buttons, 0x1B) == gi::MENU && bits_of(k.buttons, 'P') == gi::MENU);

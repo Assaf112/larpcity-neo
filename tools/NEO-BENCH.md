@@ -97,6 +97,7 @@ Neo writes a final image named `frame-N.png` for each captured frame. Select the
 
 ```
 python tools/neo_target_check.py before --presented --compare after --json
+python tools/neo_target_check.py before --presented --sequence --json
 ```
 
 Use `--presented` for the final RGB images. Neo samples every other row and column. The reported sizes are the saved image sizes. A match cannot rule out changes between sampled pixels. This mode ignores per-pass dumps and treats magenta and cyan as ordinary colours.
@@ -108,6 +109,13 @@ Neo's C++ layer does not write target dumps yet (`include/larp/gpu/capture.h` sa
 ```
 python tools/neo_target_check.py <folder> [--frame N] [--json]
 python tools/neo_target_check.py <folder> --compare <folder2>
+python tools/neo_target_check.py <folder> --sequence [--json]
 ```
 
 The first form lists solid or black targets (info), NaN or infinity markers in float formats (error) and blocky noise (warning). A flag marks a target to look at and does not prove a fault. The second form matches targets of the same frame by index, size and format and names the first one whose PSNR or maximum difference passes `--psnr` or `--max-diff`. Compare captures made with the same settings, since scaling is per target. `--help` lists the thresholds.
+
+Use `--sequence` on at least three consecutive frames from one capture. Runs split at gaps. The report counts targets in shorter runs as `skipped_targets` and raises an error if no run qualifies. A target is identified by resource, size and format even if its index changes. Ambiguous duplicates in one frame are rejected. A reused resource address can represent a different pass.
+
+Each step reports the mean absolute difference across RGB channels and PSNR. A step with mean above 8 and PSNR below 30 dB triggers a `flicker` warning if its mean exceeds four times the run median. Two consecutive steps above the same absolute thresholds also trigger a warning if the outer frames differ by less than one quarter of the smaller step. The middle frames of these returns appear in `return_frames`. A scene cut, camera movement or changing float scale can trigger a warning. Compare matching frames separately to judge a regression.
+
+`static` means every saved RGB frame matched. `nan-flicker` indicates intermittent marker colours in float targets. Format 53 is excluded from marker checks because cleared 16-bit depth can look like a half-float NaN. Format 54 retains those checks.

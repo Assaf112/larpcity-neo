@@ -28,6 +28,7 @@ The changes below are on `main`. The Test 12 downloads above are unchanged.
 | --- | --- | --- |
 | Memory reports | Count refusals separately for the streaming budget and arena space, and calculate per-minute rates only for timed reports. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#402](https://github.com/larpcity/larpcity-neo/pull/402) |
 | Startup timing | Measure pipeline startup across midnight and UTC offsets, and flag unusable timestamps as unknown. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#404](https://github.com/larpcity/larpcity-neo/pull/404) |
+| GPU diagnostics | Report device loss, removal codes, diagnostic availability and subsequent pipeline errors. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#403](https://github.com/larpcity/larpcity-neo/pull/403) |
 | Descriptor staging | Let readers share cached views and avoid updating the range index for views without tracked memory ranges. | [leixner](https://github.com/leixner) [#399](https://github.com/larpcity/larpcity-neo/pull/399) |
 | Draw bindings | Avoid copying resource references when a constant buffer only needs a GPU address. Use the installed callback for each command list query. | [leixner](https://github.com/leixner) [#400](https://github.com/larpcity/larpcity-neo/pull/400) |
 | Draw tables | Reuse lookups for descriptor tables, buffer views and constants while bounding retained storage. | [leixner](https://github.com/leixner) [#395](https://github.com/larpcity/larpcity-neo/pull/395) |

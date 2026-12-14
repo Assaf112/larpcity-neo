@@ -5,6 +5,8 @@
 #include <d3d12.h>
 
 #include <array>
+#include <atomic>
+#include <barrier>
 #include <cstdio>
 #include <memory>
 #include <optional>
@@ -74,7 +76,7 @@ void check_retired_views(const dh::Shifts* shifts, const u32* card) {
   host_hooks.shadow_buffer = [](const void*) { return g_buffer; };
   host_hooks.shadow_host_shape = [](const void*, u64* width, u32* flags) { *width = 4096, *flags = 0; };
   dh::set_host_hooks(host_hooks);
-  static u64 told = 1;
+  static std::atomic<u64> told{1};
   st::StageHooks hooks;
   hooks.host_retire_release = [](dh::Kept) { ++g_retired; };
   hooks.regions_told = [] { return ++told; };
@@ -131,6 +133,50 @@ void check_retired_views(const dh::Shifts* shifts, const u32* card) {
     CK(card[old] == 0 && card[fresh] == 4);
     CK(g_retired == count + 1 && st::detail::slots_now().back == back + 1);
     dh::write_shift(shifts, fresh, 0);
+  }
+
+  // Force the shared fallback by removing the carried entry and using an
+  // address outside the per-frame heap. All readers must see one replacement.
+  {
+    constexpr u32 address = 0x5000'9000;
+    const auto original = record_at(address);
+    const ds::Record record{original.i, original.generation, {}};
+    RQ(!st::detail::carried_entry(record));
+    st::Live live;
+    live.begin();
+    const auto first = st::take(record, live);
+    RQ(first.taken && first.kind == st::Got::Kind::Staged);
+    const u32 old = first.taken->index();
+    dh::write_shift(shifts, old, 8);
+    std::array<std::thread, 4> readers;
+    std::array<std::optional<u32>, 4> next{};
+    std::atomic<bool> valid{true};
+    std::barrier sync(5);
+    for (usize i = 0; i < readers.size(); ++i) {
+      readers[i] = std::thread([&, i] {
+        for (int j = 0; j < 64; ++j) {
+          const auto hit = st::find(record, live);
+          if (!hit || hit->index() != old) valid.store(false);
+        }
+        sync.arrive_and_wait();
+        sync.arrive_and_wait();
+        const auto made = st::take(record, live);
+        if (made.taken) next[i] = made.taken->index();
+        for (int j = 0; j < 64; ++j) {
+          const auto hit = st::find(record, live);
+          if (!hit || hit->index() != next[i]) valid.store(false);
+        }
+      });
+    }
+    sync.arrive_and_wait();
+    st::changed(address, address + 64);
+    sync.arrive_and_wait();
+    for (auto& reader : readers) reader.join();
+    CK(valid.load());
+    for (const auto& index : next) CK(index && *index != old && index == next[0]);
+    CK(card[old] == 8);
+    live.end();
+    CK(card[old] == 0);
   }
 
   // A short-lived worker can take a whole block for one view. Its spare

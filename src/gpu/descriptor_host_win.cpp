@@ -1145,14 +1145,15 @@ std::optional<std::pair<u64, u64>> buffer_range(const View& v) {
   return view_bytes(base, desc.Buffer.FirstElement, desc.Buffer.NumElements, element);
 }
 
-std::optional<std::pair<u64, u64>> buffer_extent(const View& v) {
+static std::optional<std::pair<u64, u64>> buffer_extent_with(
+    const View& v, const std::optional<std::pair<u64, u64>>& precomputed_range) {
   const auto saturating_add = [](u64 a, u64 b) { return a > std::numeric_limits<u64>::max() - b ? ~u64{0} : a + b; };
   if (const auto* const p = std::get_if<Placed>(&v)) {
     if (p->resource[0] != kBuffer) return std::nullopt;
     // The resource description's width, cut to the buffer it pads (shadow::view_extent).
     const u64 base = address_of(p->desc);
     const u64 width = u64{p->resource[4]} | u64{p->resource[5]} << 32;
-    const auto read = buffer_range(v);
+    const auto read = precomputed_range ? precomputed_range : buffer_range(v);
     const u64 read_end = read ? saturating_add(read->first, read->second) : saturating_add(base, width);
     const auto f = hooks().shadow_view_extent;
     return std::pair<u64, u64>(base, f != nullptr ? f(base, width, read_end) : width);
@@ -1169,12 +1170,14 @@ std::optional<std::pair<u64, u64>> buffer_extent(const View& v) {
   return std::pair<u64, u64>(reinterpret_cast<u64>(bytes->first), bytes->second);
 }
 
+std::optional<std::pair<u64, u64>> buffer_extent(const View& v) { return buffer_extent_with(v, std::nullopt); }
+
 std::optional<Watched> buffer_copy_watched(const View& v) {
   const auto saturating_add = [](u64 a, u64 b) { return a > std::numeric_limits<u64>::max() - b ? ~u64{0} : a + b; };
   const auto range = buffer_range(v);
   if (!range || range->second == 0) return std::nullopt;
   const auto [address, len] = *range;
-  const auto extent = buffer_extent(v);
+  const auto extent = buffer_extent_with(v, range);
   const u64 range_end = saturating_add(address, len);
   Watched w;
   w.watch = extent ? std::pair<u64, u64>(std::min(extent->first, address),

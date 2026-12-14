@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "check.h"
+#include "larp/gpu/cardmem.h"
 #include "larp/gpu/heaps.h"
 #include "larp/gpu/residency.h"
 
@@ -153,6 +154,42 @@ TEST(gpu_heaps_reuse_space_returned_during_growth) {
   hp::detail::reset();
   CHECK(g_alive == 0);
   hp::set_heaps_hooks(before);
+}
+
+TEST(gpu_heaps_optional_copy_checks_the_block_and_preserves_normal_growth) {
+  namespace cm = larp::gpu::cardmem;
+  const auto before = cm::cardmem_hooks();
+  const auto heaps = hp::heaps_hooks();
+  static u64 used;
+  constexpr u64 budget = 8ull << 30;
+  cm::CardmemHooks hooks;
+  hooks.host_initialized = [] { return true; };
+  hooks.host_video_memory = [](std::array<u64, 4>* out) {
+    *out = {budget, used, 0, 0};
+    return true;
+  };
+  cm::set_cardmem_hooks(hooks);
+  hp::detail::reset();
+  hp::detail::set_make_heap(&make_fake);
+  hp::set_heaps_hooks({});
+  g_made = 0;
+  g_refuse = true;
+  // The requested 64 KiB would fit, but even the smallest new block would not.
+  used = cm::detail::figures_of(budget, 0, 0).target() - kTile;
+  cm::detail::reset();
+  CHECK(!hp::upload_copy(nullptr, 1, kTile) && g_made == 0);
+  used = 0;
+  cm::detail::reset();
+  CHECK(!hp::upload_copy(nullptr, 1, 0) && !hp::upload_copy(nullptr, 1, kTile - 1));
+  CHECK(!hp::upload_copy(nullptr, 1, hp::kMost + kTile) && g_made == 0);
+  CHECK(!hp::upload_copy(nullptr, 1, kTile) && g_made == 1);
+  g_refuse = false;
+  CHECK(hp::tiles(nullptr, hp::Kind::Card, 1, kTile).has_value() && g_made == 2);
+  hp::detail::reset();
+  hp::detail::set_make_heap(nullptr);
+  hp::set_heaps_hooks(heaps);
+  cm::set_cardmem_hooks(before);
+  cm::detail::reset();
 }
 
 TEST(gpu_heaps_failed_placement_and_attachment_return_the_range) {

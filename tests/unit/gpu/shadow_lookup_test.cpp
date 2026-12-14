@@ -3,6 +3,7 @@
 // against the Rust's lines.
 #include "larp/gpu/shadow_lookup.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -151,6 +152,129 @@ TEST(gpu_shadow_lookup_let_go_idle_only_what_nothing_names) {
   sh::let_go_idle();
   CK(sh::windows_alive().empty());
   CK(sh::let_go()[0] == 1 && sh::let_go()[1] == sh::kWindow);
+  done();
+}
+
+namespace {
+std::string upload_line;
+void capture_upload_line(const std::string& line) {
+  if (line.starts_with("  uploaded buffer copies since startup,")) upload_line = line;
+}
+}  // namespace
+
+TEST(gpu_shadow_lookup_upload_placement_needs_a_complete_first_write) {
+  namespace bo = larp::gpu::bufobj;
+  constexpr u64 start = 0x3900'0000, page = 65536;
+  enum class Case { Full, Padded, NoSpace, NoStaging, Neither, NoStagingCommitted, ReadFailed };
+  static Case mode;
+  static int pieces, commits, missing, writes;
+  static std::weak_ptr<void> piece;
+  for (const auto test : {Case::Full, Case::Padded, Case::NoSpace, Case::NoStaging, Case::Neither,
+                          Case::NoStagingCommitted, Case::ReadFailed}) {
+    fresh();
+    mode = test;
+    pieces = commits = missing = writes = 0;
+    piece.reset();
+    const bool padded = mode == Case::Padded;
+    const bool placed = mode != Case::NoSpace && mode != Case::NoStagingCommitted && !padded;
+    const bool staging = mode != Case::NoStaging && mode != Case::Neither && mode != Case::NoStagingCommitted;
+    const u64 length = padded ? page - 1 : page;
+    auto h = sh::lookup_hooks();
+    h.card_heap_buffer = [](u64 size) -> sh::HostRef {
+      ++pieces;
+      CK(size == page);
+      if (mode == Case::NoSpace || mode == Case::NoStagingCommitted) return {};
+      auto result = std::make_shared<int>(7);
+      piece = result;
+      return result;
+    };
+    h.uav_buffer = [](u64 size) -> sh::HostRef {
+      ++commits;
+      CK(size == page && piece.expired());
+      if (mode == Case::Neither) return {};
+      return std::make_shared<int>(2);
+    };
+    h.object_no_upload = [] { ++missing; };
+    h.say = capture_upload_line;
+    h.object_sent = [](const bo::Object& object, bool first, std::span<const u8> bytes) {
+      ++writes;
+      CK(first && object.len == bytes.size());
+      const u8 expected = mode == Case::ReadFailed ? 0 : 0x5a;
+      CK(std::ranges::all_of(bytes, [expected](u8 b) { return b == expected; }));
+    };
+    if (mode == Case::ReadFailed) h.read_title = [](u64, std::span<u8>) { return false; };
+    sh::set_lookup_hooks(h);
+    if (!staging) {
+      st::StagingHooks hooks;
+      hooks.host_upload_buffer = [](u64, ID3D12Resource**, u8**) { return false; };
+      st::set_staging_hooks(hooks);
+    }
+    {
+      const auto object = bo::Object::make(start, length, 1, 0, bo::Heap::WcHeap, false, false);
+      sh::register_object(object);
+      const auto stored = sh::find(start, 16);
+      CK(pieces == (padded ? 0 : 1));
+      CK(commits == (placed && staging ? 0 : 1));
+      CK(writes == (staging ? 1 : 0));
+      CK(missing == (staging || mode == Case::Neither ? 0 : 1));
+      CK(sh::owned_sends_waiting() == staging);
+      if (mode == Case::Neither) {
+        CK(!stored && piece.expired());
+      } else {
+        CK(stored && stored->uploaded == object && sh::find(start, 16) == stored);
+        CK(stored && *static_cast<int*>(stored->buffer.get()) == (placed && staging ? 7 : 2));
+        CK(piece.expired() == !(placed && staging));
+      }
+      const auto sends = sh::owned_sends(1);
+      CK(sends.size() == (staging ? 1u : 0u));
+      if (!sends.empty()) CK(sends[0].copy == stored && sends[0].len == length);
+      upload_line.clear();
+      sh::detail::memory_line_now();
+      if (mode == Case::Neither) {
+        CK(upload_line.empty());
+      } else if (padded) {
+        CK(upload_line.ends_with("placed 0, padded 1, fallback 0"));
+      } else if (placed && staging) {
+        CK(upload_line.ends_with("placed 1, padded 0, fallback 0"));
+      } else {
+        CK(upload_line.ends_with("placed 0, padded 0, fallback 1"));
+      }
+    }
+    done();
+    CK(piece.expired());
+  }
+}
+
+TEST(gpu_shadow_lookup_losing_upload_returns_the_unused_piece) {
+  namespace bo = larp::gpu::bufobj;
+  fresh();
+  constexpr u64 start = 0x3900'0000;
+  static int requested;
+  static std::weak_ptr<void> loser;
+  requested = 0;
+  loser.reset();
+  auto h = sh::lookup_hooks();
+  h.say = capture_upload_line;
+  h.card_heap_buffer = [](u64) -> sh::HostRef {
+    auto candidate = std::make_shared<int>(++requested);
+    if (requested == 1) {
+      loser = candidate;
+      (void)sh::find(start, 16);
+    }
+    return candidate;
+  };
+  sh::set_lookup_hooks(h);
+  {
+    sh::register_object(bo::Object::make(start, 65536, 1, 0, bo::Heap::WcHeap, false, false));
+    const auto stored = sh::find(start, 16);
+    CK(requested == 2 && loser.expired());
+    upload_line.clear();
+    sh::detail::memory_line_now();
+    CK(upload_line.ends_with("placed 1, padded 0, fallback 0"));
+    CK(stored && *static_cast<int*>(stored->buffer.get()) == 2);
+    const auto sends = sh::owned_sends(1);
+    CK(sends.size() == 1 && sends[0].copy == stored);
+  }
   done();
 }
 

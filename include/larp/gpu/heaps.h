@@ -86,6 +86,11 @@ void set_heaps_hooks(const HeapsHooks& hooks) noexcept;
 [[nodiscard]] ID3D12Resource* buffer(ID3D12Device* device, Kind kind, Pool pool, u64 size, u32 state, u32 flags,
                                      const std::source_location& caller = std::source_location::current());
 
+// A card UAV that will be completely overwritten. Reuse spare space first.
+// Optional growth must fit the card budget and cannot disable other clients.
+[[nodiscard]] ID3D12Resource* upload_copy(ID3D12Device* device, Pool pool, u64 size,
+                                         const std::source_location& caller = std::source_location::current());
+
 // A piece of a heap of ours with no buffer placed in it: memory that tiles of
 // a reserved resource are mapped to. Counted in its pool while it is held,
 // and given back when it goes: its holder lets it go only once no tile is

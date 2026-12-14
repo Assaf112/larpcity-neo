@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "larp/core/log.h"
+#include "larp/gpu/cardmem.h"
 #include "larp/gpu/object.h"
 #include "larp/gpu/residency.h"
 
@@ -139,6 +140,8 @@ struct Took {
   u64 at;
 };
 
+enum class GrowthPolicy { Normal, Optional };
+
 // A piece of `len` bytes of a heap of `kind`: the heap, its number and the
 // offset. Taken from the fullest heap with a free piece that long, first fit
 // within it; a heap is made when none has room.
@@ -149,10 +152,11 @@ struct Took {
 // is then installed under the lock, in a free number looked for again (one
 // may have been released meanwhile), with its first piece cut from it. A heap
 // is in the table only once installed, so nothing cuts from it or releases it
-// before. For split heaps, let concurrent small requests reuse a pending
+// before. For split heaps and uploads, let small requests reuse a pending
 // allocation. A timeout keeps driver callbacks from waiting indefinitely.
 // Every wakeup rechecks the table, even if the creator failed.
-std::optional<Took> take(ID3D12Device* device, Kind kind, u64 len, const std::source_location& caller) {
+std::optional<Took> take(ID3D12Device* device, Kind kind, u64 len, const std::source_location& caller,
+                         GrowthPolicy policy = GrowthPolicy::Normal) {
   Pools& all = pools();
   PoolTable& target = all.pools[static_cast<usize>(kind)];
   struct Growth {
@@ -204,7 +208,7 @@ std::optional<Took> take(ID3D12Device* device, Kind kind, u64 len, const std::so
     PoolTable& pool = target;
     if (auto piece = take_free_locked(pool)) return piece;
     if (pool.refused) return std::nullopt;
-    if (block_bytes() != kHeap) {
+    if (block_bytes() != kHeap || policy == GrowthPolicy::Optional) {
       if (pool.growing == 0) {
         pool.growing = len;
         growth.started = true;
@@ -212,20 +216,24 @@ std::optional<Took> take(ID3D12Device* device, Kind kind, u64 len, const std::so
         waited = true;
         pool.installed.wait_for(lock, std::chrono::milliseconds(8), [&] { return pool.growing == 0; });
         continue;
+      } else if (policy == GrowthPolicy::Optional) {
+        return std::nullopt;
       }
     }
     break;
   }
+  // Budget sampling enters other allocators. Never hold the pool lock here.
+  if (policy == GrowthPolicy::Optional && !cardmem::may_grow(block_bytes())) return std::nullopt;
   Com<ID3D12Heap> heap(make_heap(device, kind));
   if (heap.get() == nullptr) {
     std::lock_guard lock(all.mu);
     PoolTable& pool = all.pools[static_cast<usize>(kind)];
-    if (!pool.refused) {
+    if (policy == GrowthPolicy::Normal && !pool.refused) {
       pool.refused = true;
       LARP_LOG(Warn, "gpu", "no heap for placed buffers: buffers of this kind are committed from now on",
                log_arg("kind", static_cast<usize>(kind)));
     }
-    // A refusal still disables growth, but a piece may have come back during the call.
+    // Even on failure a piece may have come back during the call.
     return take_free_locked(pool);
   }
   if (const auto f = g_made_at.load(std::memory_order_acquire)) f("heap of placed buffers", block_bytes(), caller);
@@ -384,15 +392,15 @@ HeapsHooks heaps_hooks() noexcept {
   return h;
 }
 
-ID3D12Resource* buffer(ID3D12Device* device, Kind kind, Pool pool, u64 size, u32 state, u32 flags,
-                       const std::source_location& caller) {
+static ID3D12Resource* make_buffer(ID3D12Device* device, Kind kind, Pool pool, u64 size, u32 state, u32 flags,
+                                  const std::source_location& caller, GrowthPolicy policy) {
   const u64 width = size > 1 ? size : 1;
   // Reject before rounding. Otherwise the last kStep - 1 widths wrap to a zero-byte piece.
   static_assert(kMost % kStep == 0);
   if (width > kMost) return nullptr;
   const u64 rest = width % kStep;
   const u64 len = rest == 0 ? width : width + (kStep - rest);
-  const std::optional<Took> took = take(device, kind, len, caller);
+  const std::optional<Took> took = take(device, kind, len, caller, policy);
   if (!took) return nullptr;
   D3D12_RESOURCE_DESC desc{};
   desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -436,6 +444,17 @@ ID3D12Resource* buffer(ID3D12Device* device, Kind kind, Pool pool, u64 size, u32
   }
   piece_release(piece);
   return made;
+}
+
+ID3D12Resource* buffer(ID3D12Device* device, Kind kind, Pool pool, u64 size, u32 state, u32 flags,
+                       const std::source_location& caller) {
+  return make_buffer(device, kind, pool, size, state, flags, caller, GrowthPolicy::Normal);
+}
+
+ID3D12Resource* upload_copy(ID3D12Device* device, Pool pool, u64 size, const std::source_location& caller) {
+  if (!size || size % kStep != 0) return nullptr;
+  return make_buffer(device, Kind::Card, pool, size, D3D12_RESOURCE_STATE_COMMON,
+                     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, caller, GrowthPolicy::Optional);
 }
 
 Tiles::Tiles(Tiles&& o) noexcept

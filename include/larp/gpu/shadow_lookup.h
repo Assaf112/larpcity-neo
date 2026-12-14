@@ -49,6 +49,9 @@ struct LookupHooks {
   Made (*shared_buffer)(u64 size) = nullptr;
   // host: an unordered-access buffer in the card's memory (Host::uav_buffer).
   HostRef (*uav_buffer)(u64 size) = nullptr;
+  // A reusable piece of a card heap for a complete initial upload.
+  // It can contain old data. Return null to use committed storage.
+  HostRef (*card_heap_buffer)(u64 size) = nullptr;
   // host: one placed `lead` bytes up a heap of its own in the fed heap's pool; the heap into `heap`.
   HostRef (*uav_buffer_in_heap)(u64 size, u64 lead, HostRef* heap) = nullptr;
   // host: a buffer of memory the GPU owns, placed at `offset` of `heap` (null: committed).

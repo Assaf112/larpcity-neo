@@ -1,7 +1,39 @@
 """Regression checks for the optional offline ranker. Run from the tools directory."""
 import unittest
 
-from rank_pipelines import rank, rank_waits, snapshot
+from rank_pipelines import include_recent_states, rank, rank_waits, snapshot
+
+
+class RecentStateTest(unittest.TestCase):
+    def setUp(self):
+        self.pool = {
+            "first": ("1", "0", "mesh=1", "pixel=2"),
+            "other": ("0", "1", "vertex=1"),
+            "old": ("1", "2", "mesh=1", "pixel=2"),
+            "same_state": ("0", "3", "vertex=1"),
+            "last": ("0", "3", "mesh=1", "pixel=2"),
+            "seen_state": ("0", "1", "mesh=1", "pixel=2"),
+            "unknown": ("1", "4", "vertex=1", "pixel=2"),
+            "partial": ("0", "5", "mesh=1"),
+        }
+        self.drawn = ["first", "missing", "other"]
+
+    def test_exact_family_new_state_and_reverse_order(self):
+        self.assertEqual(include_recent_states(self.pool, self.drawn, [], 4, 4), ["last", "old"])
+        self.assertEqual(include_recent_states(self.pool, self.drawn, [], 4, 1), ["last"])
+        self.assertEqual(include_recent_states(self.pool, ["missing"], [], 4, 4), [])
+
+    def test_preserve_budget_order_and_overlap(self):
+        ranked = ["unknown", "last", "partial", "seen_state"]
+        self.assertEqual(include_recent_states(self.pool, self.drawn, ranked, 3, 1),
+                         ["last", "unknown", "partial"])
+        self.assertEqual(include_recent_states(self.pool, self.drawn, ranked, 3, 2),
+                         ["last", "old", "unknown"])
+        self.assertEqual(include_recent_states(self.pool, self.drawn, ranked, 4, 0), ranked)
+        self.assertEqual(ranked, ["unknown", "last", "partial", "seen_state"])
+        for slots in [-1, 5]:
+            with self.assertRaises(ValueError):
+                include_recent_states(self.pool, self.drawn, ranked, 4, slots)
 
 
 class WaitHistoryTest(unittest.TestCase):

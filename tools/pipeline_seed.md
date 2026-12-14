@@ -12,6 +12,18 @@ Use a fresh output file. Pass --refused-targets only when the original device's 
 
 To opt in, put the plan in the active pipelines directory as ranked-pipelines.txt and set LARP_PIPELINE_NEIGHBORS=ranked. Keep drawn retention enabled, async pipelines and quad prewarm off, and use a normal launch without preload. The runtime still enforces its commit guard. Startup time and memory use may rise. Compare the same transition on the same device and disable the mode by unsetting LARP_PIPELINE_NEIGHBORS. Keep logs and plans private.
 
+## Reserve slots for recently listed graphics states
+
+The offline model normally ranks up to 64 base pipelines and 64 mask variants. With `--recent-states 4`, up to four of those base slots go to the most recently listed eligible graphics states. Each must use an exact shader combination seen in earlier draws and a state that has never been drawn in the local history. The tool takes one key per such state, then fills the remaining slots from the model. Mask predictions stay unchanged.
+
+~~~bat
+python tools\rank_pipelines.py pipeline_index.exe "X:\snapshot\pipelines" "X:\review\ranked-pipelines.txt" --limit 64 --recent-states 4
+~~~
+
+This mode requires NumPy, scikit-learn and both draw histories. Use the same indexer settings and installation instructions as above. The slot count defaults to zero and cannot exceed `--limit`. Use `--wait-log` separately when an earlier run already identified the missing keys.
+
+Creation order is only a hint. A late entry might never be drawn and can displace another prediction. Compare equal-sized plans on a later run with the same graphics settings, cache conditions and route. Check startup duration, memory use, first-draw waits and frame times. The plan leaves draw and shader behavior unchanged.
+
 ## Import an earlier draw history
 
 Set LARP_PIPELINE_SEED to a trusted, frozen copy of your own earlier pipelines directory. Restart with the variable unset to disable import. Do not distribute profiles. No driver binaries or shader code are imported. The current cache continues to record its own draws.

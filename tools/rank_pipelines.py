@@ -66,6 +66,35 @@ def features(groups, quad, drawn, masked, counts):
     return np.column_stack(columns).astype(np.float32)
 
 
+def include_recent_states(pool, drawn, ranked, limit, slots):
+    """Reserve part of a base plan for late catalog states of known shader families."""
+    if not 0 <= slots <= limit <= 64:
+        raise ValueError("Expected 0 through limit recent states and a limit at most 64")
+    if not slots:
+        return ranked[:limit]
+    states, families = set(), set()
+    for key in drawn:
+        row = pool.get(key)
+        if row is not None:
+            states.add(row[1])
+            families.add(row[2:])
+
+    # The index follows creation order. A key can be listed before its
+    # first draw. Never use a prediction as evidence for another family.
+    recent = []
+    for key in reversed(pool):
+        row = pool[key]
+        if row[1] in states or row[2:] not in families:
+            continue
+        recent.append(key)
+        states.add(row[1])
+        if len(recent) == slots:
+            break
+    # A candidate already present costs no extra slot. Preserve the
+    # highest ranked remaining keys and the total residency limit.
+    return list(dict.fromkeys(recent + ranked))[:limit]
+
+
 def rank(pool, histories, limit):
     import numpy as np
     from sklearn.ensemble import HistGradientBoostingClassifier
@@ -185,11 +214,16 @@ def main():
     parser.add_argument("pipelines", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--limit", type=int, default=64)
-    parser.add_argument("--wait-log", type=Path, help="plan from a single earlier run's sampled graphics waits")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--wait-log", type=Path, help="plan from a single earlier run's sampled graphics waits")
+    mode.add_argument("--recent-states", type=int, default=0, metavar="N",
+                      help="reserve N base slots for late graphics states of previously drawn shader combinations")
     parser.add_argument("--refused-targets", help="pass the source device's known format refusals to pipeline_index")
     args = parser.parse_args()
     if not 1 <= args.limit <= 64:
         parser.error("Use 1 through 64 predictions per type")
+    if not 0 <= args.recent_states <= args.limit:
+        parser.error("Recent state count must be between zero and the plan limit")
     if args.output.exists():
         parser.error("Choose a new file")
     command = [args.indexer.resolve(), args.pipelines]
@@ -211,6 +245,7 @@ def main():
     else:
         masked = (args.pipelines / "quad-pipelines.txt").read_text(encoding="ascii").split()
         bases, variants = rank(pool, [drawn, masked], args.limit)
+        bases = include_recent_states(pool, drawn, bases, args.limit, args.recent_states)
     if not bases and not variants:
         parser.error("Insufficient evidence to rank unseen pipelines")
     data = "".join(f"{kind} {name}\n" for kind, names in zip("BQ", (bases, variants)) for name in names)

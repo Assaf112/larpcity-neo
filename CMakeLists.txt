@@ -549,6 +549,7 @@ larp_library(larp_hle
   src/hle/rainrange.cpp
   src/hle/settings_file.cpp
   src/hle/settings_menu.cpp
+  src/hle/modules/net.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/net_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/dsp_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/audio_win.cpp>
@@ -557,6 +558,7 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/lifecycle_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/storage_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/display_win.cpp>
+  src/hle/modules/xgamesave.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgamesave_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xstore_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgameruntime_win.cpp>

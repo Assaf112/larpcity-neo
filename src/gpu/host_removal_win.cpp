@@ -71,8 +71,7 @@ RemovalCalls real_removal_calls() noexcept {
     return l.notes;
   };
   r.pipelines_of = [](const list::HostList& l) {
-    const std::lock_guard lock(l.pipelines_mu);
-    return l.pipelines;
+    return l.pipeline_names();
   };
   r.stored = [](void* queue) { return static_cast<ID3D12InfoQueue*>(queue)->GetNumStoredMessages(); };
   r.get_message = [](void* queue, u64 i, D3D12_MESSAGE* message, usize* size) -> i32 {

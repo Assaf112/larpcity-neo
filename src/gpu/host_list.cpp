@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <format>
 
+#include "larp/core/hash.h"
 #include "larp/core/log.h"
 #include "larp/gpu/allocators.h"
 #include "larp/gpu/host_device.h"
@@ -399,8 +400,35 @@ bool HostList::skippable_after_steps() const {
 }
 
 void HostList::used_pipeline(std::string_view name) const {
+  constexpr usize linear = 8;
+  const auto hash = [](std::string_view text) {
+    return fast64(std::span<const u8>(reinterpret_cast<const u8*>(text.data()), text.size()));
+  };
   std::lock_guard lock(pipelines_mu);
-  if (!pipelines.contains(name)) pipelines.emplace(name);
+  const auto present = [&] { return std::find(pipelines.begin(), pipelines.end(), name) != pipelines.end(); };
+  // Small lists avoid the index altogether. Build it on the ninth distinct name.
+  if (pipeline_hashes.empty()) {
+    if (present()) return;
+    if (pipelines.size() < linear) {
+      pipelines.emplace_back(name);
+      return;
+    }
+    pipeline_hashes.reserve(2 * linear);
+    for (usize i = 0; i < pipelines.size(); ++i) pipeline_hashes.try_emplace(hash(pipelines[i]), i);
+  }
+  const u64 h = hash(name);
+  if (const usize* seen = pipeline_hashes.find(h)) {
+    // One entry per hash. For a collision, compare against all owned names.
+    if (pipelines[*seen] != name && !present()) pipelines.emplace_back(name);
+    return;
+  }
+  pipelines.emplace_back(name);
+  pipeline_hashes.try_emplace(h, pipelines.size() - 1);
+}
+
+std::set<std::string, std::less<>> HostList::pipeline_names() const {
+  std::lock_guard lock(pipelines_mu);
+  return {pipelines.begin(), pipelines.end()};
 }
 
 // ---- gpu-host-8b: opening, closing, release, the prelude, markers ----
@@ -584,7 +612,14 @@ void HostList::clear() const {
   pass_state.store(false, std::memory_order_relaxed);
   {
     std::lock_guard lock(pipelines_mu);
-    pipelines.clear();
+    if (pipeline_hashes.capacity() > host::kKeepBytes / (sizeof(decltype(pipeline_hashes)::Entry) + 1))
+      pipeline_hashes = {};
+    else if (!pipeline_hashes.empty())
+      pipeline_hashes.clear();
+    if (pipelines.capacity() > host::kKeepBytes / sizeof(std::string))
+      std::vector<std::string>().swap(pipelines);
+    else
+      pipelines.clear();
   }
   {
     std::lock_guard lock(card_reads_mu);

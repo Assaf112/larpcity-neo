@@ -26,6 +26,7 @@ The changes below are on `main`. The Test 12 downloads above are unchanged.
 
 | Area | Change | Contributors |
 | --- | --- | --- |
+| Pipeline diagnostics | Track pipeline names during recording and sort them only when a report needs them. Small command lists skip the hash index. | [leixner](https://github.com/leixner) [#396](https://github.com/larpcity/larpcity-neo/pull/396) |
 | Log reports | Read UTF-16 logs redirected by Windows PowerShell and preserve the original byte counts in GPU pass names. | [timorjay](https://github.com/timorjay) [#401](https://github.com/larpcity/larpcity-neo/pull/401) |
 | Command recording | Read the installed command callback once per draw command and skip a full copy of the callback table. | [leixner](https://github.com/leixner) [#397](https://github.com/larpcity/larpcity-neo/pull/397) |
 | Ray-tracing counters | On native Windows, discrete NVIDIA adapters with GPU upload support automatically try mapped video memory for counters. Shared memory remains the fallback. | Based on the mapped counter work from [leixner](https://github.com/leixner) [#223](https://github.com/larpcity/larpcity-neo/pull/223) and [mariocjun](https://github.com/mariocjun) [#346](https://github.com/larpcity/larpcity-neo/pull/346) |

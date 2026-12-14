@@ -2,6 +2,7 @@
 // and back before the close, the twins' copies (refused for a range with a stencil plane, said once; the plane's pass
 // outside the queries), the title's barrier entries and the layouts they leave. The host textures are real over a
 // stand-in resource. The Rust has no tests here. Every test puts back what it changed.
+#include "larp/core/hash.h"
 #include "larp/gpu/copyback.h"
 #include "larp/gpu/host_list.h"
 #include "larp/gpu/object.h"
@@ -333,8 +334,51 @@ TEST(gpu_host_list_stated_layouts) {
   CK(list.repeat().syncs && !list.repeat().again && list.repeat().worked);
   list.mark_hudless(7);
   CK(list.take_hudless() == 7 && list.hudless() == 0);
+  put_back();
+}
+
+TEST(gpu_host_pipeline_name_index) {
+  stand_ins();
+  ls::HostList list;
   list.used_pipeline("p");
   list.used_pipeline("p");
-  CK(list.pipelines.size() == 1);
+  list.used_pipeline("q");
+  list.used_pipeline("p");
+  std::set<std::string, std::less<>> expected{"p", "q"};
+  CK(list.pipeline_names() == expected && list.pipeline_hashes.empty());
+  for (usize i = 0; i < 6; ++i) {
+    const auto name = std::format("short-{}", i);
+    list.used_pipeline(name);
+    expected.insert(name);
+  }
+  list.used_pipeline("p");
+  CK(list.pipeline_hashes.empty());
+  for (usize i = 0; i < 300; ++i) {
+    auto name = std::format("long pipeline name with a shared prefix {}", i);
+    list.used_pipeline(name);
+    expected.insert(name);
+    name.clear();
+  }
+  for (const auto& name : expected) list.used_pipeline(name);
+  CK(list.pipeline_hashes.size() == expected.size() && list.pipeline_names() == expected);
+  const std::string other = "collision";
+  const u64 h = fast64(std::span<const u8>(reinterpret_cast<const u8*>(other.data()), other.size()));
+  list.pipeline_hashes.try_emplace(h, usize{0});
+  list.used_pipeline(other);
+  list.used_pipeline(other);
+  expected.insert(other);
+  const auto snapshot = list.pipeline_names();
+  CK(list.pipelines.size() == expected.size() && snapshot == expected);
+  list.release();
+  CK(list.pipelines.empty() && list.pipeline_hashes.empty());
+  list.used_pipeline("p");
+  CK(list.pipelines.size() == 1 && list.pipeline_hashes.empty());
+  CK(list.pipeline_names().contains("p") && snapshot == expected);
+
+  // Large one-off lists must not pin their name storage through later resets.
+  list.pipelines.reserve(ho::kKeepBytes / sizeof(std::string) + 1);
+  list.pipeline_hashes.reserve(ho::kKeepBytes / sizeof(usize));
+  list.release();
+  CK(list.pipelines.capacity() == 0 && list.pipeline_hashes.capacity() == 0);
   put_back();
 }

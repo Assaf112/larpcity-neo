@@ -10,6 +10,7 @@
 #include "larp/gpu/host_removal.h"
 
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -131,6 +132,18 @@ TEST(gpu_host_removal_keeps_partial_lists_after_many_lists_with_no_reported_prog
   ho::set_removal_calls(saved);
 }
 
+TEST(gpu_host_removal_pipeline_snapshot_is_ordered_and_independent) {
+  gpu::list::HostList list;
+  list.used_pipeline("z");
+  list.used_pipeline("a");
+  list.used_pipeline("z");
+  const auto saved = ho::real_removal_calls().pipelines_of(list);
+  list.used_pipeline("m");
+  const std::set<std::string, std::less<>> expected{"a", "z"};
+  CHECK(saved == expected);
+  CHECK(ho::real_removal_calls().pipelines_of(list).size() == 3);
+}
+
 TEST(gpu_host_removal_auxiliary_lists_identify_owners_without_borrowing_primary_notes) {
   const auto saved = ho::removal_calls();
   static const auto command = [](usize id) { return reinterpret_cast<ID3D12GraphicsCommandList*>(id); };
@@ -162,7 +175,7 @@ TEST(gpu_host_removal_auxiliary_lists_identify_owners_without_borrowing_primary_
   };
   k.pipelines_of = [](const gpu::list::HostList& run) {
     g_said.push_back("pipelines");
-    return run.pipelines;
+    return run.pipeline_names();
   };
   k.breadcrumbs = [](ID3D12Device*) -> std::expected<D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT, ho::WinError> {
     static const D3D12_AUTO_BREADCRUMB_OP ops[] = {D3D12_AUTO_BREADCRUMB_OP_SETMARKER,

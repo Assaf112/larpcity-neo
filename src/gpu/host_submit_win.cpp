@@ -127,8 +127,7 @@ SubmitCalls real_submit_calls() noexcept {
   };
   r.take_open_uses = [](const list::HostList& l) { return l.take_open_uses(); };
   r.pipelines = [](const list::HostList& l) {
-    const std::lock_guard lock(l.pipelines_mu);
-    return l.pipelines;
+    return l.pipeline_names();
   };
   r.unwatched = [](const shadow::Shadow& copy) { return copy.unwatched(); };
   r.preparing = [](u64 number) { shadow::preparing(number); };

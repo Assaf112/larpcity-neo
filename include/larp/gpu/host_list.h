@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "larp/core/base.h"
+#include "larp/core/containers/flat_map.h"
 #include "larp/gpu/barriers.h"
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/host_batch.h"
@@ -194,6 +195,8 @@ struct HostList {
   [[nodiscard]] bool skippable_after_steps() const;
   // A pipeline the list binds, for reports of slow submissions.
   void used_pipeline(std::string_view name) const;
+  // Ordered snapshot for slow submissions and removal reports.
+  [[nodiscard]] std::set<std::string, std::less<>> pipeline_names() const;
   // The list's number since its last reset; (it, the refreshes' epoch).
   [[nodiscard]] u64 id() const noexcept { return id_.load(std::memory_order_relaxed); }
   [[nodiscard]] std::pair<u64, u64> refresh_key() const noexcept {
@@ -350,7 +353,9 @@ struct HostList {
   mutable std::atomic<u64> uses_changed{0};
   mutable std::atomic<u64> texture_writes_{0};
   mutable std::mutex pipelines_mu;
-  mutable std::set<std::string, std::less<>> pipelines;
+  // Own the names until reset. Indices survive vector growth, including short strings.
+  mutable FlatMap<u64, usize> pipeline_hashes;
+  mutable std::vector<std::string> pipelines;
   mutable std::atomic<u8> repeat_{0};
   mutable std::atomic<u64> hudless_{0};
   mutable std::atomic<u64> id_{0};

@@ -115,10 +115,12 @@ TEST(gpu_host_list_fill_list_hooks) {
     ls::set_list_hooks(installed);
     CK(ls::host_commands(&list) == list.list);
   }
+  CK(gpu::draw::direct_host_list_hooks());
   ls::set_list_hooks(list_saved);
   gpu::barriers::set_barriers_hooks(barriers_saved);
   gpu::hudless::set_hudless_hooks(hudless_saved);
   gpu::draw::set_draw_hooks(draw_saved);
+  CK(!gpu::draw::direct_host_list_hooks());
   gpu::shadow::set_copy_hooks(copy_saved);
 }
 

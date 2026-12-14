@@ -64,7 +64,7 @@ Start with the largest host gaps in the report, then inspect the matching log ti
 
 ### Read the GPU gaps line
 
-The total between lists is split into four categories in milliseconds per frame. The line stays visible even when the busiest 40 entries contain no gaps.
+When the runtime logs GPU gaps, the HTML report, `summary.json` and `gpu_gaps.csv` list each queue report across the full log alongside per-queue medians. The total between lists is split into four categories in milliseconds per frame. The line stays visible even when the busiest 40 entries contain no gaps.
 
 - **Same submission** covers time between lists submitted together.
 - **Not yet sent** covers the part before the next submission. Check CPU recording, resource preparation and submission timing.

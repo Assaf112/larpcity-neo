@@ -115,6 +115,19 @@ TEST(gpu_host_list_fill_list_hooks) {
     ls::set_list_hooks(installed);
     CK(ls::host_commands(&list) == list.list);
   }
+  {
+    ls::HostList list;
+    auto mixed = d;
+    mixed.host_list_id = [](const ls::HostList*) -> u64 { return 12345; };
+    mixed.host_list_texture_writes = [](const ls::HostList*) -> u64 { return 987; };
+    gpu::draw::set_draw_hooks(mixed);
+    gpu::draw::Seen seen;
+    seen.begin(&list, 42);
+    CK(seen.list == 12345 && seen.textures == 987 && seen.refresh == list.refresh_key().second);
+    gpu::draw::set_draw_hooks(d);
+    seen.begin(&list, 42);
+    CK(seen.list == list.id() && seen.textures == list.texture_writes());
+  }
   ls::set_list_hooks(list_saved);
   gpu::barriers::set_barriers_hooks(barriers_saved);
   gpu::hudless::set_hudless_hooks(hudless_saved);

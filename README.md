@@ -26,6 +26,7 @@ The changes below are on `main`. The Test 12 downloads above are unchanged.
 
 | Area | Change | Contributors |
 | --- | --- | --- |
+| Draw bindings | Avoid copying resource references when a constant buffer only needs a GPU address. Use the installed callback for each command list query. | [leixner](https://github.com/leixner) [#400](https://github.com/larpcity/larpcity-neo/pull/400) |
 | Draw tables | Reuse lookups for descriptor tables, buffer views and constants while bounding retained storage. | [leixner](https://github.com/leixner) [#395](https://github.com/larpcity/larpcity-neo/pull/395) |
 | Command list tracking | Reuse flat lookup tables for texture and buffer references, with a limit on memory retained after reset. | [leixner](https://github.com/leixner) [#394](https://github.com/larpcity/larpcity-neo/pull/394) |
 | Command submission | Skip locks when no shadow writes are pending, reuse submission buffers and visit only active vertex slots. | [leixner](https://github.com/leixner) [#398](https://github.com/larpcity/larpcity-neo/pull/398) |

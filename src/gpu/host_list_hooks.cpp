@@ -83,16 +83,14 @@ void fill_list_hooks() noexcept {
   hudless::set_hudless_hooks(u);
 
   draw::DrawHooks d = draw::draw_hooks();
-  d.host_list_id = [](const HostList* h) { return h->id(); };
-  d.host_list_refresh_key = [](const HostList* h) { return h->refresh_key(); };
-  d.host_list_texture_writes = [](const HostList* h) { return h->texture_writes(); };
-  d.host_list_uses_key = [](const HostList* h) { return h->uses_key(); };
+  d.host_list_id = list::draw_id;
+  d.host_list_refresh_key = list::draw_refresh_key;
+  d.host_list_texture_writes = list::draw_texture_writes;
+  d.host_list_uses_key = list::draw_uses_key;
   d.host_list_holds_twin = [](const HostList* h, const std::shared_ptr<resource::Twin>& twin) { h->holds_twin(twin); };
-  d.host_list_pass_state_left = [](const HostList* h) { return h->pass_state_left(); };
+  d.host_list_pass_state_left = list::draw_pass_state_left;
   d.host_list_used_pipeline = [](const HostList* h, std::string_view name) { h->used_pipeline(name); };
-  d.host_list_note_program = [](const HostList* h, std::string (*what)(const void* context), const void* context) {
-    h->note_program(what, context);
-  };
+  d.host_list_note_program = list::draw_note_program;
   d.host_list_scratch = [](const HostList* h, u64 len) { return h->scratch(len); };
   // The buffer lent as a HostRef that releases nothing: shared_ptr's aliasing constructor over an empty one
   // points at the buffer and owns nothing, with no control block to allocate (a no-op deleter made one per

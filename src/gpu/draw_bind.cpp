@@ -15,6 +15,7 @@
 #include "larp/gpu/draw_ready.h"
 #include "larp/gpu/draw_roots.h"
 #include "larp/gpu/draw_tables.h"
+#include "larp/gpu/host_list.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/pipeline.h"
 #include "larp/shader/emit/shader.h"
@@ -40,7 +41,8 @@ struct BindReal {
     return descriptor::host::memo_scope(reinterpret_cast<usize>(list));
   }
   bool pass_state_left(const HostList* list) const {
-    return h.host_list_pass_state_left != nullptr && h.host_list_pass_state_left(list);
+    return h.host_list_pass_state_left &&
+           list::draw_query<list::draw_pass_state_left>(h.host_list_pass_state_left, list);
   }
   bool draws_by_pipeline() const { return h.cardzones_draws_by_pipeline != nullptr && h.cardzones_draws_by_pipeline(); }
   template <class F>

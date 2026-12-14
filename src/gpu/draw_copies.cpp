@@ -153,19 +153,34 @@ void State::upload_block(u64 at, u64 len) {
 
 bool State::in_upload_block(u64 address) const noexcept { return in_blocks(upload_blocks, address); }
 
-std::optional<std::tuple<HostRef, u64, u64, u64>> State::upload_view(const HostList* list, u64 address) {
+// Both callers share the first-use allocation and deferred copy. The block
+// owns the allocation until list reset, so a CBV only needs the address.
+static const UploadBlock* prepared_upload(std::vector<UploadBlock>& upload_blocks, const HostList* list, u64 address) {
+  if (upload_blocks.empty()) return nullptr;
   const auto block = std::ranges::find_if(
       upload_blocks, [&](const UploadBlock& b) { return b.start <= address && address - b.start < b.len; });
-  if (block == upload_blocks.end()) return std::nullopt;
+  if (block == upload_blocks.end()) return nullptr;
   if (!block->copy) {
     std::optional<ScratchView> v = scratch_view(list, block->len);
-    if (!v) return std::nullopt;
+    if (!v) return nullptr;
     defer_fill(list, v->to, block->start, static_cast<usize>(block->len), StepFrom::FillUpload);
     block->copy = UploadBlock::Copy{std::move(v->buffer), v->offset, v->gpu};
   }
+  return &*block;
+}
+
+std::optional<std::tuple<HostRef, u64, u64, u64>> State::upload_view(const HostList* list, u64 address) {
+  const UploadBlock* block = prepared_upload(upload_blocks, list, address);
+  if (!block) return std::nullopt;
   const u64 into = address - block->start;
   return std::tuple<HostRef, u64, u64, u64>{block->copy->buffer, block->copy->offset + into, block->copy->gpu + into,
                                             block->len - into};
+}
+
+std::optional<u64> State::upload_view_gpu(const HostList* list, u64 address) {
+  const UploadBlock* block = prepared_upload(upload_blocks, list, address);
+  if (!block) return std::nullopt;
+  return block->copy->gpu + (address - block->start);
 }
 
 // ---- Constant views ----

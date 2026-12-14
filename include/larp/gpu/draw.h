@@ -1005,6 +1005,8 @@ struct State {
   // The block's bytes in the list's upload memory at `address`: (buffer,
   // offset, host address, bytes left).
   [[nodiscard]] std::optional<std::tuple<HostRef, u64, u64, u64>> upload_view(const HostList* list, u64 address);
+  // Same, returning only the host GPU virtual address without copying HostRef.
+  [[nodiscard]] std::optional<u64> upload_view_gpu(const HostList* list, u64 address);
   void reset(usize pipeline_now);
   // What dropping it and taking a new State did, keeping the containers'
   // room: each field in the order of its declaration.

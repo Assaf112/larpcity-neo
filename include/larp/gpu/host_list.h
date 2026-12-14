@@ -451,6 +451,22 @@ struct HostList {
   bool title_ = false;
 };
 
+// Named callbacks let each hot call dispatch directly when its own standard
+// implementation is installed. Other callbacks may be customized independently.
+template <auto Standard>
+inline auto draw_query(decltype(Standard) installed, const HostList* h) {
+  if (installed == Standard) [[likely]] return Standard(h);
+  return installed(h);
+}
+inline u64 draw_id(const HostList* h) { return h->id(); }
+inline std::pair<u64, u64> draw_refresh_key(const HostList* h) { return h->refresh_key(); }
+inline u64 draw_texture_writes(const HostList* h) { return h->texture_writes(); }
+inline std::pair<u64, u64> draw_uses_key(const HostList* h) { return h->uses_key(); }
+inline bool draw_pass_state_left(const HostList* h) { return h->pass_state_left(); }
+inline void draw_note_program(const HostList* h, std::string (*what)(const void*), const void* context) {
+  h->note_program(what, context);
+}
+
 }  // namespace larp::gpu::list
 
 namespace larp::gpu::host {

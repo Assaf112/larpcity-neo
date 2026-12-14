@@ -266,6 +266,13 @@ ctest --test-dir build/amd --output-on-failure
 
 The historical `LARP_RUST_SRC=amd` selector also selects native AMD placement when the Rust backend is disabled. Use the corresponding FULL ZIP for runtime libraries, launch scripts and shader replacements.
 
+### Optional MSVC optimizations
+
+Both options default to off. For x64 MSVC builds in `Release` or `RelWithDebInfo`, add either option to the CMake configure command above. Use a separate build directory for each comparison.
+
+- `-DLARP_GPU_LTCG=ON` enables link-time optimization for the GPU library. Linking the runtime and tests can take longer and use more memory.
+- `-DLARP_AVX2=ON` requires a CPU and operating system with AVX2 support. The compiler can emit AVX2 instructions before CPU detection, so `LARP_CPU=baseline` cannot restore compatibility. Leave this off for general distribution.
+
 ## Reporting issues
 
 [Open a Neo issue](https://github.com/larpcity/larpcity-neo/issues) with the build, GPU, driver, CPU, settings and steps to reproduce. Review logs and crash reports for private information before attaching them.

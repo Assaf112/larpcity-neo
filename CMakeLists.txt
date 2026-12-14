@@ -13,6 +13,8 @@ option(LARP_TESTS "Build unit tests" ON)
 # vector's size) stay calls on the per-draw paths. /Ob2 lets it inline any function it judges worth it, as
 # Release builds do. LARP_INLINE_ANY=OFF keeps the flags as given.
 option(LARP_INLINE_ANY "Inline any suitable function in RelWithDebInfo (/Ob2 in place of /Ob1)" ON)
+option(LARP_GPU_LTCG "Optimize larp_gpu at link time with x64 MSVC in Release and RelWithDebInfo" OFF)
+option(LARP_AVX2 "Require an AVX2-capable CPU for x64 MSVC Release and RelWithDebInfo binaries" OFF)
 # (applied below, once C is enabled: before enable_language(C) the C flags are still empty, and the REPLACE
 # would leave C files with no optimization at all when the flags are not given on the command line)
 
@@ -582,6 +584,26 @@ target_include_directories(larp_hle PRIVATE "${PROJECT_BINARY_DIR}/generated")
 if(WIN32)
   add_executable(larp apps/larp/main.cpp apps/larp/cli.cpp apps/larp/run.cpp apps/larp/gpu.cpp)
   target_link_libraries(larp PRIVATE larp_hle larp_gpu larp_loader larp_game larp_core)
+  # Use the compiler target even with Ninja, where the generator platform can be empty.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64")
+    set(_larp_optimized "$<CONFIG:Release,RelWithDebInfo>")
+    if(LARP_GPU_LTCG)
+      target_compile_options(larp_gpu PRIVATE "$<$<AND:$<COMPILE_LANGUAGE:CXX>,${_larp_optimized}>:/GL>")
+      set_property(TARGET larp_gpu APPEND PROPERTY STATIC_LIBRARY_OPTIONS "$<${_larp_optimized}:/LTCG>")
+      # Every consumer of the /GL objects needs the matching link mode, including test executables.
+      target_link_options(larp_gpu INTERFACE "$<${_larp_optimized}:/LTCG;/INCREMENTAL:NO>")
+      target_link_options(larp PRIVATE "$<${_larp_optimized}:/OPT:REF;/OPT:ICF>")
+    endif()
+    if(LARP_AVX2)
+      # Compiler-generated instructions can run before runtime CPU feature selection.
+      foreach(t larp_gpu larp_shader larp_formats larp_core larp)
+        target_compile_options(${t} PRIVATE "$<$<AND:$<COMPILE_LANGUAGE:CXX>,${_larp_optimized}>:/arch:AVX2>")
+      endforeach()
+    endif()
+    unset(_larp_optimized)
+  elseif(LARP_GPU_LTCG OR LARP_AVX2)
+    message(STATUS "LARP_GPU_LTCG and LARP_AVX2 apply only to x64 MSVC builds")
+  endif()
   # The title hooks of hooks.rs, pieces.rs and copyback.rs (apps/larp/hooks.h).
   target_sources(larp PRIVATE apps/larp/hooks.cpp apps/larp/pieces.cpp apps/larp/copyback.cpp)
   # The Opus decoder, the layer's options, the upscaler's and the ray-tracing builder's import hooks.

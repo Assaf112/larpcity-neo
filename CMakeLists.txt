@@ -378,7 +378,8 @@ target_sources(larp_gpu PRIVATE src/gpu/fillclose.cpp)
 # formatviews.rs (gpu-mods-a-6): views of a texture in another format.
 target_sources(larp_gpu PRIVATE src/gpu/formatviews.cpp $<$<PLATFORM_ID:Windows>:src/gpu/formatviews_win.cpp>)
 # shader_replace.rs (gpu-mods-d-1): the replacements' declarations (.views, .interface, keys, texts).
-target_sources(larp_gpu PRIVATE src/gpu/shader_replace.cpp $<$<PLATFORM_ID:Windows>:src/gpu/shader_replace_win.cpp>)
+target_sources(larp_gpu PRIVATE src/gpu/shader_replace.cpp src/gpu/shader_replace_calls.cpp
+  $<$<PLATFORM_ID:Windows>:src/gpu/shader_replace_win.cpp>)
 # shader_replace.rs's folder (gpu-mods-d-2): paths, reading and checks, identity, open.
 target_sources(larp_gpu PRIVATE src/gpu/shader_replace_folder.cpp)
 # shader_replace.rs's use of it (gpu-mods-d-3): apply, without_translation, install().

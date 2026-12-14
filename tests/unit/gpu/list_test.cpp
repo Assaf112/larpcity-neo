@@ -23,6 +23,7 @@
 #include "check.h"
 #include "larp/gpu/device.h"
 #include "larp/gpu/list.h"
+#include "larp/gpu/perf_flags.h"
 #include "larp/gpu/pix.h"
 #include "larp/gpu/query.h"
 #include "larp/gpu/queue.h"
@@ -809,6 +810,136 @@ TEST(gpu_list_upload_arena) {
   drop(newer_device);
 }
 
+TEST(gpu_list_split_abandoned_tail_keeps_slots_and_uploads) {
+  gpu::device::detail::reset_newer();
+  li::detail::reset();
+  g = {};
+  li::set_list_hooks(standin());
+  u32 version = gpu::device::kCheckedVersion;
+  ob::This newer_device = nullptr;
+  REQUIRE(gpu::device::create(nullptr, &version, &gpu::device::kLevelIids[8], &newer_device) == ob::kOk);
+  const ob::This allocator = make_allocator();
+  REQUIRE(allocator != nullptr);
+  const ob::This list = make_list(allocator);
+  REQUIRE(list != nullptr);
+  FakeState* const recorded = state_of(list);
+  const auto upload = at<AllocateUpload>(list, 148);
+  u8* const bytes = upload(list, 128, 64);
+  REQUIRE(bytes != nullptr);
+  std::memset(bytes, 0x37, 128);
+  u32 value = 0;
+  for (u32 i = 1; i <= 3; ++i) {
+    at<Draw>(list, 12)(list, i, 1, 0, 0);
+    if (i < 3) at<Wait32>(list, 73)(list, address_of(&value), 3, i, 0xFFFF'FFFFu, 0);
+  }
+  CHECK(at<Plain>(list, 9)(list) == ob::kOk);
+  auto parts = li::detach_parts(std::span(&list, 1));
+  REQUIRE(parts.size() == 3);
+  CHECK(at<Reset>(list, 10)(list, allocator, nullptr) == ob::kOk);
+  CHECK(state_of(list) != recorded);
+  u8* const fresh = upload(list, 128, 64);
+  REQUIRE(fresh != nullptr);
+  std::memset(fresh, 0x69, 128);
+
+  // Two issued submissions still own the old recording when queue
+  // destruction drops the blocked tail. Only the first fence lands.
+  (void)take(recorded->log);
+  parts.back().taken = qu::Taken{};
+  REQUIRE(g.states_dropped == 0 && li::detail::spare_states() == 0);
+  li::recycle(std::move(parts.front().taken));
+  REQUIRE(g.states_dropped == 0 && li::detail::spare_states() == 0);
+  CHECK(recorded->log.empty());
+  CHECK(std::all_of(bytes, bytes + 128, [](u8 b) { return b == 0x37; }));
+  li::recycle(std::move(parts[1].taken));
+  REQUIRE(g.states_dropped == 0 && li::detail::spare_states() == 1);
+  CHECK(same(take(recorded->log), {"clear"}));
+  CHECK(fresh[0] == 0x69);
+  CHECK(drop(list) == 0 && drop(allocator) == 0);
+  li::detail::reset();
+  CHECK(g.hosts_made + g.closed_made == g.hosts_dropped && g.states_made == g.states_dropped);
+  li::set_list_hooks({});
+  gpu::device::detail::reset_newer();
+  drop(newer_device);
+}
+
+TEST(gpu_list_split_bundled_recordings_retire_independently) {
+  gpu::device::detail::reset_newer();
+  li::detail::reset();
+  g = {};
+  li::set_list_hooks(standin());
+  const ob::This allocator = make_allocator();
+  REQUIRE(allocator != nullptr);
+  const ob::This a = make_list(allocator), b = make_list(allocator);
+  REQUIRE(a != nullptr && b != nullptr);
+  u32 value = 0;
+  const ob::This pair[] = {a, b};
+  for (const auto list : pair) {
+    at<Draw>(list, 12)(list, 1, 1, 0, 0);
+    at<Wait32>(list, 71)(list, address_of(&value), 3, 1, 0xFFFF'FFFFu, 0);
+    at<Draw>(list, 12)(list, 2, 1, 0, 0);
+    CHECK(at<Plain>(list, 9)(list) == ob::kOk);
+  }
+  FakeState* const first = state_of(a);
+  FakeState* const second = state_of(b);
+  (void)take(first->log);
+  (void)take(second->log);
+  auto parts = li::detach_parts(pair);
+  REQUIRE(parts.size() == 3 && li::hosts_of(parts[1].taken).size() == 2);
+  // The middle submission holds A's tail and B's head. Releasing it
+  // early must not recycle A while its first submission is still live.
+  li::recycle(std::move(parts[1].taken));
+  REQUIRE(g.states_dropped == 0 && li::detail::spare_states() == 0);
+  li::recycle(std::move(parts[2].taken));
+  REQUIRE(g.states_dropped == 0 && li::detail::spare_states() == 1);
+  CHECK(first->log.empty() && same(take(second->log), {"clear"}));
+  parts.clear();  // A's only remaining owner is discarded, not pooled.
+  CHECK(g.states_dropped == 1 && li::detail::spare_states() == 1);
+  CHECK(drop(a) == 0 && drop(b) == 0 && drop(allocator) == 0);
+  li::detail::reset();
+  CHECK(g.hosts_made + g.closed_made == g.hosts_dropped && g.states_made == g.states_dropped);
+  li::set_list_hooks({});
+}
+
+TEST(gpu_list_split_queue_drop_races_fence_recycle) {
+  gpu::device::detail::reset_newer();
+  li::detail::reset();
+  g = {};
+  li::set_list_hooks(standin());
+  const ob::This allocator = make_allocator();
+  REQUIRE(allocator != nullptr);
+  u32 value = 0;
+  for (int i = 0; i < 16; ++i) {
+    const ob::This list = make_list(allocator);
+    REQUIRE(list != nullptr);
+    at<Draw>(list, 12)(list, 1, 1, 0, 0);
+    at<Wait32>(list, 71)(list, address_of(&value), 3, 1, 0xFFFF'FFFFu, 0);
+    at<Draw>(list, 12)(list, 2, 1, 0, 0);
+    CHECK(at<Plain>(list, 9)(list) == ob::kOk);
+    auto parts = li::detach_parts(std::span(&list, 1));
+    REQUIRE(parts.size() == 2);
+    const int before = g.states_dropped;
+    constexpr auto reuse = gpu::perf_flags::Flag::OptListReuse;
+    gpu::perf_flags::detail::force(reuse, i % 2 != 0);
+    std::barrier start(2);
+    std::thread cancel([&] {
+      start.arrive_and_wait();
+      parts[1].taken = qu::Taken{};
+    });
+    start.arrive_and_wait();
+    li::recycle(std::move(parts[0].taken));
+    cancel.join();
+    gpu::perf_flags::detail::force(reuse, std::nullopt);
+    // Whichever owner finishes last, the recording is either destroyed
+    // once or cleared and available for reuse once.
+    CHECK(g.states_dropped - before + static_cast<int>(li::detail::spare_states()) == 1);
+    CHECK(drop(list) == 0);
+    li::detail::reset();
+    CHECK(g.hosts_made + g.closed_made == g.hosts_dropped && g.states_made == g.states_dropped);
+  }
+  CHECK(drop(allocator) == 0);
+  li::set_list_hooks({});
+}
+
 TEST(gpu_list_recording_cuts_and_submissions) {
   gpu::device::detail::reset_newer();
   li::detail::reset();
@@ -953,7 +1084,7 @@ TEST(gpu_list_recording_cuts_and_submissions) {
   CHECK(host_of(list) == h1 && g.hosts_made == 2);
   at<Draw>(list, 12)(list, 1, 1, 0, 0);
   CHECK(at<Plain>(list, 9)(list) == ob::kOk && h1->closes == 1);
-  // Its tables' slots stay with it: its state goes with its last part.
+  // Its tables' slots stay with it until both submissions have finished.
   const ob::This named[3] = {list, nullptr, list};
   li::tables_done(named);
   FakeState* const state0 = state_of(list);

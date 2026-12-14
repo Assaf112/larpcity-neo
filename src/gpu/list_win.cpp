@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <unordered_set>
 
 #include "larp/core/log.h"
@@ -332,6 +333,14 @@ static_assert(offsetof(List, uploads_mu) >= 0x560 + 1024);
 
 List& list_of(This self) { return *reinterpret_cast<List*>(const_cast<object::Object*>(self)); }
 
+// Waits can put one recording into separate submissions. A queue can drop
+// a waiting tail while the GPU still reads an earlier part. Each submission
+// that names the recording therefore keeps its slots and upload memory.
+struct SplitRecording {
+  State state;
+  std::vector<Upload> uploads;
+};
+
 // The host side of a submitted list, taken from it: a queue that waits for a
 // fence runs it later, and the title may reset the list meanwhile. With it
 // go the upload memory and the dynamic descriptor slots its commands name,
@@ -339,14 +348,23 @@ List& list_of(This self) { return *reinterpret_cast<List*>(const_cast<object::Ob
 struct Detached {
   Host host;
   std::vector<Upload> uploads;
-  // The recording's draw state; none with an earlier part of a list cut at
-  // waits (the state goes with the list's last part).
   State state;
+  std::shared_ptr<SplitRecording> split;
 
   Detached(Host h, std::vector<Upload> u, State s) noexcept
       : host(std::move(h)), uploads(std::move(u)), state(std::move(s)) {}
   Detached(Detached&&) noexcept = default;
   Detached& operator=(Detached&&) noexcept = default;
+  // All references are made before detach_parts returns. No new references
+  // can appear once a submission lands. Reuse a sole owner's state if we
+  // can. If two owners finish together, both may skip pooling, in which
+  // case the shared recording releases its resources on the last drop.
+  void reclaim_split() noexcept {
+    if (split && split.use_count() == 1) {
+      state = std::move(split->state);
+      uploads = std::move(split->uploads);
+    }
+  }
   // In the order the Rust drops its fields.
   ~Detached() {
     host.reset();
@@ -484,6 +502,7 @@ void recycle_lists(std::vector<Detached> lists, std::span<const usize> ran) {
     }
     for (usize i = 0; i < lists.size(); ++i) {
       Detached d = std::move(lists[i]);
+      d.reclaim_split();
       if (d.state) {
         draw(hooks().draw_clear, d.state.get());
         states.push_back(std::move(d.state));
@@ -516,6 +535,7 @@ void recycle_lists(std::vector<Detached> lists, std::span<const usize> ran) {
   }
   for (usize i = 0; i < lists.size(); ++i) {
     Detached d = std::move(lists[i]);
+    d.reclaim_split();
     // The descriptor slots and the upload memory its commands named (the
     // state cleared as dropping it did, and kept for another).
     if (d.state) {
@@ -2300,6 +2320,18 @@ std::vector<queue::Part> detach_parts(std::span<const This> lists) {
     for (Part& part : took.earlier)
       pieces.emplace_back(std::move(part.waits), Detached(std::move(part.host), {}, State()));
     pieces.emplace_back(std::move(took.gate), Detached(std::move(host), std::move(took.uploads), std::move(took.state)));
+    // A leading wait does not divide the recording. Cuts at writes
+    // without intervening waits also travel in one Taken, so the last
+    // host list can own everything directly in both cases.
+    if (pieces.size() > 1 && std::any_of(pieces.begin() + 1, pieces.end(),
+                                         [](const auto& piece) { return !piece.first.empty(); })) {
+      auto split = std::make_shared<SplitRecording>();
+      split->state = std::move(pieces.back().second.state);
+      split->uploads = std::move(pieces.back().second.uploads);
+      pieces.front().second.split = split;
+      for (usize i = 1; i < pieces.size(); ++i)
+        if (!pieces[i].first.empty()) pieces[i].second.split = split;
+    }
     std::vector<usize> places;
     for (auto& [waits, detached] : pieces) {
       if (!waits.empty()) parts.push_back(Entry{std::move(waits), {}, {}});

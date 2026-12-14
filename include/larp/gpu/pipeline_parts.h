@@ -615,11 +615,11 @@ void prime_ordered(ID3D12Device* device);
 
 // ---- manifest.rs ----
 //
-// The warm manifest: for each title pipeline made in an earlier run of the
-// same build, the name of its blob on disk (blobs::name), so that a start
-// after the first passes over a pipeline made only for its blob
-// (Pending::make) without translating its shaders or describing its host
-// pipeline to learn that name.
+// The warm manifest: for each title pipeline made in an earlier run with the
+// same shader translator and host pipeline description, the name of its blob
+// on disk (blobs::name), so that a start after the first passes over a
+// pipeline made only for its blob (Pending::make) without translating its
+// shaders or describing its host pipeline to learn that name.
 //
 // The file, kFile beside the blobs: kMagic, the identity (32 bytes), then
 // records of 32 bytes: the title pipeline's key and its blob's name, 16 bytes
@@ -634,14 +634,25 @@ void prime_ordered(ID3D12Device* device);
 // warns and is on. Off with the blobs off or kept in process.
 namespace manifest {
 
-inline constexpr std::string_view kFile = "warm-manifest-v1.bin";
-inline constexpr std::string_view kMagic = "VICMAN01";
+inline constexpr std::string_view kFile = "warm-manifest-v2.bin";
+inline constexpr std::string_view kMagic = "VICMAN02";
 // The first of the identity's parts: a change of the format or of what a
 // name follows from changes it.
-inline constexpr std::string_view kVersion = "warm-manifest-v1";
+inline constexpr std::string_view kVersion = "warm-manifest-v2";
 inline constexpr usize kIdentity = 32;
 inline constexpr usize kHeader = 8 + kIdentity;
 inline constexpr usize kRecord = 32;
+
+// One embedded source file of the host pipeline description (path in the tree
+// and its raw bytes), for the warm manifest's identity.
+struct DescriptionSource {
+  std::string_view path;
+  std::string_view text;
+};
+// The sources that turn a title pipeline into a host pipeline description,
+// root signature and blob name, embedded at build time in path order
+// (cmake/PipelineSources.cmake).
+[[nodiscard]] std::span<const DescriptionSource> description_sources() noexcept;
 
 enum class Mode : u8 { Off, On, Verify };
 // What Pending::make does with a pipeline: describes and makes it as without
@@ -653,9 +664,10 @@ enum class Warm : u8 { Normal, Skip, Verify };
 // of that name is on disk.
 [[nodiscard]] Warm warm_decision(Mode mode, bool warming, bool listed, bool on_disk) noexcept;
 
-// Reads the manifest of this build, if it is on (make's `listed`, before the
-// listed pipelines are queued; until then every pipeline is made as without
-// one). Hashes the executable, on the calling thread.
+// Reads the manifest matching this translator and host pipeline description,
+// if it is on (make's `listed`, before the listed pipelines are queued; until
+// then every pipeline is made as without one). Computes the identity on the
+// calling thread.
 void load();
 // The mode of a loaded manifest; Off without one.
 [[nodiscard]] Mode mode() noexcept;
@@ -693,14 +705,23 @@ bool described_into(Entries& entries, std::string_view key, std::optional<std::s
 [[nodiscard]] std::optional<Entries> decode(std::span<const u8> bytes, const std::array<u8, kIdentity>& identity);
 [[nodiscard]] std::vector<u8> encode(const std::array<u8, kIdentity>& identity, const Entries& entries);
 [[nodiscard]] std::expected<void, std::string> write_whole(const Path& path, std::span<const u8> bytes);
-// What a blob's name follows from, beyond the title pipeline's key.
+// What a blob's name follows from, beyond the title pipeline's key. The whole
+// executable is not part of it: an update that changes neither the shader
+// translator nor the host pipeline description keeps the manifest. A stale
+// entry can only skip warming a pipeline (it is made at first use), never bind
+// a wrong one, because the blob name is recomputed from content when a
+// pipeline is made.
 struct Parts {
   // The blobs' folder (adapter, driver and PIX mode, or vkd3d-proton's host).
   std::vector<u8> dir;
-  // The executable's hash: the translator, the host's description of a
-  // pipeline and every other compiled part.
-  std::array<u8, 32> exe{};
-  // The translation's settings; its sources are in `exe`.
+  // The shader translator's build identity (shader_cache::TranslatorHooks::build:
+  // embedded translator sources, target and settings).
+  std::array<u8, 32> translator{};
+  // The embedded host pipeline description sources (description_sources):
+  // what turns a title pipeline into a host description, root signature and
+  // blob name.
+  std::array<u8, 32> description{};
+  // The translation's settings.
   std::array<u8, 32> translation{};
   bool diagnostics = false;
   // The shader replacements (shader_replace::identity).

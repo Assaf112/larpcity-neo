@@ -3,6 +3,7 @@
 #include <d3d12.h>
 
 #include <atomic>
+#include <barrier>
 #include <cstring>
 #include <optional>
 #include <thread>
@@ -111,6 +112,38 @@ ds::HostSide stand_in() {
 }
 u64 g_freeing = 0;
 }  // namespace
+
+TEST(gpu_descriptor_concurrent_view_reuse) {
+  const auto hooks = ds::descriptor_hooks();
+  ds::set_descriptor_hooks({});
+  ds::detail::reset();
+  const ds::View stable = ds::Shader{0x1000, std::nullopt};
+  const ds::View old = ds::Shader{0x2000, std::nullopt};
+  const auto keep = ds::detail::entry_kept(stable, 0);
+  const auto stale = ds::detail::entry_kept(old, 0);
+  std::barrier start(3);
+  std::atomic<bool> bad{false};
+  auto read = [&] {
+    start.arrive_and_wait();
+    for (int i = 0; i < 512; ++i) {
+      const auto maybe = ds::view_at(stale[0], stale[1]);
+      if ((maybe && *maybe != old) || ds::view_at(keep[0], keep[1]) != stable) bad.store(true);
+    }
+  };
+  std::thread a(read), b(read);
+  start.arrive_and_wait();
+  ds::forget(0x2000);
+  for (usize i = 0; i < 128; ++i) {
+    const usize key = 0x3000 + i * 16;
+    (void)ds::detail::entry_kept(ds::Shader{key, std::nullopt}, 0);
+    ds::forget(key);
+  }
+  a.join();
+  b.join();
+  CK(!bad.load() && !ds::view_at(stale[0], stale[1]));
+  ds::detail::reset();
+  ds::set_descriptor_hooks(hooks);
+}
 
 TEST(gpu_descriptor_heaps) {
   gpu::device::install();  // a heap's parent is the device

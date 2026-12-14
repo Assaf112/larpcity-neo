@@ -388,6 +388,9 @@ struct DrawHooks {
 };
 void set_draw_hooks(const DrawHooks& hooks) noexcept;
 [[nodiscard]] const DrawHooks& draw_hooks() noexcept;
+// Tables may pack their words more tightly only for the standard host allocator.
+// Respect a custom scratch hook even when the caller copied the defaults.
+[[nodiscard]] std::optional<ScratchView> table_scratch_view(const HostList* list, u64 len);
 // The commands as D3D12 calls, bufobj's count; the rest left as it is.
 void install_defaults() noexcept;
 // draw.rs in the tables of the modules that ask it (draw_install.cpp):

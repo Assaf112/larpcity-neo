@@ -160,7 +160,8 @@ struct Place {
 // single(), width(v), raw_at(view, v, offset, width), no_scratch().
 template <class A, class Views>
 [[nodiscard]] std::optional<Place> place_by(A& a, Views& list_views, usize heap_key, usize n) {
-  auto v = a.scratch_view(static_cast<u64>(n) * 4);
+  if (n > ~u64{0} / sizeof(u32)) return std::nullopt;
+  auto v = a.scratch_view(static_cast<u64>(n) * sizeof(u32));
   if (!v) {
     a.no_scratch();
     return std::nullopt;

@@ -102,6 +102,36 @@ TEST(gpu_host_list_fill_list_hooks) {
     CK(installed.host_list_commands == ls::direct_host_commands);
     CK(ls::host_commands(&list) == list.list);
     CK(ls::host_commands(nullptr) == nullptr);
+#ifdef _WIN32
+    // A cached interface is borrowed only with the standard list hook. The
+    // pointers are sentinels and must never receive a COM call.
+    gpu::draw::install_defaults();
+    const auto commands = gpu::draw::draw_hooks();
+    list.list7 = reinterpret_cast<ID3D12GraphicsCommandList7*>(usize{0x30});
+    CK(reinterpret_cast<usize>(commands.mesh_commands(&list)) == 0x30);
+    CK(commands.mesh_commands(nullptr) == nullptr);
+    list.list = nullptr;
+    CK(commands.mesh_commands(&list) == nullptr);
+    commands.depth_bounds(&list, 0.f, 1.f);
+    list.list = reinterpret_cast<ID3D12GraphicsCommandList*>(usize{0x10});
+    static int requested;
+    requested = 0;
+    auto suppressed = installed;
+    suppressed.host_list_commands = [](const ls::HostList*) -> ID3D12GraphicsCommandList* {
+      ++requested;
+      return nullptr;
+    };
+    ls::set_list_hooks(suppressed);
+    CK(commands.mesh_commands(&list) == nullptr);
+    commands.depth_bounds(&list, 0.f, 1.f);
+    CK(requested == 2);
+    ls::set_list_hooks({});
+    CK(commands.mesh_commands(&list) == nullptr);
+    commands.depth_bounds(&list, 0.f, 1.f);
+    CK(requested == 2);
+    ls::set_list_hooks(installed);
+    gpu::draw::set_draw_hooks(d);
+#endif
     auto custom = installed;
     custom.host_list_commands = [](const ls::HostList*) {
       return reinterpret_cast<ID3D12GraphicsCommandList*>(usize{0x20});
@@ -118,6 +148,17 @@ TEST(gpu_host_list_fill_list_hooks) {
   {
     ls::HostList list;
     auto mixed = d;
+    // Copy the installed defaults and override just the original scratch hook.
+    mixed.host_list_scratch_view = [](const ls::HostList*, u64 len) -> std::optional<gpu::draw::ScratchView> {
+      return gpu::draw::ScratchView{{}, len, 0, nullptr};
+    };
+    gpu::draw::set_draw_hooks(mixed);
+    const auto custom = gpu::draw::table_scratch_view(nullptr, 36);
+    CK(custom && custom->offset == 36);
+    mixed.host_list_scratch_view = nullptr;
+    gpu::draw::set_draw_hooks(mixed);
+    CK(!gpu::draw::table_scratch_view(&list, 36));
+    mixed = d;
     mixed.host_list_id = [](const ls::HostList*) -> u64 { return 12345; };
     mixed.host_list_texture_writes = [](const ls::HostList*) -> u64 { return 987; };
     gpu::draw::set_draw_hooks(mixed);

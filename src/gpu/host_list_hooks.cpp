@@ -10,6 +10,30 @@
 #include "larp/gpu/list.h"
 #include "larp/gpu/shadow_copy.h"
 
+namespace larp::gpu::draw {
+namespace {
+
+// Scratch is borrowed until list reset. An empty aliasing owner avoids a
+// control block and leaves release to the list's chunks or deferred uploads.
+std::optional<ScratchView> borrowed_view(const std::optional<list::ScratchPlace>& p) {
+  if (!p) return std::nullopt;
+  return ScratchView{HostRef(HostRef{}, static_cast<void*>(p->buffer)), p->offset, p->gpu, p->data};
+}
+
+std::optional<ScratchView> default_scratch_view(const HostList* h, u64 len) {
+  return h != nullptr ? borrowed_view(h->scratch_view(len)) : std::nullopt;
+}
+
+}  // namespace
+
+std::optional<ScratchView> table_scratch_view(const HostList* h, u64 len) {
+  const auto f = draw_hooks().host_list_scratch_view;
+  if (f == default_scratch_view) return h != nullptr ? borrowed_view(h->scratch_table(len)) : std::nullopt;
+  return f != nullptr ? f(h, len) : std::nullopt;
+}
+
+}  // namespace larp::gpu::draw
+
 namespace larp::gpu::host {
 
 void fill_list_hooks() noexcept {
@@ -92,14 +116,7 @@ void fill_list_hooks() noexcept {
   d.host_list_used_pipeline = [](const HostList* h, std::string_view name) { h->used_pipeline(name); };
   d.host_list_note_program = list::draw_note_program;
   d.host_list_scratch = [](const HostList* h, u64 len) { return h->scratch(len); };
-  // The buffer lent as a HostRef that releases nothing: shared_ptr's aliasing constructor over an empty one
-  // points at the buffer and owns nothing, with no control block to allocate (a no-op deleter made one per
-  // call, on every draw that takes scratch memory).
-  d.host_list_scratch_view = [](const HostList* h, u64 len) -> std::optional<draw::ScratchView> {
-    const std::optional<list::ScratchPlace> p = h->scratch_view(len);
-    if (!p) return std::nullopt;
-    return draw::ScratchView{draw::HostRef(draw::HostRef{}, static_cast<void*>(p->buffer)), p->offset, p->gpu, p->data};
-  };
+  d.host_list_scratch_view = draw::default_scratch_view;
   d.host_list_first_use = [](const HostList* h, usize key) { return h->first_use(key); };
   d.host_list_defer_host_read = [](const HostList* h, const u8* src, usize len,
                                    std::move_only_function<void()> read) { h->defer_host_read(src, len, std::move(read)); };

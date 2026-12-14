@@ -9,6 +9,8 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <mutex>
+#include <shared_mutex>
 
 #include "larp/core/log.h"
 #include "larp/core/prof.h"
@@ -330,7 +332,7 @@ struct Backing {
 struct Hosted {
   // The host copy (and twin) once made. Taken out again only when the
   // title releases the resource.
-  std::mutex mu;
+  std::shared_mutex mu;
   Made made;
   // The layout (a D3D12_BARRIER_LAYOUT; for a creation with a legacy state,
   // the layout of that state) and clear value the title created it with.
@@ -766,7 +768,12 @@ std::shared_ptr<Twin> twin_texture(const ResourceDesc& desc, ID3D12Resource* dep
 Made hosted(This self, bool make) {
   Resource& r = res(self);
   if (r.desc.dimension == kBuffer) return {};
-  std::lock_guard lock(r.host.mu);
+  {
+    std::shared_lock lock(r.host.mu);
+    if (r.host.made) return r.host.made;
+    if (!make || r.host.refused.load(std::memory_order_relaxed)) return {};
+  }
+  std::unique_lock lock(r.host.mu);
   if (!r.host.made) {
     if (!make || r.host.refused.load(std::memory_order_relaxed)) return {};
     const void* const clear = r.host.clear ? r.host.clear->data() : nullptr;
@@ -1728,9 +1735,10 @@ std::optional<std::pair<u8*, u64>> buffer_bytes(This self) {
 bool host_waits(This self) {
   if (self == nullptr) return false;
   Resource& r = res(self);
-  if (r.desc.dimension == kBuffer || r.host.refused.load(std::memory_order_relaxed)) return false;
-  std::lock_guard lock(r.host.mu);
-  return !r.host.made;
+  if (r.desc.dimension == kBuffer) return false;
+  std::shared_lock lock(r.host.mu);
+  // A creator can mark a texture refused while this reader waits for the lock.
+  return !r.host.made && !r.host.refused.load(std::memory_order_relaxed);
 }
 
 ID3D12Resource* host_resource(This self) {
@@ -1840,7 +1848,7 @@ std::vector<AtAddress> textures_at(u64 address) {
     Resource& one = res(as_this(r));
     std::shared_ptr<HostTexture> host;
     {
-      std::lock_guard lock(one.host.mu);
+      std::shared_lock lock(one.host.mu);
       host = one.host.made.host;
     }
     return AtAddress{as_this(r), placed, one.desc, std::move(host)};

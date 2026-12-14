@@ -44,6 +44,7 @@
 #include "larp/gpu/host_buffers.h"
 #include "larp/gpu/host_defer.h"
 #include "larp/gpu/host_scratch.h"
+#include "larp/gpu/owner_mutex.h"
 #include "larp/gpu/query_record.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/resource.h"
@@ -337,10 +338,13 @@ struct HostList {
   [[nodiscard]] std::optional<std::pair<ID3D12Resource*, u64>> indirect_slot(u64 size) const;
 
   // ---- state (the Rust's fields, each behind its own lock as there) ----
-  mutable std::mutex named_mu;
+  // Recording calls claim these fields directly. Inspectors and lifecycle
+  // operations use the same locks through their regular lock()/unlock().
+  using OwnerLock = OwnerMutex::OwnerGuard;
+  mutable OwnerMutex named_mu;
   // By host copy (its pointer).
   mutable FlatMap<usize, Named> named;
-  mutable std::mutex entries_mu;
+  mutable OwnerMutex entries_mu;
   mutable std::vector<Stated> entries;
   mutable std::mutex away_mu;
   // The layer's own textures out of their resting state, each with the state it is in.
@@ -352,7 +356,7 @@ struct HostList {
   mutable std::atomic<bool> pass_state{false};
   mutable std::atomic<u64> uses_changed{0};
   mutable std::atomic<u64> texture_writes_{0};
-  mutable std::mutex pipelines_mu;
+  mutable OwnerMutex pipelines_mu;
   // Own the names until reset. Indices survive vector growth, including short strings.
   mutable FlatMap<u64, usize> pipeline_hashes;
   mutable std::vector<std::string> pipelines;
@@ -368,7 +372,7 @@ struct HostList {
   mutable std::optional<ScratchPlace> padding_zeros_;
   // Held while the Deferred (9b) is cleared or run at the close (HostListCalls deferred_clear/deferred_at_close are
   // called under it), and while held_lately is emptied.
-  mutable std::mutex deferred_mu;
+  mutable OwnerMutex deferred_mu;
   // Copies the list holds, each at the place its address falls on, 0 for none (written under deferred_mu).
   mutable std::array<std::atomic<usize>, kHeldLately> held_lately{};
   // What the list does on the CPU when it is submitted (behind deferred_mu; host_defer.h).

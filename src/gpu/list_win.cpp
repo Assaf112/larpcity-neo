@@ -291,7 +291,7 @@ struct List {
   u8* upload_cur = nullptr;
   u8* upload_end = nullptr;
   Host host;
-  std::mutex state_mu;
+  OwnerMutex state_mu;
   State state;
   // The parts of the recording before `host`, in order, each closed: the
   // list is cut at its waits for memory values (cut).
@@ -805,13 +805,13 @@ extern const std::array<object::Fn, 160> kListFunctions;
 extern const std::array<object::Fn, 160> kNewerListFunctions;
 
 // Runs `f` with the host list and draw state of a title list, if there is a
-// host GPU.
+// host GPU. The fast claim excludes both state_of readers and other recorders.
 template <class F>
 void with_state(This self, F&& f) {
   const HostList* const list = host_list(self);
   if (list == nullptr) return;
   List& l = list_of(self);
-  std::lock_guard lock(l.state_mu);
+  OwnerMutex::OwnerGuard lock(l.state_mu);
   f(list, l.state.get());
 }
 
@@ -909,13 +909,14 @@ Hresult reset(This self, This allocator, This pipeline) {
     list.open_events.clear();
     list.open_overflow = 0;
   }
-  with_state(self, [&](const HostList* host, RecordState* state) {
+  if (const HostList* const host = host_list(self)) {
+    std::lock_guard lock(list.state_mu);
     descriptor::host::clear_list_memo(reinterpret_cast<usize>(host));
     hl::reset(host);
     record_compute(host, list.kind);
     if (const auto f = hooks().cardzones_own_start) f(host);
-    draw(hooks().draw_reset, state, pipeline);
-  });
+    draw(hooks().draw_reset, list.state.get(), pipeline);
+  }
   return object::kOk;
 }
 

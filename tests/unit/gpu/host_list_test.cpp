@@ -14,12 +14,15 @@
 #include <d3d12.h>
 
 #include <array>
+#include <atomic>
+#include <barrier>
 #include <format>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -381,5 +384,126 @@ TEST(gpu_host_pipeline_name_index) {
   list.pipeline_hashes.reserve(ho::kKeepBytes / sizeof(usize));
   list.release();
   CK(list.pipelines.capacity() == 0 && list.pipeline_hashes.capacity() == 0);
+  put_back();
+}
+
+// Two recording callers can compete for the same field. Both must exclude
+// each other and an inspector even when the recording thread changes.
+TEST(gpu_owner_mutex_excludes_concurrent_reader_and_non_owner) {
+  gpu::OwnerMutex mu;
+  std::barrier start(3);
+  std::atomic<int> in_cs{0};
+  std::atomic<u64> overlaps{0};
+  std::atomic<u64> torn_reads{0};
+  u64 state_a = 0;
+  u64 state_b = 0;
+
+  std::thread reader([&] {
+    start.arrive_and_wait();
+    for (int i = 0; i < 40'000; ++i) {
+      std::lock_guard lock(mu);
+      if (in_cs.fetch_add(1, std::memory_order_relaxed) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+      if (state_a != state_b) torn_reads.fetch_add(1, std::memory_order_relaxed);
+      in_cs.fetch_sub(1, std::memory_order_relaxed);
+    }
+  });
+
+  std::thread non_owner([&] {
+    start.arrive_and_wait();
+    for (int i = 0; i < 40'000; ++i) {
+      gpu::OwnerMutex::OwnerGuard lock(mu);
+      if (in_cs.fetch_add(1, std::memory_order_relaxed) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+      ++state_a;
+      ++state_b;
+      in_cs.fetch_sub(1, std::memory_order_relaxed);
+    }
+  });
+
+  start.arrive_and_wait();
+  for (int i = 0; i < 40'000; ++i) {
+    gpu::OwnerMutex::OwnerGuard lock(mu);
+    if (in_cs.fetch_add(1, std::memory_order_relaxed) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+    ++state_a;
+    ++state_b;
+    in_cs.fetch_sub(1, std::memory_order_relaxed);
+  }
+  reader.join();
+  non_owner.join();
+
+  CK(overlaps.load() == 0);
+  CK(torn_reads.load() == 0);
+  CK(state_a == state_b && state_a == 80'000);
+}
+
+// HostList concurrent second reader during active recording and ownership
+// handoff across close() -> reset() onto a second thread.
+TEST(gpu_host_list_concurrent_reader_and_ownership_handoff) {
+  struct NoopLease final : ls::HeldLease {
+    void closed() noexcept override {}
+  };
+  ho::HostListCalls c;
+  c.open_allocator = [](ID3D12GraphicsCommandList*) -> std::expected<std::unique_ptr<ls::HeldLease>, std::string> {
+    return std::make_unique<NoopLease>();
+  };
+  c.close = [](ID3D12GraphicsCommandList*) -> std::optional<std::string> { return std::nullopt; };
+  c.opt_list_reuse = [] { return false; };
+  ho::set_host_list_calls(c);
+
+  ls::HostList list;
+  const auto tex_a = texture(std::nullopt);
+  const auto tex_b = texture(std::nullopt);
+  gpu::object::Object res_a(nullptr);
+  gpu::object::Object res_b(nullptr);
+
+  // Thread A opens and records while Thread B concurrently inspects wrote(),
+  // uses_key(), layout_now(), and pipelines under OwnerMutex.
+  list.open();
+
+  std::barrier phase(2);
+  std::thread reader([&] {
+    for (int i = 0; i < 2'000; ++i) {
+      if (i % 100 == 0) phase.arrive_and_wait();
+      (void)list.wrote();
+      (void)list.uses_key();
+      (void)list.layout_now(*tex_a);
+      {
+        std::lock_guard lock(list.pipelines_mu);
+        (void)list.pipelines.size();
+      }
+    }
+  });
+
+  for (int i = 0; i < 2'000; ++i) {
+    if (i % 100 == 0) phase.arrive_and_wait();
+    (void)list.uses(&res_a, tex_a, (i & 1) ? 0x8u : 0x80u);
+    list.stated(tex_a, gpu::barriers::kWhole, static_cast<u32>(i & 7), (i & 1) != 0);
+    list.used_pipeline((i & 1) ? "p0" : "p1");
+  }
+  reader.join();
+  CK(list.pipelines.size() == 2);
+
+  // Move recording to the worker after close. The first barrier follows reset.
+  list.close();
+
+  std::thread worker([&] {
+    list.reset();
+    for (int i = 0; i < 2'000; ++i) {
+      if (i % 100 == 0) phase.arrive_and_wait();
+      (void)list.uses(&res_b, tex_b, (i & 1) ? 0x8u : 0x80u);
+      list.used_pipeline("p2");
+    }
+    list.close();
+  });
+
+  for (int i = 0; i < 2'000; ++i) {
+    if (i % 100 == 0) phase.arrive_and_wait();
+    (void)list.wrote();
+    (void)list.uses_key();
+    std::lock_guard lock(list.pipelines_mu);
+    (void)list.pipelines.size();
+  }
+  worker.join();
+
+  CK(list.pipelines.size() == 1 && list.pipeline_names().contains("p2"));
   put_back();
 }

@@ -26,6 +26,7 @@ The changes below are on `main`. The Test 12 downloads above are unchanged.
 
 | Area | Change | Contributors |
 | --- | --- | --- |
+| Command recording | Claim list state and resource records per operation. Readers and competing recorders wait for exclusive access. | [leixner](https://github.com/leixner) [#385](https://github.com/larpcity/larpcity-neo/pull/385) |
 | Memory reports | Count refusals separately for the streaming budget and arena space, and calculate per-minute rates only for timed reports. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#402](https://github.com/larpcity/larpcity-neo/pull/402) |
 | Startup timing | Measure pipeline startup across midnight and UTC offsets, and flag unusable timestamps as unknown. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#404](https://github.com/larpcity/larpcity-neo/pull/404) |
 | GPU diagnostics | Report device loss, removal codes, diagnostic availability and subsequent pipeline errors. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#403](https://github.com/larpcity/larpcity-neo/pull/403) |

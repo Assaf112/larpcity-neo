@@ -9,11 +9,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <barrier>
 #include <cstring>
 #include <format>
 #include <functional>
 #include <map>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -1537,6 +1540,77 @@ TEST(gpu_list_pix_events_follow_the_title_list) {
   CHECK(host_of(list)->log.empty());
   CHECK(drop(list) == 0 && g.discards == discards + 2 && drop(allocator) == 0);
   gpu::pix::set_pix_hooks({});
+  li::detail::reset();
+  li::set_list_hooks({});
+}
+
+// Concurrent list::state_of() reader while the owner thread actively records
+// via with_state(), plus ownership handoff across Close() -> Reset() onto a
+// second thread.
+TEST(gpu_list_state_of_concurrent_reader_and_close_reset_handoff) {
+  static std::atomic<int> in_state{0};
+  static std::atomic<int> overlaps{0};
+  in_state.store(0, std::memory_order_relaxed);
+  overlaps.store(0, std::memory_order_relaxed);
+
+  li::ListHooks hooks = standin();
+  hooks.draw_draw = [](li::RecordState* s, const li::HostList*, u32 v, u32 i, u32 fv, u32 fi) {
+    if (in_state.fetch_add(1, std::memory_order_relaxed) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+    fs(s)->log.push_back(std::format("draw {} {} {} {}", v, i, fv, fi));
+    in_state.fetch_sub(1, std::memory_order_relaxed);
+  };
+  li::set_list_hooks(hooks);
+
+  const ob::This allocator = make_allocator();
+  const ob::This list = make_list(allocator);
+  REQUIRE(allocator != nullptr && list != nullptr);
+
+  // Rendezvous throughout both phases, so neither reader can miss a phase.
+  constexpr int kDraws = 2'000;
+  std::barrier phase(2);
+  std::atomic<bool> monotonic_ok{true};
+  const auto inspect = [&] {
+    usize prev = 0;
+    for (int i = 0; i < kDraws; ++i) {
+      if (i % 100 == 0) phase.arrive_and_wait();
+      if (std::optional<li::Recording> r = li::state_of(list)) {
+        if (in_state.fetch_add(1, std::memory_order_relaxed) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+        const usize n = fs(r->state)->log.size();
+        if (n < prev) monotonic_ok.store(false, std::memory_order_relaxed);
+        prev = n;
+        in_state.fetch_sub(1, std::memory_order_relaxed);
+      } else {
+        monotonic_ok.store(false, std::memory_order_relaxed);
+      }
+    }
+  };
+  const auto record = [&](u32 vertices) {
+    for (int i = 0; i < kDraws; ++i) {
+      if (i % 100 == 0) phase.arrive_and_wait();
+      at<Draw>(list, 12)(list, vertices, 1, 0, 0);
+    }
+  };
+  std::thread reader(inspect);
+  record(3);
+  reader.join();
+  CHECK(state_of(list)->log.size() == static_cast<usize>(kDraws) + 1);
+  CHECK(at<Plain>(list, 9)(list) == ob::kOk);
+
+  // Reset on another thread. Its first rendezvous is after reset.
+  ob::Hresult reset_status{};
+  std::thread worker([&] {
+    reset_status = at<Reset>(list, 10)(list, allocator, nullptr);
+    record(6);
+  });
+  inspect();
+  worker.join();
+  CHECK(reset_status == ob::kOk);
+  CHECK(at<Plain>(list, 9)(list) == ob::kOk);
+  CHECK(monotonic_ok.load());
+  CHECK(overlaps.load() == 0);
+  // Previous (kDraws + 1) entries + 1 "reset 0x0" entry + kDraws draw entries.
+  CHECK(state_of(list)->log.size() == static_cast<usize>(kDraws) * 2 + 2);
+  CHECK(drop(list) == 0 && drop(allocator) == 0);
   li::detail::reset();
   li::set_list_hooks({});
 }

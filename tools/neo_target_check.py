@@ -10,6 +10,7 @@ target written, in first-use order, and frame-<frame>-ops.txt.
 
 Check one capture:   neo_target_check.py <folder> [--frame N] [--json]
 Find where two diverge: neo_target_check.py <folder> --compare <folder2>
+Check across frames: neo_target_check.py <folder> --sequence [--json]
 
 Dumps are 8-bit RGB, half size unless LARP_CAPTURE_FULL was set. Only 8-bit
 colour formats are saved as they are. Floats are scaled by their largest
@@ -39,6 +40,12 @@ index order with PSNR under --psnr (default 40 dB) or a max difference over
 --max-diff (default 64) is where the captures start to differ. Unmatched or
 differently sized targets are findings. Float targets are scaled per target,
 so a different largest value can show up as a difference.
+
+--sequence groups targets across frames by resource, size and format (index
+may vary) for runs of at least 3 consecutive frames, computing per-step mean
+difference and PSNR. It flags nan-flicker (error: NaN/Inf markers in some
+frames only), flicker (warn: a step > 4x the group median and > 8.0 with PSNR
+< 30 dB), and static (info: every step identical).
 """
 from __future__ import annotations
 
@@ -46,6 +53,7 @@ import argparse
 import json
 import math
 import re
+import statistics
 import struct
 import zlib
 from pathlib import Path
@@ -58,12 +66,17 @@ SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # NaN half and would be marked magenta on every cleared pixel.
 GREY_FLOATS = {19, 20, 21, 22, 39, 40, 41, 54}
 FLOATS = GREY_FLOATS | {1, 2, 9, 10, 15, 16, 26, 33, 34}
+MARKERS = {"nan": b"\xff\x00\xff", "inf": b"\x00\xff\xff"}
 BLOCK = 8
 FLAT_VARIANCE = 4
 NOISY_VARIANCE = 1600
 NOISY_SHARE = 0.2
 MID_SHARE = 0.1
 MIN_BLOCKS = 16
+MIN_SEQUENCE_FRAMES = 3
+FLICKER_RATIO = 4.0
+FLICKER_MEAN_DIFF = 8.0
+FLICKER_PSNR = 30.0
 RANK = {"error": 0, "warn": 1, "info": 2}
 
 
@@ -211,6 +224,15 @@ def block_shares(width: int, height: int, rgb: bytes) -> tuple[int, float, float
     return total, noisy / total, (total - flat - noisy) / total
 
 
+def marker_counts(fmt: int | None, pixels: int, rgb: bytes) -> tuple[int, dict[str, int]] | None:
+    if fmt not in FLOATS:
+        return None
+    need = 1 if fmt in GREY_FLOATS or pixels < 4 else 4
+    counts = {kind: sum(1 for i in range(0, len(rgb), 3) if rgb[i:i + 3] == colour)
+              for kind, colour in MARKERS.items()}
+    return need, counts
+
+
 def analyze_target(info: dict, lines: list[str]) -> dict:
     result = {k: info[k] for k in ("frame", "index", "resource", "width", "height", "format")}
     result["file"] = info["path"].name
@@ -230,14 +252,12 @@ def analyze_target(info: dict, lines: list[str]) -> dict:
     first = rgb[:3]
     solid = rgb == first * pixels
     result["solid"] = first.hex() if solid else None
-    fmt = info["format"]
-    if fmt in FLOATS:
-        pairs = {"nan": b"\xff\x00\xff", "inf": b"\x00\xff\xff"}
-        need = 1 if fmt in GREY_FLOATS or pixels < 4 else 4
-        for kind, colour in pairs.items():
-            count = sum(1 for i in range(0, len(rgb), 3) if rgb[i:i + 3] == colour)
+    markers = marker_counts(info["format"], pixels, rgb)
+    if markers is not None:
+        need, counts = markers
+        for kind, count in counts.items():
             result[f"{kind}_pixels"] = count
-            if solid and first == colour:
+            if solid and first == MARKERS[kind]:
                 flag("error", kind, f"every pixel is the {kind} marker colour")
             elif count >= need:
                 flag("error", kind, f"{count} of {pixels} pixels are the {kind} marker colour")
@@ -339,27 +359,161 @@ def compare(first: Path, second: Path, only: int | None, psnr: float, max_diff: 
     return result
 
 
+def sequence(folder: Path, presented: bool = False) -> dict:
+    frames = find_targets(folder, presented)
+    if not frames:
+        raise ValueError(f"no target dumps found in {folder}")
+    grouped: dict[tuple, dict[int, dict]] = {}
+    for frame in sorted(frames):
+        for index in sorted(frames[frame]):
+            item = frames[frame][index]
+            key = (item["resource"], item["width"], item["height"], item["format"])
+            grouped.setdefault(key, {}).setdefault(frame, item)
+    runs: list[tuple[tuple, list[dict]]] = []
+    for key, by_frame in grouped.items():
+        current: list[dict] = []
+        for frame in sorted(by_frame):
+            if current and frame == current[-1]["frame"] + 1:
+                current.append(by_frame[frame])
+            else:
+                if len(current) >= MIN_SEQUENCE_FRAMES:
+                    runs.append((key, current))
+                current = [by_frame[frame]]
+        if len(current) >= MIN_SEQUENCE_FRAMES:
+            runs.append((key, current))
+    runs.sort(key=lambda entry: (entry[1][0]["frame"], entry[1][0]["index"], entry[0][0],
+                                 entry[0][1] or 0, entry[0][2] or 0,
+                                 -1 if entry[0][3] is None else entry[0][3]))
+    groups = []
+    for (resource, width, height, fmt), items in runs:
+        decoded: list[tuple[int, int, bytes]] = []
+        for item in items:
+            try:
+                w, h, rgb = read_png(item["path"].read_bytes())
+            except (OSError, ValueError) as error:
+                raise ValueError(f"{item['path'].name}: {error}") from None
+            if decoded and (w, h) != decoded[0][:2]:
+                w0, h0 = decoded[0][:2]
+                raise ValueError(f"{item['path'].name}: PNG size {w}x{h} differs from "
+                                 f"{items[0]['path'].name} ({w0}x{h0})")
+            decoded.append((w, h, rgb))
+        pw, ph = decoded[0][:2]
+        frame_nums = [item["frame"] for item in items]
+        steps = [{"frames": [items[i]["frame"], items[i + 1]["frame"]],
+                  **pair_stats(decoded[i][2], decoded[i + 1][2])}
+                 for i in range(len(items) - 1)]
+        median_diff = statistics.median(step["mean_diff"] for step in steps)
+        group = {
+            "resource": resource,
+            "width": pw if fmt is None else width,
+            "height": ph if fmt is None else height,
+            "format": fmt,
+            "png_size": [pw, ph],
+            "frames": frame_nums,
+            "indices": [item["index"] for item in items],
+            "files": [item["path"].name for item in items],
+            "steps": steps,
+            "median_diff": median_diff,
+            "flags": [],
+        }
+
+        def flag(severity: str, kind: str, text: str) -> None:
+            group["flags"].append({"severity": severity, "kind": kind, "message": text})
+
+        if fmt in FLOATS:
+            nan_frames = []
+            inf_frames = []
+            for item, (w, h, rgb) in zip(items, decoded):
+                need, counts = marker_counts(fmt, w * h, rgb)
+                if counts["nan"] >= need:
+                    nan_frames.append(item["frame"])
+                if counts["inf"] >= need:
+                    inf_frames.append(item["frame"])
+            group["nan_frames"] = nan_frames
+            group["inf_frames"] = inf_frames
+            nan_flickers = 0 < len(nan_frames) < len(items)
+            inf_flickers = 0 < len(inf_frames) < len(items)
+            if nan_flickers or inf_flickers:
+                parts = []
+                if nan_flickers:
+                    parts.append(f"nan in frames {', '.join(map(str, nan_frames))}")
+                if inf_flickers:
+                    parts.append(f"inf in frames {', '.join(map(str, inf_frames))}")
+                flag("error", "nan-flicker",
+                     f"marker pixels appear in some frames only ({'; '.join(parts)})")
+        jumps = [s for s in steps
+                 if s["mean_diff"] > FLICKER_RATIO * median_diff
+                 and s["mean_diff"] > FLICKER_MEAN_DIFF
+                 and s["psnr"] is not None and s["psnr"] < FLICKER_PSNR]
+        if jumps:
+            detail = ", ".join(f"{s['frames'][0]}->{s['frames'][1]} (mean {s['mean_diff']:.2f}, "
+                               f"psnr {s['psnr']:.1f} dB)" for s in jumps)
+            flag("warn", "flicker", f"step jump {detail} vs median {median_diff:.2f}")
+        if all(s["max_diff"] == 0 for s in steps):
+            flag("info", "static", f"all {len(items)} frames are identical")
+        groups.append(group)
+    counts = {s: sum(1 for g in groups for f in g["flags"] if f["severity"] == s) for s in RANK}
+    return {"folder": str(folder), "counts": counts, "groups": groups}
+
+
+def format_steps(steps: list[dict]) -> str:
+    parts = []
+    for s in steps:
+        psnr = "inf" if s["psnr"] is None else f"{s['psnr']:.1f}dB"
+        parts.append(f"{s['frames'][0]}->{s['frames'][1]}: mean={s['mean_diff']:.2f} psnr={psnr}")
+    return ", ".join(parts)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", type=Path, help="LARP_CAPTURE folder")
     ap.add_argument("--frame", type=int, help="only this frame")
     ap.add_argument("--compare", type=Path, metavar="FOLDER", help="a second capture of the same frame")
+    ap.add_argument("--sequence", action="store_true", help="check targets across consecutive frames")
     ap.add_argument("--psnr", type=float, default=40.0, help="compare: PSNR in dB below which a target differs")
     ap.add_argument("--max-diff", type=int, default=64, help="compare: max channel difference above which a target differs")
     ap.add_argument("--presented", action="store_true", help="read Neo's final frame-N.png captures only")
     ap.add_argument("--all", action="store_true", help="list unflagged targets too")
     ap.add_argument("--json", action="store_true", help="include every target")
     args = ap.parse_args()
+    if args.sequence and args.compare is not None:
+        ap.error("--sequence cannot be combined with --compare")
+    if args.sequence and args.frame is not None:
+        ap.error("--sequence cannot be combined with --frame")
     for folder in (args.folder, args.compare):
         if folder is not None and not folder.is_dir():
             ap.error(f"not a folder: {folder}")
     try:
-        result = (compare(args.folder, args.compare, args.frame, args.psnr, args.max_diff, args.presented)
-                  if args.compare else check(args.folder, args.frame, args.presented))
+        if args.sequence:
+            result = sequence(args.folder, args.presented)
+        elif args.compare:
+            result = compare(args.folder, args.compare, args.frame, args.psnr, args.max_diff, args.presented)
+        else:
+            result = check(args.folder, args.frame, args.presented)
     except (OSError, ValueError) as error:
         ap.error(str(error))
     if args.json:
         print(json.dumps(result, indent=2, default=str))
+        return
+    if args.sequence:
+        counts = result["counts"]
+        print(f"{len(result['groups'])} groups   {counts['error']} errors   {counts['warn']} warnings   {counts['info']} info")
+        rows = sorted(result["groups"], key=lambda g: (min((RANK[f["severity"]] for f in g["flags"]), default=3),
+                                                       g["frames"][0], g["indices"][0], g["resource"]))
+        for g in rows:
+            if not g["flags"] and not args.all:
+                continue
+            span = f"frames {g['frames'][0]}-{g['frames'][-1]}"
+            if args.presented:
+                name = f"presented {g['width']}x{g['height']} {span}"
+            else:
+                name = (f"{g['resource']} {g['width']}x{g['height']} f{g['format']} "
+                        f"(png {g['png_size'][0]}x{g['png_size'][1]}) {span}")
+            if not g["flags"]:
+                print(f"ok     {name}")
+            for f in g["flags"]:
+                print(f"{f['severity']:6} {name}   {f['kind']}: {f['message']}")
+            print(f"       steps: {format_steps(g['steps'])}")
         return
     if args.compare:
         for text in result["findings"]:

@@ -104,6 +104,9 @@ Neo's C++ layer does not write target dumps yet (`include/larp/gpu/capture.h` sa
 ```
 python tools/neo_target_check.py <folder> [--frame N] [--json]
 python tools/neo_target_check.py <folder> --compare <folder2>
+python tools/neo_target_check.py <folder> --sequence [--json]
 ```
 
 The first form lists solid or black targets (info), NaN or infinity markers in float formats (error) and blocky noise (warning). A flag marks a target to look at and does not prove a fault. The second form matches targets of the same frame by index, size and format and names the first one whose PSNR or maximum difference passes `--psnr` or `--max-diff`. Compare captures made with the same settings, since scaling is per target. `--help` lists the thresholds.
+
+The third form (`--sequence`) checks temporal passes across runs of at least three consecutive frames by grouping targets by resource, size and format regardless of index. It computes per-step mean difference and PSNR and flags `nan-flicker` (error, NaN/Inf markers in some frames only), `flicker` (warning, a step jump over 4x the median and > 8.0 with PSNR < 30 dB) and `static` (info, every step identical).

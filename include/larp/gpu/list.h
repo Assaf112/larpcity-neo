@@ -37,6 +37,7 @@
 #include "larp/gpu/object.h"
 #include "larp/gpu/pageable.h"
 #include "larp/gpu/query.h"
+#include "larp/gpu/owner_mutex.h"
 #include "larp/gpu/queue.h"
 #include "larp/gpu/resource.h"
 
@@ -194,7 +195,7 @@ Hresult create_list_x(This device, const ListDesc* desc, This allocator, This pi
 struct Recording {
   const HostList* host = nullptr;
   RecordState* state = nullptr;
-  std::unique_lock<std::mutex> lock;
+  std::unique_lock<OwnerMutex> lock;
 };
 // with_state: of a title list of ours, if there is a host GPU.
 [[nodiscard]] std::optional<Recording> state_of(This self);

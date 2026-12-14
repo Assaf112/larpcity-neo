@@ -14,12 +14,14 @@
 #include <d3d12.h>
 
 #include <array>
+#include <atomic>
 #include <format>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -381,5 +383,138 @@ TEST(gpu_host_pipeline_name_index) {
   list.pipeline_hashes.reserve(ho::kKeepBytes / sizeof(usize));
   list.release();
   CK(list.pipelines.capacity() == 0 && list.pipeline_hashes.capacity() == 0);
+  put_back();
+}
+
+// Asymmetric OwnerMutex mutual exclusion: the owning thread takes the
+// lock-free fast path (OwnerGuard), while a concurrent external reader
+// (std::lock_guard) and a concurrent non-owner writer (OwnerGuard fallback)
+// must never overlap with the owner or observe torn state.
+TEST(gpu_owner_mutex_excludes_concurrent_reader_and_non_owner) {
+  gpu::OwnerMutex mu;
+  std::atomic<u64> owner_tid{gpu::OwnerMutex::this_thread_token()};
+  std::atomic<int> in_cs{0};
+  std::atomic<u64> overlaps{0};
+  std::atomic<u64> torn_reads{0};
+  std::atomic<bool> stop{false};
+  u64 state_a = 0;
+  u64 state_b = 0;
+
+  std::thread reader([&] {
+    while (!stop.load(std::memory_order_relaxed)) {
+      std::lock_guard lock(mu);
+      if (in_cs.fetch_add(1, std::memory_order_acq_rel) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+      if (state_a != state_b) torn_reads.fetch_add(1, std::memory_order_relaxed);
+      in_cs.fetch_sub(1, std::memory_order_acq_rel);
+    }
+  });
+
+  std::thread non_owner([&] {
+    while (!stop.load(std::memory_order_relaxed)) {
+      gpu::OwnerMutex::OwnerGuard lock(owner_tid, mu);
+      if (in_cs.fetch_add(1, std::memory_order_acq_rel) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+      ++state_a;
+      ++state_b;
+      in_cs.fetch_sub(1, std::memory_order_acq_rel);
+    }
+  });
+
+  for (int i = 0; i < 40'000; ++i) {
+    gpu::OwnerMutex::OwnerGuard lock(owner_tid, mu);
+    if (in_cs.fetch_add(1, std::memory_order_acq_rel) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+    ++state_a;
+    ++state_b;
+    in_cs.fetch_sub(1, std::memory_order_acq_rel);
+  }
+  stop.store(true, std::memory_order_relaxed);
+  reader.join();
+  non_owner.join();
+
+  CK(overlaps.load() == 0);
+  CK(torn_reads.load() == 0);
+  CK(state_a == state_b && state_a >= 40'000);
+}
+
+// HostList concurrent second reader during active recording and ownership
+// handoff across close() -> reset() onto a second thread.
+TEST(gpu_host_list_concurrent_reader_and_ownership_handoff) {
+  struct NoopLease final : ls::HeldLease {
+    void closed() noexcept override {}
+  };
+  ho::HostListCalls c;
+  c.open_allocator = [](ID3D12GraphicsCommandList*) -> std::expected<std::unique_ptr<ls::HeldLease>, std::string> {
+    return std::make_unique<NoopLease>();
+  };
+  c.close = [](ID3D12GraphicsCommandList*) -> std::optional<std::string> { return std::nullopt; };
+  c.opt_list_reuse = [] { return false; };
+  ho::set_host_list_calls(c);
+
+  ls::HostList list;
+  const auto tex_a = texture(std::nullopt);
+  const auto tex_b = texture(std::nullopt);
+  gpu::object::Object res_a(nullptr);
+  gpu::object::Object res_b(nullptr);
+
+  // Thread A opens and records while Thread B concurrently inspects wrote(),
+  // uses_key(), layout_now(), and pipelines under OwnerMutex.
+  list.open();
+  CK(list.owner_tid_.load(std::memory_order_acquire) == gpu::OwnerMutex::this_thread_token());
+
+  std::atomic<bool> phase1_done{false};
+  std::atomic<u64> reads{0};
+  std::thread reader([&] {
+    while (!phase1_done.load(std::memory_order_relaxed)) {
+      (void)list.wrote();
+      (void)list.uses_key();
+      (void)list.layout_now(*tex_a);
+      {
+        std::lock_guard lock(list.pipelines_mu);
+        (void)list.pipelines.size();
+      }
+      reads.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+
+  for (int i = 0; i < 2'000; ++i) {
+    (void)list.uses(&res_a, tex_a, (i & 1) ? 0x8u : 0x80u);
+    list.stated(tex_a, gpu::barriers::kWhole, static_cast<u32>(i & 7), (i & 1) != 0);
+    list.used_pipeline((i & 1) ? "p0" : "p1");
+  }
+  phase1_done.store(true, std::memory_order_relaxed);
+  reader.join();
+  CK(reads.load() > 0);
+  CK(list.pipelines.size() == 2);
+
+  // close() clears ownership so another thread can safely take over on reset().
+  list.close();
+  CK(list.owner_tid_.load(std::memory_order_acquire) == 0);
+
+  std::atomic<bool> phase2_ready{false};
+  std::atomic<bool> phase2_done{false};
+  std::atomic<u64> worker_tid{0};
+  std::thread worker([&] {
+    worker_tid.store(gpu::OwnerMutex::this_thread_token(), std::memory_order_relaxed);
+    list.reset();
+    phase2_ready.store(true, std::memory_order_release);
+    for (int i = 0; i < 2'000; ++i) {
+      (void)list.uses(&res_b, tex_b, (i & 1) ? 0x8u : 0x80u);
+      list.used_pipeline("p2");
+    }
+    list.close();
+    phase2_done.store(true, std::memory_order_release);
+  });
+
+  while (!phase2_ready.load(std::memory_order_acquire)) std::this_thread::yield();
+  while (!phase2_done.load(std::memory_order_acquire)) {
+    (void)list.wrote();
+    (void)list.uses_key();
+    std::lock_guard lock(list.pipelines_mu);
+    (void)list.pipelines.size();
+  }
+  worker.join();
+
+  CK(worker_tid.load() != gpu::OwnerMutex::this_thread_token());
+  CK(list.owner_tid_.load(std::memory_order_acquire) == 0);
+  CK(list.pipelines.size() == 1 && list.pipeline_names().contains("p2"));
   put_back();
 }

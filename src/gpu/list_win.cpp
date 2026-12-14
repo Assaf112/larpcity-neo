@@ -291,7 +291,7 @@ struct List {
   u8* upload_cur = nullptr;
   u8* upload_end = nullptr;
   Host host;
-  std::mutex state_mu;
+  OwnerMutex state_mu;
   std::atomic<u64> owner_tid{0};
   State state;
   // The parts of the recording before `host`, in order, each closed: the
@@ -806,25 +806,15 @@ extern const std::array<object::Fn, 160> kListFunctions;
 extern const std::array<object::Fn, 160> kNewerListFunctions;
 
 // Runs `f` with the host list and draw state of a title list, if there is a
-// host GPU.
-u64 current_tid() noexcept {
-  thread_local const u64 token = [] {
-    static std::atomic<u64> next{1};
-    return next.fetch_add(1, std::memory_order_relaxed);
-  }();
-  return token;
-}
-
+// host GPU. While the list is open on its owning recording thread,
+// `OwnerMutex::OwnerGuard` avoids the underlying `std::mutex` unless a
+// cross-thread reader (`state_of`, `tables_done`, etc.) is active or waiting.
 template <class F>
 void with_state(This self, F&& f) {
   const HostList* const list = host_list(self);
   if (list == nullptr) return;
   List& l = list_of(self);
-  if (l.owner_tid.load(std::memory_order_relaxed) == current_tid()) {
-    f(list, l.state.get());
-    return;
-  }
-  std::lock_guard lock(l.state_mu);
+  OwnerMutex::OwnerGuard lock(l.owner_tid, l.state_mu);
   f(list, l.state.get());
 }
 
@@ -845,7 +835,7 @@ Hresult new_title_list(u32 kind, This allocator, This pipeline, const Iid* iid, 
     list->state = State(h.draw_state_new != nullptr ? h.draw_state_new() : nullptr, h.draw_state_drop);
     draw(h.draw_set_pipeline, list->state.get(), pipeline);
   }
-  list->owner_tid.store(current_tid(), std::memory_order_release);
+  list->owner_tid.store(OwnerMutex::this_thread_token(), std::memory_order_release);
   return object::hand_out(object::kList, list, iid, kListIids, out);
 }
 
@@ -926,14 +916,14 @@ Hresult reset(This self, This allocator, This pipeline) {
   }
   if (const HostList* const host = host_list(self)) {
     std::lock_guard lock(list.state_mu);
-    list.owner_tid.store(current_tid(), std::memory_order_release);
+    list.owner_tid.store(OwnerMutex::this_thread_token(), std::memory_order_release);
     descriptor::host::clear_list_memo(reinterpret_cast<usize>(host));
     hl::reset(host);
     record_compute(host, list.kind);
     if (const auto f = hooks().cardzones_own_start) f(host);
     draw(hooks().draw_reset, list.state.get(), pipeline);
   } else {
-    list.owner_tid.store(current_tid(), std::memory_order_release);
+    list.owner_tid.store(OwnerMutex::this_thread_token(), std::memory_order_release);
   }
   return object::kOk;
 }

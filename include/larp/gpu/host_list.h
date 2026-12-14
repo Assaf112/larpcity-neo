@@ -44,6 +44,7 @@
 #include "larp/gpu/host_buffers.h"
 #include "larp/gpu/host_defer.h"
 #include "larp/gpu/host_scratch.h"
+#include "larp/gpu/owner_mutex.h"
 #include "larp/gpu/query_record.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/resource.h"
@@ -337,34 +338,24 @@ struct HostList {
   [[nodiscard]] std::optional<std::pair<ID3D12Resource*, u64>> indirect_slot(u64 size) const;
 
   // ---- state (the Rust's fields, each behind its own lock as there) ----
-  // Recording thread token while the host list is open (0 when closed/reset).
-  // Recording methods skip per-field mutexes when called from the owner thread.
+  // Recording thread token while the host list is open (0 when closed/cleared).
+  // Recording methods use `OwnerLock` (backed by `OwnerMutex::OwnerGuard`) to
+  // avoid acquiring the underlying `std::mutex` on the owner thread while still
+  // guaranteeing full mutual exclusion against any concurrent cross-thread
+  // reader or lifecycle call that acquires `named_mu` / `entries_mu` /
+  // `pipelines_mu` / `deferred_mu` via `std::lock_guard` / `std::unique_lock`.
   mutable std::atomic<u64> owner_tid_{0};
-  static u64 this_thread_token() noexcept {
-    thread_local const u64 token = [] {
-      static std::atomic<u64> next{1};
-      return next.fetch_add(1, std::memory_order_relaxed);
-    }();
-    return token;
-  }
+  static u64 this_thread_token() noexcept { return OwnerMutex::this_thread_token(); }
   struct OwnerLock {
-    std::mutex* mu = nullptr;
-    OwnerLock(const HostList& list, std::mutex& m) {
-      if (list.owner_tid_.load(std::memory_order_relaxed) != this_thread_token()) {
-        mu = &m;
-        mu->lock();
-      }
-    }
-    ~OwnerLock() {
-      if (mu != nullptr) mu->unlock();
-    }
+    OwnerMutex::OwnerGuard guard;
+    OwnerLock(const HostList& list, OwnerMutex& m) : guard(list.owner_tid_, m) {}
     OwnerLock(const OwnerLock&) = delete;
     OwnerLock& operator=(const OwnerLock&) = delete;
   };
-  mutable std::mutex named_mu;
+  mutable OwnerMutex named_mu;
   // By host copy (its pointer).
   mutable FlatMap<usize, Named> named;
-  mutable std::mutex entries_mu;
+  mutable OwnerMutex entries_mu;
   mutable std::vector<Stated> entries;
   mutable std::mutex away_mu;
   // The layer's own textures out of their resting state, each with the state it is in.
@@ -376,7 +367,7 @@ struct HostList {
   mutable std::atomic<bool> pass_state{false};
   mutable std::atomic<u64> uses_changed{0};
   mutable std::atomic<u64> texture_writes_{0};
-  mutable std::mutex pipelines_mu;
+  mutable OwnerMutex pipelines_mu;
   // Own the names until reset. Indices survive vector growth, including short strings.
   mutable FlatMap<u64, usize> pipeline_hashes;
   mutable std::vector<std::string> pipelines;
@@ -392,7 +383,7 @@ struct HostList {
   mutable std::optional<ScratchPlace> padding_zeros_;
   // Held while the Deferred (9b) is cleared or run at the close (HostListCalls deferred_clear/deferred_at_close are
   // called under it), and while held_lately is emptied.
-  mutable std::mutex deferred_mu;
+  mutable OwnerMutex deferred_mu;
   // Copies the list holds, each at the place its address falls on, 0 for none (written under deferred_mu).
   mutable std::array<std::atomic<usize>, kHeldLately> held_lately{};
   // What the list does on the CPU when it is submitted (behind deferred_mu; host_defer.h).

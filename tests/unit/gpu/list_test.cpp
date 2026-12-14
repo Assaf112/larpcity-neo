@@ -9,11 +9,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <format>
 #include <functional>
 #include <map>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -1537,6 +1539,88 @@ TEST(gpu_list_pix_events_follow_the_title_list) {
   CHECK(host_of(list)->log.empty());
   CHECK(drop(list) == 0 && g.discards == discards + 2 && drop(allocator) == 0);
   gpu::pix::set_pix_hooks({});
+  li::detail::reset();
+  li::set_list_hooks({});
+}
+
+// Concurrent list::state_of() reader while the owner thread actively records
+// via with_state(), plus ownership handoff across Close() -> Reset() onto a
+// second thread.
+TEST(gpu_list_state_of_concurrent_reader_and_close_reset_handoff) {
+  static std::atomic<int> in_state{0};
+  static std::atomic<int> overlaps{0};
+  in_state.store(0, std::memory_order_relaxed);
+  overlaps.store(0, std::memory_order_relaxed);
+
+  li::ListHooks hooks = standin();
+  hooks.draw_draw = [](li::RecordState* s, const li::HostList*, u32 v, u32 i, u32 fv, u32 fi) {
+    if (in_state.fetch_add(1, std::memory_order_acq_rel) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+    fs(s)->log.push_back(std::format("draw {} {} {} {}", v, i, fv, fi));
+    in_state.fetch_sub(1, std::memory_order_acq_rel);
+  };
+  li::set_list_hooks(hooks);
+
+  const ob::This allocator = make_allocator();
+  const ob::This list = make_list(allocator);
+  REQUIRE(allocator != nullptr && list != nullptr);
+
+  // Phase 1: creator thread owns and records draws while a second thread
+  // repeatedly calls list::state_of() (acquiring OwnerMutex::lock()).
+  std::atomic<bool> phase1_done{false};
+  std::atomic<usize> last_seen{0};
+  std::atomic<bool> monotonic_ok{true};
+  std::thread reader([&] {
+    usize prev = 0;
+    while (!phase1_done.load(std::memory_order_relaxed)) {
+      if (std::optional<li::Recording> r = li::state_of(list)) {
+        if (in_state.fetch_add(1, std::memory_order_acq_rel) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+        const usize n = fs(r->state)->log.size();
+        if (n < prev) monotonic_ok.store(false, std::memory_order_relaxed);
+        prev = n;
+        last_seen.store(n, std::memory_order_relaxed);
+        in_state.fetch_sub(1, std::memory_order_acq_rel);
+      }
+    }
+  });
+
+  constexpr int kDraws = 2'000;
+  for (int i = 0; i < kDraws; ++i) at<Draw>(list, 12)(list, 3, 1, 0, 0);
+  phase1_done.store(true, std::memory_order_relaxed);
+  reader.join();
+
+  CHECK(overlaps.load() == 0);
+  CHECK(monotonic_ok.load());
+  // 1 initial "pipeline 0x0" entry from make_list + kDraws draw entries.
+  CHECK(state_of(list)->log.size() == static_cast<usize>(kDraws) + 1);
+
+  // Phase 2: Close on Thread A, Reset on Thread B (handoff), record on
+  // Thread B while Thread A concurrently inspects via list::state_of().
+  CHECK(at<Plain>(list, 9)(list) == ob::kOk);
+
+  std::atomic<bool> reset_done{false};
+  std::atomic<bool> phase2_done{false};
+  std::thread worker([&] {
+    CHECK(at<Reset>(list, 10)(list, allocator, nullptr) == ob::kOk);
+    reset_done.store(true, std::memory_order_release);
+    for (int i = 0; i < kDraws; ++i) at<Draw>(list, 12)(list, 6, 1, 0, 0);
+    CHECK(at<Plain>(list, 9)(list) == ob::kOk);
+    phase2_done.store(true, std::memory_order_release);
+  });
+
+  while (!reset_done.load(std::memory_order_acquire)) std::this_thread::yield();
+  while (!phase2_done.load(std::memory_order_acquire)) {
+    if (std::optional<li::Recording> r = li::state_of(list)) {
+      if (in_state.fetch_add(1, std::memory_order_acq_rel) != 0) overlaps.fetch_add(1, std::memory_order_relaxed);
+      (void)fs(r->state)->log.size();
+      in_state.fetch_sub(1, std::memory_order_acq_rel);
+    }
+  }
+  worker.join();
+
+  CHECK(overlaps.load() == 0);
+  // Previous (kDraws + 1) entries + 1 "reset 0x0" entry + kDraws draw entries.
+  CHECK(state_of(list)->log.size() == static_cast<usize>(kDraws) * 2 + 2);
+  CHECK(drop(list) == 0 && drop(allocator) == 0);
   li::detail::reset();
   li::set_list_hooks({});
 }

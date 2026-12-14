@@ -728,6 +728,7 @@ if(LARP_TESTS)
     tests/unit/gpu/residency_test.cpp
     tests/unit/gpu/record_priority_test.cpp
     tests/unit/gpu/queue_test.cpp
+    $<$<PLATFORM_ID:Windows>:tests/unit/gpu/async_lane_test.cpp>
     tests/unit/gpu/list_test.cpp
     tests/unit/gpu/pipeline_test.cpp
     tests/unit/gpu/query_test.cpp

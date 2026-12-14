@@ -51,8 +51,9 @@ struct PlaceReal {
   const descriptor::host::HostHeap* host = nullptr;
 
   std::optional<ScratchView> scratch_view(u64 len) const {
-    const auto hook = draw_hooks().host_list_scratch_view;
-    return hook != nullptr ? hook(list, len) : std::nullopt;
+    const auto& h = draw_hooks();
+    if (h.host_list_scratch_view_table != nullptr) return h.host_list_scratch_view_table(list, len);
+    return h.host_list_scratch_view != nullptr ? h.host_list_scratch_view(list, len) : std::nullopt;
   }
   void no_scratch() const {
     static std::once_flag flag;

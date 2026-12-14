@@ -8,6 +8,7 @@
 #include "larp/gpu/draw.h"
 #include "larp/gpu/draw_bind.h"
 #include "larp/gpu/draw_rects.h"
+#include "larp/gpu/host_list.h"
 #include "larp/gpu/resource.h"
 
 namespace larp::gpu::draw {
@@ -72,10 +73,12 @@ void set_stencil_ref(const HostList* list, u32 reference) {
 }
 
 void set_depth_bounds(const HostList* list, f32 min, f32 max) {
+  if (list != nullptr && list->list7 != nullptr) {
+    list->list7->OMSetDepthBounds(min, max);
+    return;
+  }
   ID3D12GraphicsCommandList* const l = commands(list);
   if (l == nullptr) return;
-  // (host.rs keeps the list's ID3D12GraphicsCommandList7; asked here until
-  // it is ported.)
   ID3D12GraphicsCommandList1* l1 = nullptr;
   if (SUCCEEDED(l->QueryInterface(IID_PPV_ARGS(&l1)))) {
     l1->OMSetDepthBounds(min, max);
@@ -172,6 +175,7 @@ void dispatch(const HostList* list, u32 x, u32 y, u32 z) {
 // the reference the query adds is let go at once, the host list's own
 // keeps it.
 ID3D12GraphicsCommandList6* mesh_commands(const HostList* list) {
+  if (list != nullptr && list->list7 != nullptr) return list->list7;
   ID3D12GraphicsCommandList* const l = commands(list);
   if (l == nullptr) return nullptr;
   ID3D12GraphicsCommandList6* l6 = nullptr;

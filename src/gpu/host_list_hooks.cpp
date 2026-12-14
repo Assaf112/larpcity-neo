@@ -100,6 +100,11 @@ void fill_list_hooks() noexcept {
     if (!p) return std::nullopt;
     return draw::ScratchView{draw::HostRef(draw::HostRef{}, static_cast<void*>(p->buffer)), p->offset, p->gpu, p->data};
   };
+  d.host_list_scratch_view_table = [](const HostList* h, u64 len) -> std::optional<draw::ScratchView> {
+    const std::optional<list::ScratchPlace> p = h->scratch_view_aligned(len, 16);
+    if (!p) return std::nullopt;
+    return draw::ScratchView{draw::HostRef(draw::HostRef{}, static_cast<void*>(p->buffer)), p->offset, p->gpu, p->data};
+  };
   d.host_list_first_use = [](const HostList* h, usize key) { return h->first_use(key); };
   d.host_list_defer_host_read = [](const HostList* h, const u8* src, usize len,
                                    std::move_only_function<void()> read) { h->defer_host_read(src, len, std::move(read)); };

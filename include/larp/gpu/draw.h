@@ -213,6 +213,7 @@ struct DrawHooks {
   // HostList::scratch_view, scratch, defer_fill, card_constants and
   // card_constants_at.
   std::optional<ScratchView> (*host_list_scratch_view)(const HostList* list, u64 len) = nullptr;
+  std::optional<ScratchView> (*host_list_scratch_view_table)(const HostList* list, u64 len) = nullptr;
   std::optional<std::pair<u64, u8*>> (*host_list_scratch)(const HostList* list, u64 len) = nullptr;
   void (*host_list_defer_fill)(const HostList* list, u8* to, u64 from, usize len, StepFrom step) = nullptr;
   std::optional<u64> (*host_list_card_constants)(const HostList* list, const ShadowRef& copy, u64 address,

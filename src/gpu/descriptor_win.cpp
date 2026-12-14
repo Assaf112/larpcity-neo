@@ -525,7 +525,7 @@ struct Views {
   }
 };
 struct Tables {
-  std::mutex views_mu;
+  std::shared_mutex views_mu;
   Views views;
   // Title slots (their handles) written with a view of a texture object that
   // had no host copy then, by texture. A title texture gets its host copy on
@@ -826,7 +826,7 @@ std::optional<View> view_at(u32 i, u32 generation) {
   switch (kind_of(generation)) {
     case 0: {
       Tables& t = tables();
-      std::lock_guard lock(t.views_mu);
+      std::shared_lock lock(t.views_mu);
       if (i >= t.views.list.size() || t.views.list[i].second != generation) return std::nullopt;
       return t.views.list[i].first;
     }

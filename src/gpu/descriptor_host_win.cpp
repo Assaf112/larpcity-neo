@@ -1,4 +1,5 @@
 #include "larp/gpu/descriptor_host.h"
+#include "larp/shader/emit/dense.h"
 #include "larp/shader/emit/emit.h"
 
 #include <windows.h>
@@ -848,6 +849,7 @@ void write_shift(const Shifts* shifts, u32 index, u32 shift) noexcept {
   // (A shift past a byte never equals what is held, and is stored.)
   if (u32{held.load(std::memory_order_relaxed)} == shift) return;
   held.store(static_cast<u8>(shift), std::memory_order_relaxed);
+  if (!shifts->card_) return;
   // Inside the mapping; shaders read it while we write (a dword, written
   // with the slot's descriptor, which they read at the same time likewise).
   *static_cast<volatile u32*>(shifts->card_ + index) = shift;
@@ -1667,6 +1669,9 @@ std::unique_ptr<HostHeap> HostHeap::make(bool sampler, u32 count) {
   u8* shifts_data = nullptr;
   if (table("raw view shifts by view heap slot", shifts_buffer, hh.shifts_gpu_, shifts_data))
     hh.shifts_ = std::make_shared<Shifts>(reinterpret_cast<u32*>(shifts_data), std::move(shifts_buffer));
+  else if (!sampler && (shader::emit::shader_opt() & (shader::emit::kOptSelectiveBias | shader::emit::kOptPackedBias)))
+    // A fully packed program still reads the CPU mirror when neither GPU allocation succeeded.
+    hh.shifts_ = std::make_shared<Shifts>(nullptr, Kept{});
   // A view heap: [0, count) the title's, `title_null` null, the single
   // slots, the staged views, null to the end.
   hh.count_ = fitted;
@@ -1885,7 +1890,7 @@ std::optional<u64> HostHeap::strides_gpu() const noexcept {
   return strides_ ? std::optional<u64>(strides_gpu_) : std::nullopt;
 }
 std::optional<u64> HostHeap::shifts_gpu() const noexcept {
-  return shifts_ != nullptr ? std::optional<u64>(shifts_gpu_) : std::nullopt;
+  return shifts_ && shifts_->card_ ? std::optional<u64>(shifts_gpu_) : std::nullopt;
 }
 
 void HostHeap::set_shift(u32 index, u32 shift) const noexcept { write_shift(shifts_.get(), index, shift); }

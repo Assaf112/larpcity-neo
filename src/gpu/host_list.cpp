@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <format>
 
+#include "larp/core/hash.h"
 #include "larp/core/log.h"
 #include "larp/gpu/allocators.h"
 #include "larp/gpu/host_device.h"
@@ -399,8 +400,11 @@ bool HostList::skippable_after_steps() const {
 }
 
 void HostList::used_pipeline(std::string_view name) const {
+  const u64 h = fast64(std::span<const u8>(reinterpret_cast<const u8*>(name.data()), name.size()));
   std::lock_guard lock(pipelines_mu);
-  if (!pipelines.contains(name)) pipelines.emplace(name);
+  if (const std::string* const* seen = pipeline_hashes.find(h); seen != nullptr && **seen == name) return;
+  const auto [it, inserted] = pipelines.emplace(name);
+  if (inserted) pipeline_hashes.try_emplace(h, &*it);
 }
 
 // ---- gpu-host-8b: opening, closing, release, the prelude, markers ----
@@ -584,6 +588,7 @@ void HostList::clear() const {
   pass_state.store(false, std::memory_order_relaxed);
   {
     std::lock_guard lock(pipelines_mu);
+    pipeline_hashes.clear();
     pipelines.clear();
   }
   {

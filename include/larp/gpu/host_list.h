@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "larp/core/base.h"
+#include "larp/core/containers/flat_map.h"
 #include "larp/gpu/barriers.h"
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/host_batch.h"
@@ -350,6 +351,8 @@ struct HostList {
   mutable std::atomic<u64> uses_changed{0};
   mutable std::atomic<u64> texture_writes_{0};
   mutable std::mutex pipelines_mu;
+  // O(1) hash cache -> stable std::set node pointer (cleared alongside `pipelines`).
+  mutable FlatMap<u64, const std::string*> pipeline_hashes;
   mutable std::set<std::string, std::less<>> pipelines;
   mutable std::atomic<u8> repeat_{0};
   mutable std::atomic<u64> hudless_{0};

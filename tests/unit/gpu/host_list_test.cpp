@@ -335,6 +335,13 @@ TEST(gpu_host_list_stated_layouts) {
   CK(list.take_hudless() == 7 && list.hudless() == 0);
   list.used_pipeline("p");
   list.used_pipeline("p");
-  CK(list.pipelines.size() == 1);
+  list.used_pipeline("q");
+  list.used_pipeline("p");
+  CK(list.pipelines.size() == 2 && list.pipelines.contains("p") && list.pipelines.contains("q"));
+  CK(list.pipeline_hashes.size() == 2);
+  list.release();
+  CK(list.pipelines.empty() && list.pipeline_hashes.empty());
+  list.used_pipeline("p");
+  CK(list.pipelines.size() == 1 && list.pipeline_hashes.size() == 1);
   put_back();
 }

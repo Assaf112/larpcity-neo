@@ -32,8 +32,7 @@ DWORD WINAPI thread_main(void* p) {
 
 }  // namespace
 
-Opened open(const char16_t* path) {
-  const wchar_t* wide_path = reinterpret_cast<const wchar_t*>(path);
+Opened open(const wchar_t* wide_path) {
   // Goes through `files`, so paths on our virtual drives work too.
   void* handle = files::CreateFileW(wide_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
   const DWORD error = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;

@@ -15,6 +15,15 @@
 
 namespace larp::hle::dstorage::io {
 
+// The factory slot uses native wide characters on Windows. A platform with
+// 32-bit wchar_t still receives UTF-16 code units from the caller.
+#if defined(_WIN32)
+using PathChar = wchar_t;
+#else
+using PathChar = char16_t;
+#endif
+static_assert(sizeof(PathChar) == 2);
+
 // A file is the platform's handle, null for none. A host error is the Win32
 // error code (another platform gives the code Windows would).
 
@@ -28,7 +37,7 @@ struct Opened {
 
 // Opens the title's path for reading (a path on a virtual drive too); others
 // may read the file meanwhile.
-[[nodiscard]] Opened open(const char16_t* path);
+[[nodiscard]] Opened open(const PathChar* path);
 // What others may do with a host file opened by open_host.
 enum class Share : u8 { None, Read, ReadWrite };
 // A host file opened for reading (the module's tests); null if it does not

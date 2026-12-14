@@ -998,7 +998,7 @@ extern const xgameruntime::Methods<16> kQueueVtable;
 using Factory = const Object*;
 
 // Opens `path` for reading; the file object owns the handle.
-Hresult open_file(Factory, const char16_t* path, const Guid* iid, Out out) {
+Hresult open_file(Factory, const io::PathChar* path, const Guid* iid, Out out) {
   if (path == nullptr) return kInvalidArg;
   const io::Opened opened = io::open(path);
   void* const handle = opened.file;
@@ -1237,7 +1237,7 @@ void* open_file_for_tests(const Path& path, std::optional<bool> seeks, bool shar
 
 void* open_file_as_the_title_for_tests(const Path& path) {
   void* out = nullptr;
-  return open_file(nullptr, path.u16string().c_str(), nullptr, &out) == kOk ? out : nullptr;
+  return open_file(nullptr, path.string<io::PathChar>().c_str(), nullptr, &out) == kOk ? out : nullptr;
 }
 
 void release_file_for_tests(void* file) { release(static_cast<Instance<File>*>(file)); }

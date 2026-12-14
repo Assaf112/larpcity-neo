@@ -529,7 +529,9 @@ larp_library(larp_hle
   src/hle/modules/gameinput/sdl.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/gameinput/sdl_win.cpp>
   src/hle/modules/gameinput/script.cpp
+  src/hle/modules/dstorage.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/dstorage_win.cpp>
+  src/hle/modules/dstorage/store.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/dstorage/store_win.cpp>
   src/hle/modules/gameinput/stats.cpp
   src/hle/modules/gameinput/mouse.cpp

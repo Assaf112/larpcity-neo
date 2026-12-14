@@ -13,6 +13,9 @@
 #include "larp/core/log.h"
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/draw.h"
+
+#include <bit>
+#include <cstring>
 #include "larp/gpu/frame.h"
 #include "larp/gpu/shadow_copy.h"
 #include "larp/shader/emit/shader.h"
@@ -149,11 +152,11 @@ bool State::input_buffers(const HostList* list, u32 slots, bool indexed) {
     // Whether every slot the layout reads got its host copy (one without is
     // asked again by the next draw).
     bool whole = true;
-    std::array<VertexView, 32> views{};
-    usize count = 0;
-    for (usize slot = 0; slot < vertex.size(); ++slot) {
-      if ((slots & (u32{1} << slot)) == 0) continue;
-      count = slot + 1;
+    const usize count = slots != 0 ? static_cast<usize>(32 - std::countl_zero(slots)) : 0;
+    std::array<VertexView, 32> views;
+    if (count > 0) std::memset(views.data(), 0, count * sizeof(VertexView));
+    for (u32 mask = slots; mask != 0; mask &= mask - 1) {
+      const usize slot = static_cast<usize>(std::countr_zero(mask));
       const VertexView v = vertex[slot];
       if (v.address == 0 || v.size == 0) continue;
       const ShadowRef copy = memo.find(v.address, v.size, Asker::Vertex);

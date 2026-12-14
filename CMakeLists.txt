@@ -560,9 +560,10 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/display_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgamesave_win.cpp>
   src/hle/modules/xstore.cpp
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xgameruntime_win.cpp>
+  src/hle/modules/xgameruntime.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xasync_win.cpp>
   src/hle/modules/xuser.cpp
+  src/hle/modules/xgameui.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgameui_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xpackage_win.cpp>
   src/hle/modules/xnetworking.cpp

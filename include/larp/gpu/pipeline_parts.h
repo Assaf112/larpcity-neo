@@ -367,7 +367,7 @@ struct InPlay {
 };
 // In-play creations from their blob and compiled without one (`in_play`).
 [[nodiscard]] std::pair<InPlay, InPlay> in_play_counts() noexcept;
-// Successful driver calls on this title thread within one make. A live
+// Successful driver calls on this thread within one make. A live
 // shared pipeline or a failed attempt records no successful driver time.
 struct WaitCreations {
   u64 loaded = 0, compiled = 0;
@@ -438,7 +438,7 @@ class CachedOnly {
 void set_warming(bool warming, bool passed);
 [[nodiscard]] std::pair<bool, bool> warming();
 // Exchange this thread's active scope. Outside an in-play make it is null.
-WaitCreations* set_in_play(WaitCreations* now) noexcept;
+std::optional<WaitCreations*> set_in_play(std::optional<WaitCreations*> now) noexcept;
 // The entries' folder (entries_dir).
 [[nodiscard]] std::optional<Path> entries();
 
@@ -501,11 +501,10 @@ void reset();
 template <class F>
 auto in_play(F&& f, WaitCreations* sample) {
   // Puts the thread's earlier state back, however `f` ends.
-  WaitCreations local;
   struct Restore {
-    WaitCreations* was;
+    std::optional<WaitCreations*> was;
     ~Restore() { detail::set_in_play(was); }
-  } restore{detail::set_in_play(sample != nullptr ? sample : &local)};
+  } restore{detail::set_in_play(std::optional{sample})};
   return f();
 }
 
@@ -881,7 +880,7 @@ void configure_graphics_pipeline_residency(bool keep);
 void note_gameplay_frames(u64 frames) noexcept;
 void note_non_gameplay_window() noexcept;
 // The render phases are ready and the meter has observed at least 120 gameplay frames.
-// This gates the optional worker policy. It never changes the explicit wait policy.
+// Gates the optional worker policy and the workers' in-play counts.
 [[nodiscard]] bool world_loaded() noexcept;
 
 // The pixel shaders of the title's decoration bake (draw.rs), by the first

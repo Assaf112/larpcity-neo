@@ -1041,7 +1041,12 @@ bool workers() {
               {
                 // Cleared however `make` ends: no stale maker for a waiter to raise.
                 const detail::Making making(p->maker, worker_id(i));
-                p->make();
+                // Sample at the start of the make so warm-up work stays out
+                // of the totals even if play begins before the driver returns.
+                if (!holding_input() && world_loaded())
+                  blobs::in_play([&] { p->make(); });
+                else
+                  p->make();
               }
               g_busy.fetch_sub(1, kRelaxed);
               // Raised by a waiter: only the worker sets itself back, at its
@@ -1630,7 +1635,7 @@ void run(usize slot, bool reports) {
     bool kept;
     {
       const make::detail::Making making(p->maker, worker_id(slot));
-      kept = load(*p);
+      kept = !holding_input() && world_loaded() ? blobs::in_play([&] { return load(*p); }) : load(*p);
     }
     raised = make::detail::after_made(lock, mark, raised);
     if (kept) {

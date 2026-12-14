@@ -612,10 +612,14 @@ TEST(gpu_pipeline_host_pipelines_by_the_workers) {
   const ob::This dev = gpu::device::device();
   using Compute = ob::Hresult (*)(ob::This, const pl::ComputeHead*, const ob::Iid*, ob::This*);
   using Stream = ob::Hresult (*)(ob::This, const pl::StreamDesc*, const ob::Iid*, ob::This*);
+  // The worker pool and menu hold may have already run in another test.
+  pl::make::detail::set_phases_done(false);
+  pl::make::detail::forget_world_frames();
   const auto before = pl::make::detail::counts();
+  const auto before_warmup = pl::blobs::in_play_counts();
   const u64 made = pl::blobs::made(), loaded = pl::blobs::loaded();
 
-  // A compute pipeline is made by a worker and kept.
+  // A compute pipeline is made by a worker during warmup and kept.
   const auto c = container(0x300);
   const pl::ComputeHead head{nullptr, {c.data(), c.size()}};
   ob::This compute = nullptr;
@@ -626,6 +630,7 @@ TEST(gpu_pipeline_host_pipelines_by_the_workers) {
   CHECK(host->compute && host->pso != nullptr && host->root != nullptr && host->stages.size() == 1);
   CHECK(host->name == pl::named(pl::shaders_of(compute)) && !host->stages[0].user_data);
   CHECK(pl::blobs::made() == made + 1 && pl::quad_pipeline(compute) == nullptr);
+  CHECK(pl::blobs::in_play_counts() == before_warmup);
   // A second owner takes either a fresh driver object from disk or the
   // resident one. Blob accounting must reflect only actual driver calls.
   const bool sharing = pl::detail::env("LARP_SHARE_LIVE_PSO") == "1";
@@ -667,9 +672,27 @@ TEST(gpu_pipeline_host_pipelines_by_the_workers) {
 
   // The pipeline an earlier run listed (the created-lists test) was queued at
   // the first creation; with the queue empty the title gets its input.
-  CHECK(until([] { return pl::make::detail::listed_queued() && pl::making() == 0 && !pl::holding_input(); }));
+  REQUIRE(until([] { return pl::make::detail::listed_queued() && pl::making() == 0 && !pl::holding_input(); }));
   CHECK(pl::host_counts()[3] == 0);
   pl::wait_until_all_made();
+
+  // The first high-draw frames establish play. A new graphics PSO is
+  // compiled by a worker, without a draw asking the title thread to make it.
+  const auto play_stream = graphics_stream(vs, ps, 1);
+  const pl::StreamDesc play_desc{sizeof play_stream, reinterpret_cast<const u8*>(&play_stream)};
+  const auto before_play = pl::blobs::in_play_counts();
+  ob::This play_graphics = nullptr;
+  pl::note_gameplay_frames(120);
+  CHECK(pl::make::world_loaded());
+  const auto play_result = at<Stream>(dev, 86)(dev, &play_desc, &pl::kPipelineIids[0], &play_graphics);
+  const bool play_finished = until([] { return pl::making() == 0; });
+  pl::make::detail::forget_world_frames();
+  CHECK(play_result == 0 && play_graphics != nullptr && play_finished);
+  const auto after_play = pl::blobs::in_play_counts();
+  CHECK(pl::blobs::made() == made + 3);
+  CHECK(after_play.first == before_play.first && after_play.second.n == before_play.second.n + 1);
+  if (play_graphics != nullptr) CHECK(let_go(play_graphics) == 0);
+
   pl::save_pipeline_cache();
   CHECK(pl::removal_note().starts_with("pipelines: "));
   CHECK(let_go(compute) == 0 && let_go(graphics) == 0 && let_go(twice) == 0);
@@ -1439,19 +1462,21 @@ TEST(gpu_pipeline_wait_creations_are_local_to_the_active_make) {
   bl::in_play(
       [&] {
         bl::in_play([&] { driver.request(*store, kBlobA, false); }, &cold);
-        // A simultaneous worker creation cannot count towards either
-        // the enclosing title-thread wait or the in-play totals.
+        // An in-play worker contributes to the totals while the enclosing
+        // title-thread sample records its own calls.
         bool created = false;
         std::jthread worker([&] {
           int token = 0;
           void* out = nullptr;
-          const auto hr = bl::detail::pipeline_in(
-              nullptr, kPso, "graphics",
-              [&](const std::vector<u8>*, void** pso) {
-                *pso = &token;
-                return ob::kOk;
-              },
-              {}, &out);
+          const auto hr = bl::in_play([&] {
+            return bl::detail::pipeline_in(
+                nullptr, kPso, "graphics",
+                [&](const std::vector<u8>*, void** pso) {
+                  *pso = &token;
+                  return ob::kOk;
+                },
+                {}, &out);
+          });
           created = hr == ob::kOk && out == &token;
         });
         worker.join();
@@ -1471,7 +1496,7 @@ TEST(gpu_pipeline_wait_creations_are_local_to_the_active_make) {
   CHECK(fallback.compiled == 1 && fallback.loaded == 0 && fallback.loaded_us == 0);
   CHECK(fallback.file_loads == 0 && fallback.callback_us == 0 && fallback.lookup_us == 0 && fallback.other_scopes == 0);
   const auto after = bl::in_play_counts();
-  CHECK(after.first.n == before.first.n + 1 && after.second.n == before.second.n + 2);
+  CHECK(after.first.n == before.first.n + 1 && after.second.n == before.second.n + 3);
   driver.request(*store, kBlobB, false);
   CHECK(bl::in_play_counts() == after);
   CHECK(bl::take_last_name() == std::optional<std::string>(kPso));

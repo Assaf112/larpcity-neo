@@ -165,6 +165,24 @@ std::function<bool(const Line&)> unblocked(std::span<const list::HostList* const
   return [runs](const Line& line) { return !table().blocked_by(line.written, line.by_copy, runs); };
 }
 
+// Reentrancy-safe thread_local vector pool: borrows cached capacity on entry
+// and returns it on scope exit (bounded to avoid holding huge outliers).
+template <class T>
+struct PooledVec {
+  std::vector<T>& pool;
+  std::vector<T> vec;
+  explicit PooledVec(std::vector<T>& p, usize reserve_n = 0) : pool(p), vec(std::exchange(p, {})) {
+    vec.clear();
+    if (vec.capacity() < reserve_n) vec.reserve(reserve_n);
+  }
+  ~PooledVec() {
+    vec.clear();
+    if (vec.capacity() <= 4096 && vec.capacity() > pool.capacity()) pool = std::move(vec);
+  }
+  PooledVec(const PooledVec&) = delete;
+  PooledVec& operator=(const PooledVec&) = delete;
+};
+
 }  // namespace
 
 const SubmitCalls& submit_calls() noexcept { return table(); }
@@ -241,10 +259,13 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   // The ranges shaders write are counted for it (with the relay).
   k.preparing(number);
   const u64 started = k.now_us();
-  std::vector<ID3D12CommandList*> lists;
-  lists.reserve(2 * runs.size());
+  thread_local std::vector<ID3D12CommandList*> lists_pool;
+  PooledVec<ID3D12CommandList*> lists_guard(lists_pool, 2 * runs.size());
+  std::vector<ID3D12CommandList*>& lists = lists_guard.vec;
   const bool route = queue == queues::kCompute && host.async;
-  std::vector<ID3D12CommandList*> mirrors;
+  thread_local std::vector<ID3D12CommandList*> mirrors_pool;
+  PooledVec<ID3D12CommandList*> mirrors_guard(mirrors_pool);
+  std::vector<ID3D12CommandList*>& mirrors = mirrors_guard.vec;
   // The references sync_list gave, held until the lists are on the queue.
   std::vector<Held<ID3D12CommandList>> syncs;
   // The submitting thread's Batch, its capacity reused across submissions.
@@ -312,9 +333,12 @@ Submitted submit(Host& host, std::span<const list::HostList* const> runs, bool l
   }
   list::PreludeNotes noted;
   // Where groups of `lists` end (send_groups), and per run the group its list is in.
-  std::vector<usize> ends;
-  std::vector<usize> groups_of;
-  groups_of.reserve(runs.size());
+  thread_local std::vector<usize> ends_pool;
+  thread_local std::vector<usize> groups_of_pool;
+  PooledVec<usize> ends_guard(ends_pool);
+  PooledVec<usize> groups_of_guard(groups_of_pool, runs.size());
+  std::vector<usize>& ends = ends_guard.vec;
+  std::vector<usize>& groups_of = groups_of_guard.vec;
   const bool any_waits = std::any_of(late_plan().planned.begin(), late_plan().planned.end(),
                                      [](const auto& p) { return p.second.kind == Planned::Kind::Wait; });
   for (usize i = 0; i < runs.size(); ++i) {

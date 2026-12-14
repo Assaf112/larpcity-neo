@@ -143,6 +143,33 @@ TEST(gpu_shadow_copy_shader_writes_go_back_as_runs) {
   CK(!copy->writes_pending());
 }
 
+TEST(gpu_shadow_pending_across_submissions) {
+  fresh();
+  g_watched = false;
+  Title t;
+  std::vector<u8> data(kPage, 0);
+  auto copy = sh::Shadow::make(nullptr, data.data(), 0x1000'0000, t.start(), kPage);
+  const usize a = t.start() + 16, b = t.start() + 64;
+  const sh::Range left{a, a + 16}, right{b, b + 16};
+  const auto complete = [&](const sh::Range& r) { copy->copy_back_done(std::span(&r, 1)); };
+  const auto held = [&](const sh::Range& r) { return copy->take_exact(std::span(&r, 1))[2]; };
+  sh::preparing(11);
+  copy->closing(a, 16);
+  CK(copy->writes_pending() && held(left) == 16);
+  copy->writing(a, 16);
+  copy->writing(b, 16);
+  sh::take_snapshots();
+  sh::preparing(12);
+  copy->writing(a, 16);
+  complete(left);
+  CK(copy->writes_pending() && held(left) == 16 && held(right) == 16);
+  complete(right);
+  CK(copy->writes_pending() && copy->update(a, 16) == 0 && held(right) == 0);
+  complete(left);
+  CK(!copy->writes_pending() && held(left) == 0 && copy->update(a, 16) == 16);
+  sh::preparing(0);
+}
+
 TEST(gpu_shadow_copy_a_lists_uses_hold_and_defer) {
   fresh();
   Title t;

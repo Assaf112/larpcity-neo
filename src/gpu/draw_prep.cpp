@@ -5,6 +5,7 @@
 // (targets_used). What they ask of modules not ported yet goes through
 // DrawHooks.
 #include <algorithm>
+#include <bit>
 #include <format>
 #include <memory>
 #include <mutex>
@@ -149,11 +150,11 @@ bool State::input_buffers(const HostList* list, u32 slots, bool indexed) {
     // Whether every slot the layout reads got its host copy (one without is
     // asked again by the next draw).
     bool whole = true;
+    // The API receives the prefix through the highest active slot, including holes.
+    const usize count = static_cast<usize>(std::bit_width(slots));
     std::array<VertexView, 32> views{};
-    usize count = 0;
-    for (usize slot = 0; slot < vertex.size(); ++slot) {
-      if ((slots & (u32{1} << slot)) == 0) continue;
-      count = slot + 1;
+    for (u32 mask = slots; mask != 0; mask &= mask - 1) {
+      const usize slot = static_cast<usize>(std::countr_zero(mask));
       const VertexView v = vertex[slot];
       if (v.address == 0 || v.size == 0) continue;
       const ShadowRef copy = memo.find(v.address, v.size, Asker::Vertex);

@@ -303,6 +303,31 @@ TEST(gpu_host_submit_sent_ahead) {
   g_host = nullptr;
 }
 
+TEST(gpu_host_submit_scratch_reset_between_groups) {
+  const Saved saved;
+  stand_tables();
+  ho::Host host;
+  g_host = &host;
+  auto k = ho::submit_calls();
+  static bool split = false;
+  k.ends_at_write = [](const HostList& l) { return split && id(&l) == 1; };
+  ho::set_submit_calls(k);
+  for (usize n : {3u, 1u, 2u, 1u, 3u}) {
+    g_log.clear();
+    split = n > 1;
+    const auto runs = lists(n);
+    auto got = ho::submit(host, runs, true, false, 0, {});
+    REQUIRE(got.has_value());
+    const auto& sent = got->second;
+    CHECK(g_log == (split ? "groups 1 of 2\n" : "groups 0 of 1\n"));
+    CHECK(sent.writes.size() == n);
+    for (usize i = 0; i < sent.writes.size(); ++i) {
+      CHECK(sent.writes[i].fence == (split && i == 0 ? 20u : 30u));
+    }
+  }
+  g_host = nullptr;
+}
+
 TEST(gpu_host_submit_single_queue_preserves_fences) {
   const Saved saved;
   stand_tables();

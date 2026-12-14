@@ -53,6 +53,10 @@ class NeoDiagnoseTests(unittest.TestCase):
         self.assertEqual(report["findings"], [])
         self.assertIn("does not prove", render_text(report))
 
+    def test_incomplete_header_does_not_consume_the_next_line(self):
+        self.assertEqual(analyze("larp build \nthis larp build changed\n"
+                                 "larp build dev (unknown)\n")["build"], "dev (unknown)")
+
     def test_build_name_excludes_structured_build_field(self):
         log = (
             '2026-12-12T22:25:50.172098Z  INFO larp_gpu::host: '

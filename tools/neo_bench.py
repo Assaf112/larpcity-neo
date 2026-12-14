@@ -172,7 +172,48 @@ def queue_waits(time, line):
             for (q, tag), (sent, late) in totals.items()]
 
 
-def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=None, changes=None):
+INTERVALS = "present intervals us:"
+
+
+def checked_intervals(text, meter):
+    """Match the count and rounded P99 and maximum logged by Meter::intervals_line."""
+    parts = text.split()
+    if len(parts) != meter["frames"] or not all(re.fullmatch(r"[0-9]{1,10}", x) for x in parts):
+        return None
+    values = list(map(int, parts))
+    if not values or min(values) <= 0 or max(values) >= 2**32 - 1:
+        return None
+    p99 = sorted(values)[(99 * (len(values) - 1) + 50) // 100]
+    for actual, key in ((p99, "p99_ms"), (max(values), "worst_ms")):
+        if abs(actual - meter[key] * 1000) > 50.0001:
+            return None
+    return values
+
+
+def summarize_intervals(rows, batches):
+    host = [r for r in rows if r["source"] == "host"]
+    valid = [batches[r["time"]] for r in host if batches.get(r["time"])]
+    if not valid:
+        return None
+    values = sorted(v for batch in valid for v in batch)
+    n = len(values)
+
+    def low(divisor):
+        if n < divisor:
+            return None
+        count = (n + divisor - 1) // divisor
+        return round(1e6 * count / sum(values[-count:]), 3)
+
+    def percentile(p):
+        return values[(p * (n - 1) + 50) // 100] / 1000
+
+    return dict(frames=n, windows=len(valid), selected_windows=len(host), fps=round(1e6 * n / sum(values), 3),
+                low_1_fps=low(100), low_01_fps=low(1000), p50_ms=percentile(50), p95_ms=percentile(95),
+                p99_ms=percentile(99), worst_ms=values[-1] / 1000,
+                over_100ms=n - bisect_right(values, 100000), over_250ms=n - bisect_right(values, 250000))
+
+
+def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=None, changes=None, intervals=None):
     """Merge split stdout/stderr logs chronologically. Never attach metrics across distant windows."""
     events = set()
     meta, builds, commits = {}, set(), set()
@@ -188,14 +229,14 @@ def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=Non
                     line = line[m.end():].lstrip()
                     if any(t in line for t in (" fps,", "times between presents", "presents a second",
                                                "card memory, the system", "pipeline warmup", "workers_making_s", "streamed memory:",
-                                               "uploaded buffer copies since startup", "GPU gaps ", STOOD,
+                                               "uploaded buffer copies since startup", "GPU gaps ", STOOD, INTERVALS,
                                                "FidelityFX context upscaler=", "frame generation: on,",
                                                "frame generation: off;", "creations in earlier runs are queued",
                                                "every queued one is made",
                                                "render phases are built", "host pipeline workers: started",
                                                "waited for its pipeline in play", "DLSS: feature made")):
                         events.add((timestamp(m[1]), line))
-                if m := re.search(r"\blarp build ([\w.-]+)(?: \(([0-9a-f]+)\))?", line):
+                if m := re.search(r"(?:^|: )larp build[ \t]+([\w.+-]+)(?=\s|$)(?:[ \t]+\(([0-9a-f]+|unknown)\))?", line):
                     name, commit = m[1], m[2]
                     builds.add(name)
                     if commit:
@@ -215,6 +256,7 @@ def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=Non
         raise ValueError("Multiple builds in log inputs. Supply only files from one session")
     frames, phases, waits = [], {}, {}
     meters, memory = {}, {}
+    raw = {}
     for time, line in sorted(events):
         if uploads is not None and (m := UPLOAD_COPIES.search(line)):
             placed, padded, fallback = map(int, m.groups())
@@ -272,6 +314,9 @@ def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=Non
             # The extra creation details can share the event's timestamp.
             if "ms" in fields:
                 waits[time] = max(waits.get(time, 0), number(fields["ms"]))
+        if intervals is not None and INTERVALS in line:
+            # The DXGI return trace is a separate stream and can include generated frames.
+            raw.setdefault(time, []).append(line.partition(INTERVALS)[2])
         if m := PRESENT.search(line):
             meters[time] = dict(frames=int(m[1]), p99_ms=number(m[2]), worst_ms=number(m[3]))
         elif m := re.search(r"card's own in use (\d+) MB of a budget of (\d+) MB", line):
@@ -288,14 +333,23 @@ def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=Non
     previous = {}
     wait_times = sorted(waits)
     before, after = sorted(meters), sorted(memory)
+    interval_times = sorted(raw)
     for row in frames:
         t, key = row["time"], row["source"]
         if t == previous.get(key):
             raise ValueError("Conflicting frame records at the same time. Check log inputs")
         if key == "host":
+            if intervals is not None and interval_times:
+                # Track missing summaries as well as malformed interval lists.
+                intervals[t] = None
             i, j = bisect_right(before, t) - 1, bisect_left(after, t)
             if i >= 0 and (t - before[i]).total_seconds() <= 1 and before[i] in meters:
                 row.update(meters.pop(before[i]))
+                if intervals is not None and interval_times:
+                    k = bisect_right(interval_times, before[i]) - 1
+                    if k >= 0 and (before[i] - interval_times[k]).total_seconds() <= 1:
+                        lines = raw.pop(interval_times[k], [])
+                        intervals[t] = checked_intervals(lines[0], row) if len(lines) == 1 else None
             if j < len(after) and (after[j] - t).total_seconds() <= 1 and after[j] in memory:
                 row.update(memory.pop(after[j]))
         # A timestamp marks the end of a window. Use the meter duration where available.
@@ -433,7 +487,8 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
     uploads = []
     gpu_gaps = []
     gpu_waits, changes = [], []
-    meta, frames, phases = parse_logs(paths, streaming, uploads, gpu_gaps, gpu_waits, changes)
+    intervals = {}
+    meta, frames, phases = parse_logs(paths, streaming, uploads, gpu_gaps, gpu_waits, changes, intervals)
     samples = load_samples(load)
     warnings, segments, settings = [], [], {}
     if len({r["value"] for r in changes if r["event"] == "Upscaler context"}) > 1:
@@ -465,7 +520,7 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
     results, groups, traces = [], defaultdict(list), []
     if not report:
         segments = [dict(n=1, name="Session", route="Session", start=frames[0]["start"], end=frames[-1]["time"])]
-    included = []
+    included, pacing = [], []
     for seg in segments:
         n, start, end = seg["n"], seg["start"], seg["end"]
         if report:
@@ -476,6 +531,8 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
                       (x["draws"] is not None and x["draws"] >= min_draws and
                        (max_draws is None or x["draws"] <= max_draws))]
         included.extend(subset)
+        if report and (rates := summarize_intervals(subset, intervals)):
+            pacing.append(dict(segment=n, **rates))
         if not subset:
             warnings.append(f"Segment {n} has no complete matching windows. Check log, time zone and duration.")
         for source in ("host", "fg"):
@@ -522,6 +579,12 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
             warnings.append("Reported repeats differ from recorded segments.")
     if any(x["source"] == "fg" for x in included):
         warnings.append("FG presents and pictures shown are separate from host FPS. FG has no draw filter.")
+    if rates := summarize_intervals(included, intervals):
+        pacing.insert(0, dict(segment="All selected", **rates))
+        if rates["windows"] != rates["selected_windows"]:
+            warnings.append("Raw host interval coverage is partial. Frame statistics use only verified windows.")
+    elif intervals:
+        warnings.append("No usable raw host intervals in the selected windows.")
     routes = []
     for (route, source), rows in groups.items():
         rates = [r["rate_mean"] for r in rows]
@@ -544,7 +607,7 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
     return dict(schema=1, mode="routes" if report else "session", meta=meta, settings=settings,
                 complete=complete and all(x["windows"] for x in results), phases=phase_stats(meta, phases, samples),
                 summary=summaries, segments=results, groups=routes, windows=traces, warnings=warnings, streaming=streaming,
-                gpu_waits=gpu_waits, render_events=changes,
+                gpu_waits=gpu_waits, render_events=changes, frame_pacing=pacing,
                 uploads=uploads, gpu_gaps=gpu_gaps, gpu_gap_summary=gap_summary(gpu_gaps),
                 logged_waits=sum(x.get("pipeline_waits", 0) for x in included))
 
@@ -660,6 +723,15 @@ def html_report(data):
                     'The percentage counts objects and cannot predict frame time.</p>')
         body.append(table(rows, dict(time="Report UTC", placed="Shared heap", padded="Padded", fallback="Fallback",
                                      total="Total copies", placed_pct="Shared heap %")))
+    if rows := data.get("frame_pacing"):
+        body.append('<h2>Host frame intervals</h2>'
+                    '<p>Only verified raw host intervals are included. Lows use the mean duration of the slowest '
+                    '1% and 0.1% of frames. They require at least 100 and 1,000 frames respectively. '
+                    'These rates measure host timing and exclude the separate DXGI return trace.</p>')
+        body.append(table(rows, dict(segment="Segment", windows="Verified windows", selected_windows="Selected",
+                                     frames="Frames", fps="Host FPS", low_1_fps="1% low", low_01_fps="0.1% low",
+                                     p50_ms="P50 ms", p95_ms="P95 ms", p99_ms="P99 ms", worst_ms="Worst ms",
+                                     over_100ms=">100 ms", over_250ms=">250 ms")))
     if rows := data.get("render_events"):
         body.append('<h2>Rendering changes · full log</h2>'
                     '<p>Context sizes are limits. Logged events alone cannot establish the settings of every frame.</p>')
@@ -714,8 +786,9 @@ def html_report(data):
                       dict(name="Segment", samples="CPU samples", process_cpu_pct="Neo CPU %", system_cpu_pct="System CPU %",
                            available_min_mib="Min RAM MiB", gpu_samples="GPU samples", gpu_load_pct="GPU load %",
                            gpu_temp_max_c="Max °C", gpu_power_w="Power W", gpu_vram_max_mb="Sampled VRAM MB")))
-    body.append('<footer>Rates are averages over roughly five seconds. P99 is summarized across windows. '
-                'A window may contain several long gaps. Dashes indicate missing measurements.</footer></main></html>')
+    body.append('<footer>Window rates cover roughly five seconds. Each window may contain several long gaps. '
+                'The frame table uses individual intervals when available. Dashes indicate missing measurements.'
+                '</footer></main></html>')
     return "".join(body)
 
 
@@ -723,7 +796,7 @@ def write_outputs(folder, result):
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "summary.json").write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
     (folder / "report.html").write_text(html_report(result), encoding="utf-8")
-    optional = ("streaming", "uploads", "gpu_gaps", "gpu_waits", "render_events")
+    optional = ("streaming", "uploads", "gpu_gaps", "gpu_waits", "render_events", "frame_pacing")
     for name in ("segments", "windows", "groups", *optional):
         if name in optional and not result.get(name):
             continue

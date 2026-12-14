@@ -15,7 +15,10 @@ from pathlib import Path
 from typing import Callable
 
 
-BUILD_RE = re.compile(r"\blarp build[ \t]+(\S+(?:[ \t]+\([^)\r\n]+\))?)", re.IGNORECASE)
+BUILD_RE = re.compile(
+    r"(?:^[ \t]*|: )larp build[ \t]+([\w.+-]+(?=\s|$)(?:[ \t]+\((?:[0-9a-f]+|unknown)\))?)",
+    re.IGNORECASE | re.MULTILINE,
+)
 ADAPTER_RE = re.compile(
     r"host device: selected high-performance adapter adapter=(.+?) "
     r"vendor=(0x[0-9a-fA-F]+) vram_mb=(\d+)",

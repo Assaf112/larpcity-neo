@@ -218,6 +218,57 @@ class Bench(unittest.TestCase):
         self.assertEqual(rows[0]["refusals_per_second"], "")
         self.assertIn("Streaming memory", (output / "report.html").read_text(encoding="utf8"))
 
+    def test_intervals_use_host_samples_only_and_keep_exact_thresholds(self):
+        values = [10000] * 996 + [100000, 100001, 250000, 250001]
+        raw = " ".join(map(str, values))
+        events = (line("00:00:08", "DXGI Present return intervals us: 12 45") +
+                  line("00:00:09", "present intervals us: " + raw) +
+                  line("00:00:09", "times between presents over 1000 frames: 99th 10.0, longest 250.0") +
+                  host("00:00:10") + fg("00:00:10"))
+        self.write(events + host("00:00:20"))
+        data = b.analyze([self.log, self.log])
+        row, = data["frame_pacing"]
+        self.assertEqual((row["windows"], row["selected_windows"], row["frames"]), (1, 2, 1000))
+        self.assertEqual((row["over_100ms"], row["over_250ms"]), (3, 1))
+        self.assertEqual(row["fps"], round(1e9 / sum(values), 3))
+        self.assertEqual(row["low_1_fps"], round(1e7 / sum(values[-10:]), 3))
+        self.assertEqual(row["low_01_fps"], round(1e6 / 250001, 3))
+        self.assertEqual([row[k] for k in ("p50_ms", "p95_ms", "p99_ms", "worst_ms")], [10, 10, 10, 250.001])
+        self.assertTrue(any("coverage is partial" in w for w in data["warnings"]))
+        b.write_outputs(self.root / "out", data)
+        self.assertTrue((self.root / "out" / "frame_pacing.csv").exists())
+
+    def test_no_inferred_lows_from_short_or_invalid_intervals(self):
+        raw = line("00:00:08", "present intervals us: 20000 50000")
+        meter = line("00:00:09", "times between presents over 2 frames: 99th 50.0, longest 50.0")
+        self.write(raw + meter + host("00:00:10"))
+        row, = b.analyze([self.log])["frame_pacing"]
+        self.assertEqual(row["frames"], 2)
+        self.assertIsNone(row["low_1_fps"])
+        self.assertIsNone(row["low_01_fps"])
+        for bad in ("50000", "0 50000", "20000 60000", "2.0 50000", "4294967295 50000", "20000 50000 ..."):
+            self.write(raw.replace("20000 50000", bad) + meter + host("00:00:10"))
+            self.assertEqual(b.analyze([self.log])["frame_pacing"], [], bad)
+        for bad in (raw + raw.replace("20000", "30000"), raw.replace("08Z", "03Z"),
+                    raw.replace("present intervals", "DXGI Present return intervals")):
+            self.write(bad + meter + host("00:00:10"))
+            self.assertEqual(b.analyze([self.log])["frame_pacing"], [])
+
+    def test_only_selected_host_batches_contribute_to_frame_percentiles(self):
+        def event(t, samples, high, draws):
+            return (line(t, "present intervals us: " + samples) +
+                    line(t, f"times between presents over 2 frames: 99th {high}, longest {high}") +
+                    host(t, draws=draws))
+        self.write(event("00:00:05", "250001 300000", "300.0", 100) +
+                   event("00:00:10", "10000 20000", "20.0", 5000) +
+                   event("00:00:15", "100000 190000", "190.0", 9000))
+        good, = b.analyze([self.log], max_draws=7500)["frame_pacing"]
+        self.assertEqual((good["frames"], good["worst_ms"], good["selected_windows"]), (2, 20, 1))
+        self.write(host("00:00:10") + line("00:00:09", "present intervals us: 9000000"))
+        d = b.analyze([self.log])
+        self.assertFalse(d["frame_pacing"])
+        self.assertTrue(any("No usable raw host intervals" in w for w in d["warnings"]))
+
     def test_queued_reports_split_late_and_early_per_queue(self):
         header = b.STOOD + ", per frame over 30 frames, by the waits put on their queue ahead of them: "
         item = ("behind waits of several kinds 1.250 ms in 3.0 stretches, of them 0.750 ms in 2.0 "
@@ -330,6 +381,17 @@ class Bench(unittest.TestCase):
         self.write(info + "larp build neo-t8\n" + host("00:00:05"))
         with self.assertRaisesRegex(ValueError, "Multiple builds"):
             b.analyze([self.log])
+
+    def test_split_build_headers_preserve_revision_in_either_order(self):
+        err = self.root / "play.log.err"
+        err.write_text(line("00:00:01", 'larp build neo-test+1 build="neo-test+1"')
+                       + host("00:00:05"), encoding="utf-8")
+        self.write("larp build neo-test+1 (abc1234)\nthis larp build differs\n")
+        for paths in ([self.log, err], [err, self.log]):
+            self.assertEqual(b.analyze(paths)["meta"]["build"], "neo-test+1 (abc1234)")
+        err.write_text("larp build neo-test+1 (abc1235)\n" + host("00:00:05"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Multiple builds"):
+            b.analyze([err, self.log])
 
     def test_card_vendor_mismatch_parses_adapter(self):
         self.write("  card         AMD Radeon RX 7900 XTX (DXGI NVIDIA, Windows AMD), 24 GB (24564 MiB), "

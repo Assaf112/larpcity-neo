@@ -2,6 +2,17 @@
 
 [neo_bench.py](neo_bench.py) turns existing logs into a local HTML report with a timeline, the five largest host gaps over 100 ms, pipeline preparation, hardware samples and CSV exports. It uses Python 3.10 or newer and the standard library. It makes no network requests and starts no workload.
 
+## Compare GPU pass timings
+
+For captures recorded with `LARP_CARD_TIMES=passes`, run
+`python tools/neo_pass_report.py first.log --compare second.log`.
+Use `--json` to include every program shared by the selected captures.
+Compare the same route, settings and cache state. Read the graphics and compute queues separately because they can overlap.
+
+Each group shows milliseconds per frame, stretches per frame, mean milliseconds per stretch and the longest stretch. The mean divides total time by the number of stretches across all selected windows. If the per-frame cost rises, compare how often the work ran and how long each stretch took.
+
+A stretch runs between GPU timestamp marks. It may include several draws or dispatches, resource binding and barriers. A program name identifies the associated work. Isolating the shader's execution cost requires finer timing.
+
 ## Read streaming memory reports
 
 When the runtime reports refused requests, the HTML report, `summary.json` and `streaming.csv` separate the streaming pool budget from arena space. A full budget can reject a request even when the arena has space. The pool limit covers only streaming memory.

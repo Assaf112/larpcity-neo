@@ -2,6 +2,8 @@
 
 This guide covers the native **Windows AMD** and **Windows NVIDIA** packages. Both use the C++ Direct3D 12 renderer and shader translator. The selected adapter, driver and available runtimes determine which features work. Check **F10** for the active settings and **F9** for performance.
 
+For offline timing charts, shader preparation and repeatable route comparisons, see [Neo benchmark reports](tools/NEO-BENCH.md).
+
 ## Choose a starting point
 
 | Goal | Try first | What to watch |

@@ -1,0 +1,47 @@
+# Neo benchmark reports
+
+[neo_bench.py](neo_bench.py) turns existing logs into a local HTML report with a timeline, the five largest host gaps over 100 ms, pipeline preparation, hardware samples and CSV exports. It uses Python 3.10 or newer and the standard library. It makes no network requests and starts no workload.
+
+## Review a session
+
+From the repository root in PowerShell, use a new output directory each time.
+
+```powershell
+python -I -B tools/neo_bench.py --log logs/play.log --out results/session
+```
+
+Open `results/session/report.html`. For split streams, add `--log logs/play.log.err` from the same session. If only the second stream contains timing records, you can pass it alone. A report without `--out` prints a terminal summary.
+
+The default session filter selects host windows with at least 1,500 draws per frame, including any ongoing pipeline work. Set `--min-draws 0` to include lighter host windows or use `--min-draws 5500 --max-draws 7499` to study a specific range. Draw counts are a rough workload indicator. Match the scene and settings before drawing conclusions.
+
+## Compare repeatable routes
+
+The optional [LarpBench](https://github.com/NaoNerfaMeuQ/LarpBench) input is its text report. Keep the matching hardware CSV beside it with the same base name. The report uses local time while Neo writes UTC. Supply the recording machine's UTC offset on the capture date, for example `--utc-offset=-03:00`. Omitting the offset uses the analysis machine's local time zone.
+
+```powershell
+python -I -B tools/neo_bench.py --report A/bench-20260110-110000.txt --log A/play.log --utc-offset=+05:30 --out results/A
+python -I -B tools/neo_bench.py --report B/bench-20260110-130000.txt --log B/play.log --utc-offset=+05:30 --baseline results/A/summary.json --out results/B
+```
+
+- Use identical routes, speed, time, weather and repeats. Keep cache state, driver, profile, resolution, upscaling, frame generation and power settings consistent except for the variable under test. The tool cannot verify route contents or every setting.
+- Aim for at least three repeats per route. The report gives each repeat's window mean equal weight and shows the range across repeats. A range above 5% of the mean triggers a warning. A single pass provides no estimate of variation.
+- For older reports without a settings line, use `--route-settings 100,1,12,1` **only** if the recorded speed percent, repeats, hour and weather match those values. Unknown settings disable comparison.
+- Route mode includes complete windows only, with a one-second entry margin for rounded local timestamps. It skips draw filtering. Comparison requires complete reports, matching route order, repeats and rate sources, at least three windows and at least 75% time coverage per segment and source. Duration tolerance is the greater of two seconds or 5% of baseline duration.
+
+## Measure preparation CPU use
+
+On Windows, [measure-neo-load.ps1](measure-neo-load.ps1) can sample an active session. Use English performance counter names and capture the phase of interest. Keep other compilation jobs idle during comparisons.
+
+```powershell
+.\tools\measure-neo-load.ps1 -OutputCsv .\load.csv -Samples 3600
+python -I -B tools/neo_bench.py --log logs/play.log --load load.csv --out results/sampled
+```
+
+The reporter also accepts a `neo-sample.ps1` CSV with UTC timestamps. It averages process and total system CPU over samples inside each interval. Check sample counts and available RAM alongside warmup time, shader cache hits and misses, new pipelines and time held before rendering. Worker occupancy divides worker time by elapsed time and configured warmup workers. A worker can wait inside a driver call. CPU use requires separate measurements.
+
+## Interpret the results
+
+- Host FPS, frame-generation presents per second and pictures shown per second are separate metrics. Frame-generation records have no draw filter. The chart uses capture order and omits unselected time.
+- A window typically spans about five seconds. The mean weights windows equally. P99 is the median of per-window 99th percentiles. The logs cannot reconstruct per-frame 1% lows or exact hitch counts.
+- An amber bar marks a window containing a gap over 100 ms. Compare its longest pipeline wait with the gap and check memory against the budget sampled at that window's end. Coincidence alone does not prove the cause.
+- `summary.json` contains the full analysis. `segments.csv`, `groups.csv` and `windows.csv` show individual runs, grouped results and the timeline. Missing measurements stay blank in CSV. Review hardware details, timestamps and route names before sharing reports.

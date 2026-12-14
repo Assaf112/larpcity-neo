@@ -248,6 +248,23 @@ TEST(translation_compact_half) {
         REQUIRE(narrow(top | 0x7f800001u | (i << 13), rtz) == (sign | 0x7e00u | i));
     }
   }
+  // Count emitted operations before the optimizer. No separate exponent
+  // shift or add is needed, and only truncation has a separate infinity test.
+  for (bool rtz : {false, true}) {
+    unsigned shifts = 0, adds = 0, selects = 0;
+    (void)em::lower::compact_half_bits(0u, rtz, [](u32 x) { return x; },
+        [&](Bin op, u32, u32) {
+          shifts += op == Bin::Shl;
+          adds += op == Bin::Add;
+          return 0u;
+        }, [&](u32, u32, u32, u32) {
+          ++selects;
+          return 0u;
+        });
+    CHECK(shifts <= (rtz ? 0u : 1u));
+    CHECK(adds <= (rtz ? 0u : 2u));
+    CHECK(selects <= (rtz ? 6u : 5u));
+  }
   for (const Words& program : {Words{0x6404'0300}, Words{0xbfa4'000c, 0x6404'0300}}) {
     const auto standard = translate(program, {});
     const auto compact = translate(program, kCompact);

@@ -338,7 +338,7 @@ std::array<u8, 32> rules_digest(const NativeProgram* program, std::optional<u64>
     any = true;
   }
   if (options.compact_half) {
-    tag(20);
+    tag(31);  // Compact half packs the exponent before rounding.
     any = true;
   }
   if (options.fast_minmax || options.mesh_counts || options.native_f16) {

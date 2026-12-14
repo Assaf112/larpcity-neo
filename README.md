@@ -82,6 +82,7 @@ These settings apply to the current development source. Change one setting at a 
 | --- | --- |
 | `LARP_NEO_GEOMETRY_WHOLE=1` | Try whole streamed geometry buffers on cards with at least 14 GiB of dedicated memory. Neo checks the current budget and can fall back to tiled allocation. This can increase memory use. |
 | `LARP_SHADER_OPT=grouped` | Group translation retries for complex shaders. Compare preparation time with equivalent caches. |
+| `LARP_COMPACT_HALF=1` | Use a shorter integer sequence to round 32-bit values to 16-bit floats. Arithmetic precision stays the same. Allow shaders to recompile, then compare GPU frame times and matching images with warm caches. |
 | `LARP_BUFFER_HEAP_MB=128` | NVIDIA adapters with up to 8 GiB use 32 MiB blocks by default. Select `32`, `64` or `128` to compare. Other adapters still default to 128 MiB. |
 | `LARP_COMPACT_TEXHEAPS=0` | NVIDIA adapters with up to 8 GiB and Tier 2 support now share compact texture heaps automatically. Use `0` for separate 64 MiB pools, `1` for compact separate pools or `shared` to request sharing on Tier 2. |
 | `LARP_HEAP_FIRST_LANE=0` | On AMD, Neo reads uniform pixel shader descriptor indices from the first active lane by default. Set this to `0` in `bin/neo-switches.txt` to compare with the earlier behavior. |

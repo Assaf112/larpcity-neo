@@ -29,6 +29,34 @@ CRASH_RE = re.compile(
     r"larp: (?:first-chance |unhandled )?exception (0x[0-9a-fA-F]+)",
     re.IGNORECASE,
 )
+DEVICE_REMOVED_RE = re.compile(
+    r"(?:host GPU device removed|;\s*device removed:)[^\r\n]*",
+    re.IGNORECASE,
+)
+DEVICE_REMOVED_COUNTS_RE = re.compile(
+    r"host GPU device removed after (?:(\d+) submissions? sent ahead of|a submission of) (\d+) lists?",
+    re.IGNORECASE,
+)
+DEVICE_REMOVED_REASON_RE = re.compile(
+    r";\s*device removed:\s*[^;\r\n]*?\b(0x[0-9a-fA-F]{8})\b",
+    re.IGNORECASE,
+)
+PIPELINE_REMOVED_REFUSAL_RE = re.compile(
+    r"host (?:mesh )?pipeline: refused\s+error=0x887a0005\b",
+    re.IGNORECASE,
+)
+DRED_ON_RE = re.compile(
+    r"device-removed data (?:on|asked) \(LARP_D3D12_DRED\)"
+    r"|;\s*(?:page fault at 0x|breadcrumbs \(done/count, list\)|no device-removed data from this D3D12)",
+    re.IGNORECASE,
+)
+DEVICE_REMOVAL_REASONS = {
+    "0x887a0001": "DXGI_ERROR_INVALID_CALL: invalid call",
+    "0x887a0005": "DXGI_ERROR_DEVICE_REMOVED: device removed",
+    "0x887a0006": "DXGI_ERROR_DEVICE_HUNG: device hung",
+    "0x887a0007": "DXGI_ERROR_DEVICE_RESET: device reset",
+    "0x887a0020": "DXGI_ERROR_DRIVER_INTERNAL_ERROR: driver internal error",
+}
 
 
 def analyze(log_text: str, path_exists: Callable[[str], bool] | None = None) -> dict:
@@ -91,6 +119,64 @@ def analyze(log_text: str, path_exists: Callable[[str], bool] | None = None) -> 
             }
         )
 
+    removal_match = DEVICE_REMOVED_RE.search(log_text)
+    if removal_match:
+        removal_line = removal_match.group(0)
+        reason_match = DEVICE_REMOVED_REASON_RE.search(removal_line)
+        reason_code = reason_match.group(1).lower() if reason_match else None
+        reason = DEVICE_REMOVAL_REASONS.get(reason_code) if reason_code else None
+        counts_match = DEVICE_REMOVED_COUNTS_RE.search(removal_line)
+        submissions: int | None = None
+        lists: int | None = None
+        if counts_match:
+            submissions = int(counts_match.group(1)) if counts_match.group(1) is not None else 1
+            lists = int(counts_match.group(2))
+        secondary_refusals = len(PIPELINE_REMOVED_REFUSAL_RE.findall(log_text[removal_match.end() :]))
+        dred_enabled = bool(DRED_ON_RE.search(log_text))
+
+        summary = "The host D3D12 GPU device was removed"
+        if reason_code and reason:
+            summary += f" ({reason_code}, {reason})"
+        elif reason_code:
+            summary += f" ({reason_code})"
+        if submissions is not None and lists is not None:
+            sub_word = "submission" if submissions == 1 else "submissions"
+            list_word = "list" if lists == 1 else "lists"
+            summary += f" after {submissions} {sub_word} and {lists} {list_word}"
+        parts = [summary + "."]
+        if secondary_refusals:
+            refusal_word = "refusal" if secondary_refusals == 1 else "refusals"
+            parts.append(
+                f"Followed by {secondary_refusals} secondary pipeline {refusal_word} "
+                "(0x887a0005) as a consequence of the lost device."
+            )
+        if dred_enabled:
+            parts.append(
+                "DRED (LARP_D3D12_DRED) was enabled for this run; inspect the DRED "
+                "details alongside the removal line."
+            )
+        else:
+            parts.append(
+                "DRED was off for this run; set LARP_D3D12_DRED=1 for the next run "
+                "to record command-list breadcrumbs and page-fault details."
+            )
+        finding: dict = {
+            "severity": "error",
+            "code": "GPU_DEVICE_REMOVED",
+            "message": " ".join(parts),
+            "dred_enabled": dred_enabled,
+            "secondary_pipeline_refusals": secondary_refusals,
+        }
+        if reason_code:
+            finding["reason_code"] = reason_code
+        if reason:
+            finding["reason"] = reason
+        if submissions is not None:
+            finding["submissions"] = submissions
+        if lists is not None:
+            finding["lists"] = lists
+        result["findings"].append(finding)
+
     crash_codes = list(dict.fromkeys(match.group(1).lower() for match in CRASH_RE.finditer(log_text)))
     for code in crash_codes:
         result["findings"].append(
@@ -141,6 +227,25 @@ def render_text(report: dict) -> str:
             lines.append(f"  Win32 error: {finding['win32_error']}")
         if finding.get("exception"):
             lines.append(f"  Exception: {finding['exception']}")
+        if finding.get("reason_code"):
+            reason = finding.get("reason")
+            detail = f"{finding['reason_code']} ({reason})" if reason else finding["reason_code"]
+            lines.append(f"  Reason: {detail}")
+        if finding.get("submissions") is not None or finding.get("lists") is not None:
+            in_flight = []
+            if finding.get("submissions") is not None:
+                sub_word = "submission" if finding["submissions"] == 1 else "submissions"
+                in_flight.append(f"{finding['submissions']} {sub_word}")
+            if finding.get("lists") is not None:
+                list_word = "list" if finding["lists"] == 1 else "lists"
+                in_flight.append(f"{finding['lists']} {list_word}")
+            lines.append(f"  In flight: {', '.join(in_flight)}")
+        if finding.get("secondary_pipeline_refusals"):
+            lines.append(
+                f"  Secondary pipeline refusals (0x887a0005): {finding['secondary_pipeline_refusals']}"
+            )
+        if finding.get("dred_enabled") is not None:
+            lines.append(f"  DRED: {'on' if finding['dred_enabled'] else 'off'}")
     return "\n".join(lines)
 
 

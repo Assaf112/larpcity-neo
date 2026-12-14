@@ -148,17 +148,22 @@ larp_library(larp_loader
   src/loader/console_insn.cpp
   src/loader/relocate.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/relocate_win.cpp>
+  src/loader/tls.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/tls_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/detour_win.cpp>
   src/loader/hooks.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/thunks_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/crash_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/crash_report_win.cpp>
+  src/loader/stacks.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/stacks_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/image_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/threads_win.cpp>
+  src/loader/after.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/after_win.cpp>
+  src/loader/callhook.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/callhook_win.cpp>
+  src/loader/replay.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/replay_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/replay_thunk.asm>
   $<$<PLATFORM_ID:Windows>:src/loader/tls_watch_win.cpp>

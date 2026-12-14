@@ -41,7 +41,7 @@ import math
 import re
 import sys
 from bisect import bisect_right
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
 from typing import Sequence
@@ -81,8 +81,8 @@ WAIT_TIMES = ("from_blob_driver_ms", "from_blob_longest_ms", "compiled_driver_ms
               "blocked_ms_total")
 BUILD = re.compile(r"larp build (\S+)")
 ADAPTER = re.compile(r"selected high-performance adapter adapter=\"?(.+?)\"? vendor=")
-QUEUED = re.compile(r"^(\S+?)Z? .*creations in earlier runs are queued listed=(\d+)")
-MADE = re.compile(r"^(\S+?)Z? .*every queued one is made.*?loaded_with_blob=(\d+)")
+QUEUED = re.compile(r"^(\S+) .*creations in earlier runs are queued listed=(\d+)")
+MADE = re.compile(r"^(\S+) .*every queued one is made.*?loaded_with_blob=(\d+)")
 WORKERS = re.compile(r"\bworkers_making_s=([\d.]+)")
 CACHE_COUNTS = re.compile(r"\b(created_without_blob|shared_live|skipped_with_blob|shader_cache_hits|shader_cache_misses)=(\d+)")
 STAMP = re.compile(r"T(\d+):(\d+):([\d.]+)")
@@ -107,15 +107,25 @@ def percentile(values: Sequence[float], p: float) -> float | None:
     return ordered[min(len(ordered) - 1, int(p * len(ordered)))]
 
 
-def seconds(stamp: str) -> float | None:
-    m = STAMP.search(stamp)
-    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else None
+def parse_stamp(stamp: str) -> datetime:
+    # Get-Counter can emit seven fractional digits.
+    raw = re.sub(r"(\.\d{6})\d+", r"\1", stamp)
+    return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+
+
+def startup_stamp(stamp: str) -> datetime | None:
+    # A damaged record must not mix a time of day with an absolute timestamp.
+    if not STAMP.search(stamp):
+        return None
+    try:
+        time = parse_stamp(stamp)
+    except (ValueError, OverflowError):
+        return None
+    return time if time.tzinfo is not None else time.replace(tzinfo=timezone.utc)
 
 
 def utc_micros(stamp: str) -> int:
-    # Get-Counter emits seven fractional digits and an explicit UTC offset.
-    raw = re.sub(r"(\.\d{6})\d+", r"\1", stamp)
-    time = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    time = parse_stamp(stamp)
     if time.tzinfo is None:
         raise ValueError("load matching needs timestamps with a UTC offset")
     return round(time.timestamp() * 1_000_000)
@@ -457,15 +467,18 @@ def analyze(
             pending = target = None
             continue
         if m := QUEUED.search(line):
-            queued_at = seconds(m.group(1))
+            queued_at = startup_stamp(m.group(1))
             counts = None
             continue
         # Test 9 splits counts and timings across two records. Older logs use one.
         if start is None and "every queued one is made" in line:
             if m := MADE.search(line):
-                at = seconds(m.group(1))
+                at = startup_stamp(m.group(1))
+                elapsed = None
+                if at is not None and queued_at is not None and at >= queued_at:
+                    elapsed = round((at - queued_at).total_seconds(), 1)
                 counts = {
-                    "seconds": round(at - queued_at, 1) if at is not None and queued_at is not None else None,
+                    "seconds": elapsed,
                     "loaded_with_blob": int(m.group(2)),
                 }
             if counts is not None:

@@ -388,6 +388,21 @@ class NeoPerfReportTests(unittest.TestCase):
         self.assertIn("SLOW_PIPELINE_LOADS", codes(report))
         self.assertFalse(report["shader_heap_line"])
 
+    def test_start_duration_across_utc_midnight_and_same_day(self):
+        for queued, made, expected in (
+            ("2026-12-09T23:59:50.2Z", "2026-12-10T00:00:20.5Z", 30.3),
+            ("2026-12-09T03:22:30.2Z", "2026-12-09T03:23:00.5Z", 30.3),
+        ):
+            with self.subTest(queued=queued, made=made):
+                log = (
+                    f"{queued} INFO gpu: creations in earlier runs are queued listed=7200\n"
+                    f"{made} INFO gpu: every queued one is made loaded_with_blob=6000 "
+                    "created_without_blob=0 workers_making_s=120\n"
+                )
+                report = analyze(log)
+                self.assertEqual(report["start"]["seconds"], expected)
+                self.assertIn(f"start: {expected:g} s for the queued pipelines", render_text(report))
+
     def test_colour_codes_of_the_regular_build_are_removed(self):
         plain = window(27.0, 37.0, 7.0, 0.0, 4500, busy=60)
         coloured = plain.replace(" INFO ", " \x1b[32m INFO\x1b[0m ").replace("larp_gpu::host:", "\x1b[2mlarp_gpu::host\x1b[0m\x1b[2m:\x1b[0m")

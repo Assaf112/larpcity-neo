@@ -41,7 +41,7 @@ import math
 import re
 import sys
 from bisect import bisect_right
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
 from typing import Sequence
@@ -77,8 +77,8 @@ WAIT_TIMES = ("from_blob_driver_ms", "from_blob_longest_ms", "compiled_driver_ms
               "blocked_ms_total")
 BUILD = re.compile(r"larp build (\S+)")
 ADAPTER = re.compile(r"selected high-performance adapter adapter=\"?(.+?)\"? vendor=")
-QUEUED = re.compile(r"^(\S+?)Z? .*creations in earlier runs are queued listed=(\d+)")
-MADE = re.compile(r"^(\S+?)Z? .*every queued one is made.*?loaded_with_blob=(\d+)")
+QUEUED = re.compile(r"^(\S+) .*creations in earlier runs are queued listed=(\d+)")
+MADE = re.compile(r"^(\S+) .*every queued one is made.*?loaded_with_blob=(\d+)")
 WORKERS = re.compile(r"\bworkers_making_s=([\d.]+)")
 CACHE_COUNTS = re.compile(r"\b(created_without_blob|shared_live|skipped_with_blob|shader_cache_hits|shader_cache_misses)=(\d+)")
 STAMP = re.compile(r"T(\d+):(\d+):([\d.]+)")
@@ -105,7 +105,19 @@ def percentile(values: Sequence[float], p: float) -> float | None:
 
 def seconds(stamp: str) -> float | None:
     m = STAMP.search(stamp)
-    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else None
+    if not m:
+        return None
+    raw = re.sub(r"(\.\d{6})\d+", r"\1", stamp)
+    try:
+        time = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    if time.tzinfo is None:
+        time = time.replace(tzinfo=timezone.utc)
+    try:
+        return time.timestamp()
+    except (OverflowError, OSError):
+        return None
 
 
 def utc_micros(stamp: str) -> int:

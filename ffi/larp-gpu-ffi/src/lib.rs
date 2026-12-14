@@ -1447,9 +1447,10 @@ unsafe fn give_result(
 ) -> bool {
     match result {
         Ok(v) => {
-            if !out.is_null() {
-                unsafe { *out = v };
+            if out.is_null() {
+                return false;
             }
+            unsafe { *out = v };
             true
         }
         Err(e) => {
@@ -1459,6 +1460,26 @@ unsafe fn give_result(
             }
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod give_result_tests {
+    #[test]
+    fn successful_result_requires_an_output_pointer() {
+        let mut err_len = 0;
+        assert!(!unsafe {
+            super::give_result(Ok(12), std::ptr::null_mut(), std::ptr::null_mut(), 0, &mut err_len)
+        });
+
+        let mut value = 0;
+        assert!(unsafe { super::give_result(Ok(12), &mut value, std::ptr::null_mut(), 0, &mut err_len) });
+        assert_eq!(value, 12);
+        assert!(!unsafe {
+            super::give_result(Err("failed"), &mut value, std::ptr::null_mut(), 0, &mut err_len)
+        });
+        assert_eq!(value, 12);
+        assert_eq!(err_len, 6);
     }
 }
 
@@ -1473,6 +1494,9 @@ pub unsafe extern "C" fn larp_rs_copyback_texture_buffer(
     cap: usize,
     err_len: *mut usize,
 ) -> bool {
+    if out.is_null() {
+        return unsafe { give_result(Err("missing copyback size output"), out, err, cap, err_len) };
+    }
     unsafe {
         give_result(larp_gpu::copyback::buffers::texture_buffer(resource, copyback_case(case)), out, err, cap, err_len)
     }
@@ -1496,6 +1520,9 @@ pub unsafe extern "C" fn larp_rs_copyback_item_block(
     cap: usize,
     err_len: *mut usize,
 ) -> bool {
+    if out.is_null() {
+        return unsafe { give_result(Err("missing copyback size output"), out, err, cap, err_len) };
+    }
     unsafe {
         give_result(larp_gpu::copyback::buffers::item_block(resource, level, slice, pitch, size), out, err, cap, err_len)
     }

@@ -1249,6 +1249,9 @@ void progress() {
 void listed() {
   g_hold.store(true, kRelaxed);
   refresh_warmup_workers(true);
+  // Below the title's threads: queueing tens of thousands of listed pipelines
+  // at the start can otherwise take the cores the title's own start-up jobs
+  // need, and a title that renders before such a job ran can fail.
   const bool spawned = pipeline::detail::spawn("larp-pipelines-listed", [] {
     const auto began = Clock::now();
     // Before any listed pipeline is queued: those it names are then passed
@@ -1393,7 +1396,7 @@ void listed() {
              log_arg("quad_mask_variants", variants), log_arg("without_a_stored_shader", without_shader),
              log_arg("ms", millis(since(began))));
     g_listed_queued.store(true, std::memory_order_release);
-  });
+  }, /*below_normal=*/true);
   if (!spawned) {
     LARP_LOG(Warn, "gpu", "pipelines: no thread to queue the listed ones");
     g_listed_queued.store(true, std::memory_order_release);

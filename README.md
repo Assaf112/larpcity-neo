@@ -27,6 +27,7 @@ The changes below are on `main`. The Test 12 downloads above are unchanged.
 | Area | Change | Contributors |
 | --- | --- | --- |
 | Command recording | Claim list state and resource records per operation. Readers and competing recorders wait for exclusive access. | [leixner](https://github.com/leixner) [#385](https://github.com/larpcity/larpcity-neo/pull/385) |
+| Descriptor tables | Reuse a descriptor record during table assembly and deferred reads while checking that its view is still current. | [leixner](https://github.com/leixner) [#412](https://github.com/larpcity/larpcity-neo/pull/412) |
 | Buffer bindings | Reuse a recording list’s existing buffer hold for repeated bindings and keep a reference when the binding outlives its lookup. | [leixner](https://github.com/leixner) [#411](https://github.com/larpcity/larpcity-neo/pull/411) |
 | Memory reports | Count refusals separately for the streaming budget and arena space, and calculate per-minute rates only for timed reports. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#402](https://github.com/larpcity/larpcity-neo/pull/402) |
 | Startup timing | Measure pipeline startup across midnight and UTC offsets, and flag unusable timestamps as unknown. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#404](https://github.com/larpcity/larpcity-neo/pull/404) |

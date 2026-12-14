@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstring>
 #include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,32 @@
 using namespace larp;
 namespace ob = larp::gpu::object;
 namespace ds = larp::gpu::descriptor;
+
+TEST(gpu_descriptor_slot_capture_alignment_and_writer) {
+  alignas(32) std::array<u32, 24> data{};
+  for (u32 k = 0; k < data.size(); ++k) data[k] = 0x12345600u + k;
+  for (usize offset = 0; offset != 8; ++offset) {
+    const auto got = ds::record_words(ds::capture_slot(reinterpret_cast<u64>(data.data() + offset)));
+    for (usize k = 0; k < got.size(); ++k) CK(got[k] == data[k + offset]);
+  }
+
+  const u64 slot = reinterpret_cast<u64>(data.data());
+  std::optional<ds::Writing> writing(std::in_place, slot);
+  std::atomic<bool> entering{false}, finished{false};
+  std::array<u32, 8> observed{};
+  std::thread reader([&] {
+    entering.store(true, std::memory_order_release);
+    observed = ds::record_words(ds::capture_slot(slot));
+    finished.store(true, std::memory_order_release);
+  });
+  while (!entering.load(std::memory_order_acquire)) std::this_thread::yield();
+  Sleep(10);
+  CK(!finished.load(std::memory_order_acquire));
+  for (u32 i = 0; i < 8; ++i) data[i] = 0x45678900u + i;
+  writing.reset();
+  reader.join();
+  for (usize i = 0; i < observed.size(); ++i) CK(observed[i] == data[i]);
+}
 
 namespace {
 template <class F>
@@ -424,6 +451,8 @@ TEST(gpu_descriptor_views_and_their_records) {
 
   // Nothing written: no view, no entry, no staged record.
   CK(!ds::view(slot(0)) && !ds::view(0) && !ds::entry_at(slot(0)) && !ds::entry_at(0) && !ds::staged_record(slot(0)));
+  const auto empty_record = slot_words(slot(0));
+  CK(!ds::view_from(empty_record) && !ds::staged_record_from(empty_record));
 
   // A constant buffer view is named whole in its record, and its host slot is asked for.
   const std::array<u32, 4> constants = {0x1234'5600, 0x7f, 0x300, 0};
@@ -435,6 +464,7 @@ TEST(gpu_descriptor_views_and_their_records) {
   auto w = slot_words(slot(0));
   CK(w[0] == ds::kViewTag && ds::kind_of(w[2]) == ds::kConstant && w[3] == 0 && w[7] == 0);
   CK(!ds::entry_at(slot(0)) && !ds::staged_record(slot(0)) && ds::is_buffer(constant));
+  CK(ds::view_from(w) == constant && !ds::staged_record_from(w));
   const std::vector<Call> wrote = {{Call::Mirror, 0, slot(0), ds::host::By::Write}};
   CK(g_calls == wrote);
   // One whose size has no code is a table entry.
@@ -460,6 +490,16 @@ TEST(gpu_descriptor_views_and_their_records) {
   const auto staged = ds::staged_record(slot(3));
   RQ(staged.has_value());
   CK(staged->i == *e3 && staged->generation == 1 && staged->carried == (std::array<u32, 5>{}));
+  const auto saved2 = slot_words(slot(2)), saved3 = slot_words(slot(3));
+  CK(ds::view_from(saved2) == ds::view(slot(2)) && ds::view_from(saved3) == ds::view(slot(3)));
+  auto carried_words = saved3;
+  for (u32 i = 3; i < 8; ++i) carried_words[i] = i + 20;
+  const auto decoded = ds::staged_record_from(carried_words);
+  RQ(decoded.has_value());
+  CK(decoded->i == staged->i && decoded->generation == staged->generation &&
+     decoded->carried == (std::array<u32, 5>{23, 24, 25, 26, 27}));
+  carried_words[0] = 0;
+  CK(!ds::view_from(carried_words) && !ds::staged_record_from(carried_words));
   // A structure view names its top level; only a slot of a shader-visible heap answers.
   std::array<u32, 10> structure = {0, 11, 0x1688, 0, 0x9abc'def0, 0x12, 0, 0, 0, 0};
   srv(dev, nullptr, &structure, slot(6));
@@ -490,6 +530,9 @@ TEST(gpu_descriptor_views_and_their_records) {
   const auto e7 = ds::entry_at(slot(7));
   CK((e7 == e2 || e7 == e3) && slot_words(slot(7))[2] == 2 && !ds::view(slot(2)) && !ds::view(slot(3)));
   CK(ds::view(slot(7)) == ds::View(ds::Shader{rb, std::nullopt}));
+  // A captured index still needs its generation after the table slot is reused.
+  CK(!ds::view_from(saved2) && !ds::view_from(saved3));
+  CK(ds::view_from(slot_words(slot(7))) == ds::view(slot(7)));
   // A view goes with its counter too; its other resource's release then finds nothing of it.
   ds::forget(counter);
   CK(!ds::view(slot(5)) && ds::ended_count() == 3);

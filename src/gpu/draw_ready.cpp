@@ -38,6 +38,7 @@ struct Real {
   const descriptor::Heap* heap = nullptr;
   const descriptor::stage::Live* live = nullptr;
   const descriptor::host::HostHeap* host = nullptr;
+  const std::array<u64, 4>* pre_record = nullptr;
 
   // half_twins
   bool in_heap(u64 handle) const { return descriptor::index_of(*heap, handle).has_value(); }
@@ -56,7 +57,8 @@ struct Real {
   }
   // bytes_word
   std::optional<std::pair<u64, u32>> carried_bytes(u64 handle) const {
-    const std::optional<descriptor::Record> r = descriptor::staged_record(handle);
+    const auto r = pre_record ? descriptor::staged_record_from(descriptor::record_words(*pre_record))
+                              : descriptor::staged_record(handle);
     return r ? descriptor::stage::carried_bytes(*r) : std::nullopt;
   }
   std::optional<u32> heap_view(u64 at, u32 len) const { return host->heap_view(at, len); }
@@ -131,8 +133,14 @@ std::vector<HalfTwin> half_twins(const descriptor::Heap& heap, const descriptor:
 }
 
 std::optional<u32> bytes_word(const HostList* list, const descriptor::host::HostHeap& host, u64 handle) {
-  Real a{nullptr, nullptr, &host};
+  Real a{nullptr, nullptr, &host, nullptr};
   return bytes_word_by(a, list, handle, larp::shader::emit::shader::kBytesInHeap);
+}
+
+std::optional<u32> bytes_word_of(const HostList* list, const descriptor::host::HostHeap& host,
+                                 const std::array<u64, 4>& record) {
+  Real a{nullptr, nullptr, &host, &record};
+  return bytes_word_by(a, list, 0, larp::shader::emit::shader::kBytesInHeap);
 }
 
 std::optional<Steady> readable(const HostList* list, ViewKind kind, const View& view,

@@ -248,6 +248,8 @@ template <class A, class Kept, class Copy>
                                                u64 table, std::span<const u32> halves);
 [[nodiscard]] std::optional<u32> bytes_word(const HostList* list, const descriptor::host::HostHeap& host,
                                             u64 handle);
+[[nodiscard]] std::optional<u32> bytes_word_of(const HostList* list, const descriptor::host::HostHeap& host,
+                                               const std::array<u64, 4>& record);
 [[nodiscard]] std::optional<Steady> readable(const HostList* list, ViewKind kind, const View& view,
                                              const descriptor::stage::Taken* staged);
 

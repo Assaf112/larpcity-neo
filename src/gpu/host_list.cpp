@@ -200,7 +200,7 @@ bool HostList::uses(object::This resource, const std::shared_ptr<resource::HostT
   const u32 cls = host::use_class(wanted);
   u32 before = 0;
   {
-    std::lock_guard lock(named_mu);
+    OwnerLock lock(*this, named_mu);
     Named& n = named_of(named, copy);
     before = std::exchange(n.last, cls);
     if (before != cls) n.seen = 0;
@@ -223,10 +223,10 @@ std::pair<u64, u64> HostList::uses_key() const noexcept {
 void HostList::stated(const std::shared_ptr<resource::HostTexture>& copy, const std::array<u32, 6>& sub, u32 layout,
                       bool written) const {
   {
-    std::lock_guard lock(named_mu);
+    OwnerLock lock(*this, named_mu);
     named_of(named, copy).write |= written;
   }
-  std::lock_guard lock(entries_mu);
+  OwnerLock lock(*this, entries_mu);
   entries.push_back(Stated{copy, sub, layout});
 }
 
@@ -404,7 +404,7 @@ void HostList::used_pipeline(std::string_view name) const {
   const auto hash = [](std::string_view text) {
     return fast64(std::span<const u8>(reinterpret_cast<const u8*>(text.data()), text.size()));
   };
-  std::lock_guard lock(pipelines_mu);
+  OwnerLock lock(*this, pipelines_mu);
   const auto present = [&] { return std::find(pipelines.begin(), pipelines.end(), name) != pipelines.end(); };
   // Small lists avoid the index altogether. Build it on the ninth distinct name.
   if (pipeline_hashes.empty()) {
@@ -511,6 +511,7 @@ HostList::~HostList() {
 }
 
 void HostList::close() const {
+  owner_tid_.store(0, std::memory_order_release);
   const host::HostListCalls& c = calls();
   if (c.query_close != nullptr) c.query_close(*this);
   if (c.card_budget_out != nullptr) c.card_budget_out(*this);
@@ -547,10 +548,13 @@ void HostList::reset() const {
 void HostList::open() const {
   if (const std::optional<std::string> e = open_side(kLeaseList, list)) {
     calls().fail(std::format("a host command list did not reset ({})", *e));
+    return;
   }
+  owner_tid_.store(this_thread_token(), std::memory_order_release);
 }
 
 void HostList::release() const {
+  owner_tid_.store(0, std::memory_order_release);
   clear();
   std::lock_guard lock(leases_mu);
   for (auto& lease : leases) lease.reset();
@@ -577,6 +581,7 @@ void HostList::closed_side(usize side) const {
 }
 
 void HostList::clear() const {
+  owner_tid_.store(0, std::memory_order_release);
   const host::HostListCalls& c = calls();
   alive.used();
   id_.store(host::fresh_id(), std::memory_order_relaxed);

@@ -9,9 +9,11 @@
 #include <format>
 #include <map>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
 #include <string>
 
+#include "larp/core/containers/flat_map.h"
 #include "larp/core/log.h"
 #include "larp/gpu/frame.h"
 #include "larp/gpu/resource.h"
@@ -314,14 +316,18 @@ std::pair<std::shared_ptr<Framed>, u32> FrameSet::add(Heap& h, Framed framed, ho
   // Before it is among the set's views: a change that does not find it
   // there, or that found its memory outside all the sets' views, was told
   // before the making's check. (Each only ever moves outward.)
-  if (framed.range.first < g_framed_from.load()) {
-    u64 was = g_framed_from.load();
-    while (framed.range.first < was && !g_framed_from.compare_exchange_weak(was, framed.range.first)) {
+  if (framed.range.first < g_framed_from.load(std::memory_order_acquire)) {
+    u64 was = g_framed_from.load(std::memory_order_relaxed);
+    while (framed.range.first < was &&
+           !g_framed_from.compare_exchange_weak(was, framed.range.first, std::memory_order_release,
+                                                std::memory_order_relaxed)) {
     }
   }
-  if (framed.range.second > g_framed_to.load()) {
-    u64 was = g_framed_to.load();
-    while (framed.range.second > was && !g_framed_to.compare_exchange_weak(was, framed.range.second)) {
+  if (framed.range.second > g_framed_to.load(std::memory_order_acquire)) {
+    u64 was = g_framed_to.load(std::memory_order_relaxed);
+    while (framed.range.second > was &&
+           !g_framed_to.compare_exchange_weak(was, framed.range.second, std::memory_order_release,
+                                              std::memory_order_relaxed)) {
     }
   }
   auto shared = std::make_shared<Framed>(std::move(framed));
@@ -331,7 +337,12 @@ std::pair<std::shared_ptr<Framed>, u32> FrameSet::add(Heap& h, Framed framed, ho
   inner.slots.push_back(slot);
   if (resource) {
     bool held = false;
-    for (const host::Kept& r : inner.resources) held = held || r.get() == resource.get();
+    for (const host::Kept& r : inner.resources) {
+      if (r.get() == resource.get()) {
+        held = true;
+        break;
+      }
+    }
     if (!held) inner.resources.push_back(std::move(resource));
   }
   inner.framed.push_back(shared);
@@ -502,8 +513,8 @@ std::optional<Named> g_named;
 // record's map is locked while its view is made, so it is made once.
 constexpr usize kShards = 64;
 using Map = std::unordered_map<u64, std::shared_ptr<KeptView>, KeyHash>;
-struct Shard {
-  std::mutex mu;
+struct alignas(64) Shard {
+  std::shared_mutex mu;
   std::optional<Map> map;
 };
 std::array<Shard, kShards> g_shared;
@@ -643,7 +654,7 @@ struct Mine {
   u64 framed_in = 0;
   // The views of per-frame memory it made at a bind since it began `set`,
   // by record words.
-  std::unordered_map<u64, std::shared_ptr<Framed>, KeyHash> fallback;
+  FlatMap<u64, std::shared_ptr<Framed>> fallback;
   // The views it made in `set`.
   usize made = 0;
   // The graphics heap's runs, as of `heap_told` reservations told.
@@ -863,12 +874,12 @@ Got take_kept(u32 i, u32 generation) {
   if (host::is_texture_view(kept->view)) flags |= kTexture;
   const u64 fresh = u64{generation | flags} << 32 | u64{kept->staged.index};
   std::shared_ptr<KeptView> old;
-  {
+  if (kept->range || (e->kept && e->kept->range)) {
     const std::lock_guard lock(g_ranged.mu);
     if (!g_ranged.ranged) g_ranged.ranged.emplace();
     // A change told while it was made (after the stamp) that meets it: this
     // bind uses it, no other finds it, and it ends now, counted as moved.
-    if (kept->range && g_seq.load() != kept->stamp && met_since(kept->stamp, *kept->range)) {
+    if (kept->range && g_seq.load(std::memory_order_acquire) != kept->stamp && met_since(kept->stamp, *kept->range)) {
       moved_now();
       count(detail::kNMetWhileMade);
       retire(kept);
@@ -878,6 +889,8 @@ Got take_kept(u32 i, u32 generation) {
       (void)g_ranged.ranged->insert(i, generation, kept->range->first, kept->range->second);
     else
       (void)g_ranged.ranged->remove(i);
+    old = put_kept(*e, kept, fresh, now);
+  } else {
     old = put_kept(*e, kept, fresh, now);
   }
   held.unlock();
@@ -904,10 +917,10 @@ Got take_placed(u32 i, u32 generation, bool make) {
     if (!detail::within(m.heap, *address, *address + 1)) return std::nullopt;
     Heap* const h = heap();
     if (h == nullptr) return std::nullopt;
-    if (const auto f = m.fallback.find(key);
-        f != m.fallback.end() && h->owner[f->second->slot].load(std::memory_order_acquire) == m.set->serial) {
+    if (auto* const f = m.fallback.find(key);
+        f != nullptr && h->owner[(*f)->slot].load(std::memory_order_acquire) == m.set->serial) {
       count(detail::kNFallbackFound);
-      return staged(Taken(f->second.get(), Found::Fallback, false));
+      return staged(Taken(f->get(), Found::Fallback, false));
     }
     if (!make) return gone();
     // Made again in another slot if a change met it (the old one stays its
@@ -930,7 +943,22 @@ Got take_placed(u32 i, u32 generation, bool make) {
   // frames, by address.)
   const u64 now = now_frame();
   Shard& s = shard(key);
-  const std::lock_guard shared(s.mu);
+  {
+    const std::shared_lock rd(s.mu);
+    if (s.map) {
+      if (const auto found = s.map->find(key); found != s.map->end()) {
+        if (!found->second->met.load(std::memory_order_acquire)) {
+          touch(found->second->used, now);
+          return staged(Taken(found->second.get(), Found::Fallback, false));
+        }
+      } else if (!make) {
+        return gone();
+      }
+    } else if (!make) {
+      return gone();
+    }
+  }
+  const std::unique_lock shared(s.mu);
   if (!s.map) s.map.emplace();
   if (const auto found = s.map->find(key); found != s.map->end()) {
     // (A change that met its range said so on it, `changed`.)
@@ -958,7 +986,7 @@ Got take_placed(u32 i, u32 generation, bool make) {
     std::unique_lock ranged(g_ranged_placed_mu);
     // A change told while it was made (after the stamp) that meets it: this
     // bind uses it, no other finds it, and it ends now, counted as moved.
-    if (g_seq.load() != kept->stamp && met_since(kept->stamp, *kept->range)) {
+    if (g_seq.load(std::memory_order_acquire) != kept->stamp && met_since(kept->stamp, *kept->range)) {
       moved_now();
       count(detail::kNMetWhileMade);
       retire(kept);
@@ -1024,11 +1052,11 @@ Got take_entry(const Record& r, bool make) {
   if (host::is_texture_view(kept->view)) flags |= kTexture;
   const u64 fresh = u64{generation | flags} << 32 | u64{kept->staged.index};
   std::shared_ptr<KeptView> old;
-  {
+  if (kept->range || (e->kept && e->kept->range)) {
     const std::lock_guard lock(g_ranged_entries.mu);
     if (!g_ranged_entries.ranged) g_ranged_entries.ranged.emplace();
     // As take_kept: a change told while it was made that meets it.
-    if (kept->range && g_seq.load() != kept->stamp && met_since(kept->stamp, *kept->range)) {
+    if (kept->range && g_seq.load(std::memory_order_acquire) != kept->stamp && met_since(kept->stamp, *kept->range)) {
       moved_now();
       count(detail::kNMetWhileMade);
       retire(kept);
@@ -1038,6 +1066,8 @@ Got take_entry(const Record& r, bool make) {
       (void)g_ranged_entries.ranged->insert(i, generation, kept->range->first, kept->range->second);
     else
       (void)g_ranged_entries.ranged->remove(i);
+    old = put_kept(*e, kept, fresh, now);
+  } else {
     old = put_kept(*e, kept, fresh, now);
   }
   held.unlock();
@@ -1168,7 +1198,7 @@ void changed(u64 start, u64 end) {
   }
   // The views of per-frame memory it meets: their slots are their sets' no
   // more. None lies outside the memory the sets' views have lain in.
-  if (g_framed_from.load() >= end || g_framed_to.load() <= start) {
+  if (g_framed_from.load(std::memory_order_acquire) >= end || g_framed_to.load(std::memory_order_acquire) <= start) {
     count(detail::kNPastFrames);
     return;
   }
@@ -1195,7 +1225,7 @@ void changed(u64 start, u64 end) {
 }
 
 u64 moved() noexcept { return g_moved.load(std::memory_order_acquire); }
-u64 seq() noexcept { return g_seq.load(); }
+u64 seq() noexcept { return g_seq.load(std::memory_order_acquire); }
 
 std::optional<std::vector<std::pair<u64, u64>>> changes_in(u64 after, u64 upto) {
   if (upto <= after) return std::vector<std::pair<u64, u64>>{};
@@ -1452,7 +1482,7 @@ void sweep() {
     std::vector<std::shared_ptr<KeptView>> gone_views;
     std::vector<std::shared_ptr<KeptView>> unindexed;
     {
-      const std::lock_guard lock(s.mu);
+      const std::unique_lock lock(s.mu);
       if (s.map) {
         bool any_ranged = false;
         for (auto it = s.map->begin(); it != s.map->end();) {

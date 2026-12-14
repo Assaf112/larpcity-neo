@@ -553,19 +553,19 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/net_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/dsp_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/audio_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xsystem_win.cpp>
+  src/hle/modules/xsystem.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgame_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/lifecycle_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/storage_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/display_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgamesave_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xstore_win.cpp>
+  src/hle/modules/xstore.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgameruntime_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xasync_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xuser_win.cpp>
+  src/hle/modules/xuser.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgameui_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xpackage_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xnetworking_win.cpp>
+  src/hle/modules/xnetworking.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/speech_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xmem_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/d3d12x_win.cpp>

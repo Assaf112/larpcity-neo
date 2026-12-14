@@ -369,6 +369,38 @@ TEST(hle1_waits_sleep_direct) {
 }
 
 // The opt-in poll before a wait blocks (waits.rs at 06c7b857).
+TEST(hle1_waits_sleep_from_reports_caller_offset_and_forwards_callback) {
+  const hle::GpuHooks before = hle::gpu_hooks();
+  const auto original_base = hle::runtime::main_image();
+  hle::GpuHooks hooks = before;
+  hooks.title_sleep = &fake_title_sleep;
+  hle::set_gpu_hooks(hooks);
+  hle::runtime::set_main_image(0x10000);
+  g_sleeps = 0;
+  g_host_sleeps = 0;
+  hle::waits::detail::sleep_from(7, 0x11234, &counting_sleep);
+  CHECK(g_sleeps == 1 && g_sleep_at == 0x1234 && g_sleep_ms == 7);
+  CHECK(g_host_sleeps == 1);
+  hle::waits::detail::sleep_from(9, 0xffff, &counting_sleep);
+  CHECK(g_sleeps == 2 && g_sleep_at == 0 && g_sleep_ms == 9);
+  CHECK(g_host_sleeps == 2);
+  hle::runtime::set_main_image(original_base.value_or(0));
+  hle::set_gpu_hooks(before);
+}
+
+TEST(hle1_host_policy_resolve_obeys_policy_and_rejects_embedded_nuls) {
+  const hle::HostPolicy standard;
+  const auto named = by_name("GetTickCount");
+  CHECK(standard.resolve("KERNEL32.DLL", named) == hle::host::function("kernel32.dll", "GetTickCount"));
+  CHECK(!hle::HostPolicy::none().resolve("kernel32.dll", named));
+  CHECK(!standard.resolve("user32.dll", by_name("MessageBoxW")));
+  const std::string bad_dll("kernel32.dll\0extra", 18);
+  const std::string bad_name("GetTickCount\0extra", 18);
+  CHECK(!standard.resolve(bad_dll, named));
+  CHECK(!standard.resolve("kernel32.dll", by_name(bad_name)));
+  CHECK(!standard.resolve("kernel32.dll", larp::pe::ImportSymbol{true, 0, {}}));
+}
+
 TEST(hle1_waits_spin_setting_is_off_by_default_and_bounded) {
   namespace waits = hle::waits;
   CHECK(waits::parse_wait_spin_us(std::nullopt) == 0);

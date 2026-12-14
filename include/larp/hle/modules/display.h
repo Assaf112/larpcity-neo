@@ -29,4 +29,13 @@ extern const xgameruntime::Object shell_object;
 extern const xgameruntime::Object capture_object;
 [[nodiscard]] std::span<const xgameruntime::Interface> interfaces() noexcept;
 
+namespace detail {
+
+// A deferral's platform part (display_win.cpp: a power request): keep the
+// display on and put the handle in `out`, and let it go again.
+[[nodiscard]] Hresult keep_display_on(void** out);
+void let_display_off(void* handle);
+
+}  // namespace detail
+
 }  // namespace larp::hle::display

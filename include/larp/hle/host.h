@@ -35,6 +35,13 @@ struct HostPolicy {
   [[nodiscard]] std::optional<uptr> resolve(std::string_view dll, const pe::ImportSymbol& symbol) const;
 };
 
+namespace detail {
+
+// The host's `dll!symbol`: System32's (host_win.cpp).
+[[nodiscard]] std::optional<uptr> host_resolve(std::string_view dll, const pe::ImportSymbol& symbol);
+
+}  // namespace detail
+
 namespace host {
 
 // The host's own `name` from the System32 DLL `dll`: what a title import of

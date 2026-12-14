@@ -20,7 +20,8 @@ solid black picture of a float or depth target may only mean a constant.
 
 Flags (info is not a fault; targets are often cleared or unused):
   info solid/black   every pixel has one colour.
-  error nan/inf      float formats only: magenta (nan) or cyan (inf) pixels, at
+  error nan/inf      float formats only (not R16_TYPELESS, format 53, which the
+                     title uses for 16-bit depth): magenta (nan) or cyan (inf) pixels, at
                      least 1 for single channels and 4 for colour (or all pixels
                      of a smaller target). A scene that really holds those
                      colours can match. Solid marker colour is always an error.
@@ -52,7 +53,10 @@ from pathlib import Path
 PRESENTED = re.compile(r"frame-(\d+)\.png")
 NAME = re.compile(r"frame-(\d+)-(\d+)-(.+)-(\d+)x(\d+)-f(\d+)\.png")
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
-GREY_FLOATS = {19, 20, 21, 22, 39, 40, 41, 53, 54}
+# 53 (R16_TYPELESS) is left out: capture.rs decodes it as a half float, but the
+# title uses it for 16-bit depth (D16_UNORM), where far depth 0xFFFF reads as a
+# NaN half and would be marked magenta on every cleared pixel.
+GREY_FLOATS = {19, 20, 21, 22, 39, 40, 41, 54}
 FLOATS = GREY_FLOATS | {1, 2, 9, 10, 15, 16, 26, 33, 34}
 BLOCK = 8
 FLAT_VARIANCE = 4

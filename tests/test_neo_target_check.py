@@ -147,6 +147,19 @@ class TargetCheckTests(unittest.TestCase):
         self.assertEqual(kinds(result, 1), [])
         self.assertEqual(kinds(result, 2), ["inf"])
 
+    def test_16_bit_depth_far_plane_is_not_a_nan(self):
+        # A D16 depth cleared to 1 is 0xFFFF, which capture.rs decodes as a NaN
+        # half (R16_TYPELESS, format 53) and saves magenta; R16_FLOAT (54) is a
+        # real float.
+        pixels = gradient()
+        pixels[0:40] = [(255, 0, 255)] * 40
+        put(self.dir, 5, 0, pixels, fmt=53)
+        put(self.dir, 5, 1, pixels, fmt=54)
+        result = check.check(self.dir, None)
+        self.assertEqual(kinds(result, 0), [])
+        self.assertNotIn("nan_pixels", result["targets"][0])
+        self.assertEqual(kinds(result, 1), ["nan"])
+
     def test_blocky_garbage_is_flagged(self):
         pixels = [(100, 100, 100)] * (64 * 64)
         random = noise(64 * 64)

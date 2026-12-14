@@ -138,6 +138,14 @@ struct CardBuffer {
   u64 len = 0;
 };
 [[nodiscard]] std::optional<CardBuffer> card_buffer();
+// Borrowed view of the immortal card buffer with cached width and GPU VA (no COM AddRef/Release).
+struct CardBufferView {
+  ID3D12Resource* buffer = nullptr;
+  u64 gpu = 0;
+  u64 width = 0;
+  u64 len = 0;
+};
+[[nodiscard]] std::optional<CardBufferView> card_buffer_view() noexcept;
 
 // These bytes of title memory, [address, address + len), are final now
 // (`event`: what the title's announcement was). Cut to the heap's range:

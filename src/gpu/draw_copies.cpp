@@ -238,16 +238,20 @@ std::optional<Constants> on_card(const HostList* list, const ShadowRef& shadow, 
   // The first copies in each 64 KiB of title memory, named: what the title
   // keeps there says what would let the view be bound.
   {
-    static std::mutex named_mu;
-    static std::vector<u64> named;
-    const std::lock_guard lock(named_mu);
-    if (named.size() < 32 && std::ranges::find(named, address >> 16) == named.end()) {
-      named.push_back(address >> 16);
-      const auto [start, len] = shadow->span();
-      log_text(Level::Debug, kModule,
-               std::format("constant view: copied on the card ({}): title {:#x}, {} bytes, {:#x} bytes into the "
-                           "copy of {:#x}+{:#x}",
-                           reason, address, size, address - start, start, len));
+    static std::atomic<bool> named_full{false};
+    if (!named_full.load(std::memory_order_relaxed)) {
+      static std::mutex named_mu;
+      static std::vector<u64> named;
+      const std::lock_guard lock(named_mu);
+      if (named.size() < 32 && std::ranges::find(named, address >> 16) == named.end()) {
+        named.push_back(address >> 16);
+        if (named.size() >= 32) named_full.store(true, std::memory_order_relaxed);
+        const auto [start, len] = shadow->span();
+        log_text(Level::Debug, kModule,
+                 std::format("constant view: copied on the card ({}): title {:#x}, {} bytes, {:#x} bytes into the "
+                             "copy of {:#x}+{:#x}",
+                             reason, address, size, address - start, start, len));
+      }
     }
   }
   const auto& h = draw_hooks();
@@ -263,19 +267,25 @@ std::optional<Constants> table_constants(const HostList* list, const descriptor:
                                          u64 address, u32 size) {
   const auto& h = draw_hooks();
   // Fed in the card's memory: read where it is, at its offset in the heap view.
-  if (heapfeed::holds(address, size)) {
-    if (const ShadowRef shadow = memo.find(address, size, Asker::Constants); shadow && shadow->fed()) {
+  if (const heapfeed::Shadow* fed = heapfeed::copy_holding(address, size); fed != nullptr && *fed) {
+    auto* const s = static_cast<shadow::Shadow*>(const_cast<void*>(fed->get()));
+    if (s->fed()) {
+      const auto refresh_fed = [&] {
+        if (list != nullptr && s->only_held() && !s->is_uploaded() && list->holds_copy_lately(s)) return;
+        shadow::Shadow::refresh(std::static_pointer_cast<shadow::Shadow>(std::const_pointer_cast<void>(*fed)),
+                                as_list(list), address, size, kAsk);
+      };
       if (const std::optional<u32> units = host != nullptr ? host->heap_view(address, size, true) : std::nullopt) {
-        shadow::Shadow::refresh(shadow, as_list(list), address, size, kAsk);
+        refresh_fed();
         if (h.host_constants_in_place != nullptr) h.host_constants_in_place();
         return Constants{Constants::Kind::InHeap, *units, nullptr, 0};
       }
       // No heap view: on 256 bytes with the view's room, bound in the card
       // buffer where it is; else filled from title memory below.
-      if (shadow->room(address) >= next_multiple_of_256(size)) {
-        if (const std::optional<u64> offset = shadow->offset_in(address); offset && *offset % 256 == 0) {
-          shadow::Shadow::refresh(shadow, as_list(list), address, size, kAsk);
-          return Constants{Constants::Kind::At, 0, shadow->buffer, *offset};
+      if (s->room(address) >= next_multiple_of_256(size)) {
+        if (const std::optional<u64> offset = s->offset_in(address); offset && *offset % 256 == 0) {
+          refresh_fed();
+          return Constants{Constants::Kind::At, 0, s->buffer, *offset};
         }
       }
     }
@@ -310,6 +320,18 @@ std::optional<u64> root_view(const HostList* list, Memo& memo, u64 address, u64 
   // A root view at a null address: a buffer of zeros, what a null view
   // reads, and no copy of the memory from 0 on.
   if (shadow::in_null_page(address)) return h.shadow_zeros != nullptr ? h.shadow_zeros() : std::nullopt;
+  if (const heapfeed::Shadow* fed = heapfeed::copy_holding(address, 1); fed != nullptr && *fed) {
+    auto* const s = static_cast<shadow::Shadow*>(const_cast<void*>(fed->get()));
+    const u64 gpu = s->gpu(address);
+    if (gpu % 256 == 0) {
+      if (list == nullptr || !s->only_held() || s->is_uploaded() || !list->holds_copy_lately(s)) {
+        const u64 len = std::min<u64>(s->left(address), u64{1} << 16);
+        shadow::Shadow::refresh(std::static_pointer_cast<shadow::Shadow>(std::const_pointer_cast<void>(*fed)),
+                                as_list(list), address, len, kAsk);
+      }
+      return gpu;
+    }
+  }
   const ShadowRef shadow = memo.find(address, 1, Asker::RootCbv);
   if (!shadow) return std::nullopt;
   const u64 len = std::min<u64>(shadow->left(address), u64{1} << 16);
@@ -345,19 +367,26 @@ std::optional<TableRoot> root_view(const HostList* list, u32 word, const TableCo
   }
   ID3D12Resource* buffer = static_cast<ID3D12Resource*>(source.buffer.get());
   u64 offset = source.offset;
-  std::optional<heapfeed::CardBuffer> card;
+  u64 width = 0;
+  u64 base_gpu = 0;
+  std::optional<heapfeed::CardBufferView> card;
   if (word & shader::emit::shader::kConstantsInHeap) {
-    card = heapfeed::card_buffer();
+    card = heapfeed::card_buffer_view();
     if (!card) return std::nullopt;
-    buffer = card->buffer.get();
+    buffer = card->buffer;
+    width = card->width;
+    base_gpu = card->gpu;
     offset = u64{word & 0x0fff'ffffu} << 4;
   }
   if (!buffer) return std::nullopt;
-  const u64 width = buffer->GetDesc().Width;
+  if (!card) {
+    width = buffer->GetDesc().Width;
+    base_gpu = buffer->GetGPUVirtualAddress();
+  }
   const u64 end = card ? std::min(width, card->len) : width;
   if (offset >= end) return std::nullopt;
   const u64 room = end - offset;
-  const u64 gpu = buffer->GetGPUVirtualAddress() + offset;
+  const u64 gpu = base_gpu + offset;
   if (const auto direct = direct_table_root(gpu, room, source.size, view)) return direct;
 
   // Copy complete fetched rows, padding everything after num_records.

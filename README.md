@@ -26,6 +26,10 @@ The changes below are on `main`. The Test 12 downloads above are unchanged.
 
 | Area | Change | Contributors |
 | --- | --- | --- |
+| Texture conversion | Optionally split large tiled surfaces into rows for up to three CPU helpers. | [mariocjun](https://github.com/mariocjun) [#336](https://github.com/larpcity/larpcity-neo/pull/336) |
+| GPU timing | Report the four sources of gaps between command lists separately for each queue. | [leixner](https://github.com/leixner) [#389](https://github.com/larpcity/larpcity-neo/pull/389) |
+| DirectStorage | Separate scheduling and cache policy from Windows file and thread operations. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#388](https://github.com/larpcity/larpcity-neo/pull/388) |
+| Core containers | Check ring capacity rounding and handle empty bitsets and invalid ranges. | [Assaf112](https://github.com/Assaf112) [#359](https://github.com/larpcity/larpcity-neo/pull/359) [#360](https://github.com/larpcity/larpcity-neo/pull/360) |
 | AMD shaders | Simplify empty branches and keep uniform and non-uniform heap indices distinct. | [IxMxAMAR](https://github.com/IxMxAMAR) [#19](https://github.com/larpcity/larpcity-neo/pull/19) |
 | Pipeline cache | Optionally group new pipeline blobs into a pack and share work on simultaneous requests for the same key. Existing loose files remain readable. | [mariocjun](https://github.com/mariocjun) [#344](https://github.com/larpcity/larpcity-neo/pull/344) |
 | Compute queue | Allow more eligible commands with the optional compute lane. Split transitions and unsupported operations stay on the direct queue. | [leixner](https://github.com/leixner) [#384](https://github.com/larpcity/larpcity-neo/pull/384) |

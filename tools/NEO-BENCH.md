@@ -39,6 +39,28 @@ python -I -B tools/neo_bench.py --log logs/play.log --load load.csv --out result
 
 The reporter also accepts a `neo-sample.ps1` CSV with UTC timestamps. It averages process and total system CPU over samples inside each interval. Check sample counts and available RAM alongside warmup time, shader cache hits and misses, new pipelines and time held before rendering. Worker occupancy divides worker time by elapsed time and configured warmup workers. A worker can wait inside a driver call. CPU use requires separate measurements.
 
+## Investigate a frame gap
+
+Start with the largest host gaps in the report, then inspect the matching log timestamps. The detailed counters below are in the log. Capture both runs with the same instrumentation, since timing queries and verbose output can change the workload.
+
+| Observation | What to measure next |
+| --- | --- |
+| A draw waited on a pipeline | Match the wait number with its creation counters. Compare `wait_blob_lookup_us`, `wait_blob_driver_us` and `wait_compile_driver_us`. A cache hit can still take time in the driver. Test preparation of frequently reused pipelines separately from storage throughput. |
+| GPU memory exceeds the sampled budget | Check several windows around the gap for changes in residency, uploads and system RAM. Test a smaller working set while holding the route and output settings fixed. |
+| CPU texture conversion overlaps a stall | Compare the default with `LARP_NEO_DETILE_BANDS=1`. Look for changes in both preparation time and frame gaps. CPU helpers may compete with audio, decompression or pipeline workers. |
+| Queue work is short but presentation is late | Use `LARP_CARD_TIMES=full` to inspect gaps. Use `passes` for a more detailed capture. A busy queue can overlap another queue's idle interval. |
+
+### Read the GPU gaps line
+
+The total between lists is split into four categories in milliseconds per frame. The line stays visible even when the busiest 40 entries contain no gaps.
+
+- **Same submission** covers time between lists submitted together.
+- **Not yet sent** covers the part before the next submission. Check CPU recording, resource preparation and submission timing.
+- **Sent but not begun** covers time after submission. Check dependencies, fence waits and scheduling.
+- **Send time unknown** covers gaps without a usable send timestamp.
+
+Compare one queue at a time. Adding the four categories to their total double-counts the interval. Graphics and compute can overlap, so their sum cannot estimate frame time. Start with the default queue routing. If a logical queue spans physical engines, verify timestamp clocks before interpreting differences.
+
 ## Interpret the results
 
 - Host FPS, frame-generation presents per second and pictures shown per second are separate metrics. Frame-generation records have no draw filter. The chart uses capture order and omits unselected time.

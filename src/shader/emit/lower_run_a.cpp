@@ -18,8 +18,8 @@ namespace {
 
 }  // namespace
 
-Lower::Lower(const Parts& x, Fixed& fixed, const std::map<ir::Value, Why>& bad, const std::set<usize>& ask,
-             const std::set<usize>& together, const std::set<usize>& wavewise)
+Lower::Lower(const Parts& x, Fixed& fixed, const IeeeUses& ieee, const std::map<ir::Value, Why>& bad,
+             const std::set<usize>& ask, const std::set<usize>& together, const std::set<usize>& wavewise)
     : s_(x.native.stage == HwStage::Ps),
       x_(x),
       bad_(bad),
@@ -37,7 +37,8 @@ Lower::Lower(const Parts& x, Fixed& fixed, const std::map<ir::Value, Why>& bad, 
       ask_(ask),
       together_(together),
       wavewise_(wavewise),
-      every_(fixed.every) {
+      every_(fixed.every),
+      ieee_(ieee) {
   const ir::Program& p = x.p;
   Shader& s = s_;
   s.inputs = x.inputs;
@@ -405,8 +406,8 @@ Lower::Lower(const Parts& x, Fixed& fixed, const std::map<ir::Value, Why>& bad, 
   left_ = fixed.left;
   inner_.assign(p.blocks.size(), std::nullopt);
   gone_slot_ = gone_slot;
-  round16_ = fixed.round16;
-  mode16_ = u8{0};
+  float_modes_ = fixed.float_modes;
+  float_mode_ = FloatMode::initial();
 }
 
 // The dword of the program's code at byte `byte` (a constant table
@@ -581,6 +582,19 @@ void Lower::find_sections() {
   ir::ValueMap<std::tuple<usize, usize, usize>> inside;
   for (usize b = 0; b < p.blocks.size(); ++b) {
     std::map<usize, wave::Section> found = wave::sections(p, b);
+    // The section simulator follows lane arithmetic. Execute scalar MODE updates and their consumers through the
+    // normal lowering.
+    if (!ieee_.reads.empty()) {
+      std::erase_if(found, [&](const auto& entry) {
+        const auto& [start, section] = entry;
+        for (usize i = start + 1; i < section.end; ++i) {
+          if (ieee_.reads.contains({b, i})) return true;
+          const std::optional<ir::Value> mode = p.blocks[b].insts[i].write(ir::Reg::mode_ieee());
+          if (mode && ieee_.runtime.contains(*mode)) return true;
+        }
+        return false;
+      });
+    }
     for (const auto& [start, sec] : found) {
       for (usize i = start + 1; i < sec.end; ++i) {
         for (const auto& w : p.blocks[b].insts[i].writes) {

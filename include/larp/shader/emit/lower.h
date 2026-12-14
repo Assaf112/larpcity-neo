@@ -75,6 +75,7 @@ struct Parts {
 inline constexpr u32 kLoopLimit = u32{1} << 20;
 
 inline constexpr Why kLaneMask = "a lane mask read as data";
+inline constexpr Why kIeeeWave = "MODE.IEEE without full guest-wave control flow";
 inline constexpr Why kMaskElsewhere = "a lane mask holding lanes elsewhere read as data";
 inline constexpr std::string_view kOnlyData = "a descriptor read only as data";
 
@@ -88,6 +89,7 @@ using Regions = std::vector<std::pair<usize, std::vector<bool>>>;
 [[nodiscard]] std::optional<std::vector<bool>> all_lane_blocks(const structure::Structured& st);
 [[nodiscard]] std::optional<Regions> lane_regions(const structure::Structured& st);
 [[nodiscard]] std::optional<Regions> branch_regions(const structure::Structured& st, bool every);
+[[nodiscard]] std::vector<usize> ieee_lane_branches(const structure::Structured& st);
 [[nodiscard]] std::optional<std::vector<bool>> own_loop_tests(const structure::Structured& st);
 [[nodiscard]] std::optional<std::vector<bool>> quad_blocks(const structure::Structured& st);
 [[nodiscard]] std::optional<std::vector<std::pair<usize, usize>>> scalar_escapes(const ir::Program& p,

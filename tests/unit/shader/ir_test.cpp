@@ -1,7 +1,11 @@
 // The SSA form of small native programs: value numbering, the old-value read
 // of a masked VGPR write, a parked scalar's move, a branch to the entry.
 // The transforms are checked against the Rust by `refdiff ir`.
+#include <algorithm>
+#include <array>
 #include <cstring>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 #include "check.h"
@@ -148,4 +152,72 @@ TEST(ir_reused_pair_falls_back_when_definitions_or_code_space_run_out) {
   };
   unchanged(1, 63);  // More saves than the per-lane bitset admits.
   unchanged(3, 42);  // 126 pairs cannot all get two private scalar codes.
+}
+
+namespace {
+constexpr u32 hwreg(u32 id, u32 offset, u32 width) { return id | offset << 6 | (width - 1) << 11; }
+constexpr u32 kMed3 = 0xD557'0000, kMed3Sources = 0x040E'0501;
+}  // namespace
+
+TEST(ir_mode_ieee_is_a_register_only_where_the_program_writes_it) {
+  const std::array<u32, 2> set_ieee{0xBA80'0000u | hwreg(1, 9, 1), 1};
+  const std::array<u32, 2> set_other{0xBA80'0000u | hwreg(1, 4, 5), 0};
+  const auto build = [](std::initializer_list<u32> words) {
+    auto p = ir::build(bytes(words), false, 8);
+    CHECK(p.has_value());
+    return p.value_or(ir::Program{});
+  };
+  const auto reads_mode = [](const ir::Program& p) {
+    for (const auto& block : p.blocks)
+      for (const auto& inst : block.insts)
+        if (inst.name() == "v_med3_f32") return inst.read(ir::Reg::mode_ieee()).has_value();
+    return false;
+  };
+  const auto writes_mode = [](const ir::Program& p) {
+    for (const auto& block : p.blocks)
+      for (const auto& inst : block.insts)
+        if (inst.write(ir::Reg::mode_ieee())) return true;
+    return false;
+  };
+  const auto without = build({kMed3, kMed3Sources, 0xBF81'0000});
+  CHECK(!reads_mode(without) && !writes_mode(without));
+  const auto other = build({set_other[0], set_other[1], kMed3, kMed3Sources, 0xBF81'0000});
+  CHECK(!reads_mode(other) && !writes_mode(other));
+  const auto wrote = build({set_ieee[0], set_ieee[1], kMed3, kMed3Sources, 0xBF81'0000});
+  CHECK(reads_mode(wrote) && writes_mode(wrote));
+  const auto covered = build({0xBA80'0000u | hwreg(1, 8, 2), 2, kMed3, kMed3Sources, 0xBF81'0000});
+  CHECK(reads_mode(covered) && writes_mode(covered));
+  CHECK(ir::Reg::mode_ieee() > ir::Reg::v(255) && !ir::Reg::mode_ieee().is_v() && !ir::Reg::mode_ieee().is_s());
+}
+
+TEST(ir_mode_ieee_survives_a_live_exec_skip) {
+  // execz selects the original value or the SGPR-derived value for the whole wave. Both MED3 and s_getreg
+  // consume that same join.
+  const u32 mode = hwreg(1, 9, 1);
+  const auto code = bytes({
+      0xBA80'0000u | mode, 0,  // s_setreg_imm32_b32 MODE.IEEE, 0
+      0x7D88'0000,             // v_cmp_gt_u32 vcc, s0, v0
+      0xBE8C'246A,             // s_and_saveexec_b64 s[12:13], vcc
+      0xBF88'0002,             // s_cbranch_execz restore
+      0xB983'0000u | mode,     // s_setreg_b32 MODE.IEEE, s3
+      0xBF80'0007,             // s_nop 7
+      0xBEFE'040C,             // restore: s_mov_b64 exec, s[12:13]
+      kMed3, kMed3Sources,
+      0xB906'0000u | mode,     // s_getreg_b32 s6, MODE.IEEE
+      0xBF81'0000,
+  });
+  const auto program = ir::build(code, true, 8);
+  REQUIRE(program.has_value());
+  const auto& join = program->blocks.back();
+  const ir::Phi* phi = nullptr;
+  for (const auto& candidate : join.phis)
+    if (candidate.reg == ir::Reg::mode_ieee()) phi = &candidate;
+  REQUIRE(phi != nullptr);
+  CHECK(phi->args.size() == 2);
+  for (const std::string_view name : {"v_med3_f32", "s_getreg_b32"}) {
+    const auto it = std::ranges::find_if(join.insts, [&](const ir::Inst& inst) { return inst.name() == name; });
+    REQUIRE(it != join.insts.end());
+    CHECK(it->read(ir::Reg::mode_ieee()) == std::optional<ir::Value>(phi->value));
+  }
+  CHECK(!ir::without_skips(*program, true).has_value());
 }

@@ -767,6 +767,7 @@ if(LARP_TESTS)
     tests/unit/loader/console_insn_test.cpp
     tests/unit/loader/tls_relocate_test.cpp
     tests/unit/loader/detour_test.cpp
+    tests/unit/loader/fault_guard_test.cpp
     tests/unit/loader/crash_test.cpp
     tests/unit/loader/crash_report_test.cpp
     tests/unit/loader/loader_test.cpp

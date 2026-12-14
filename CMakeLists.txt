@@ -570,16 +570,16 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgamesave_win.cpp>
   src/hle/modules/xstore.cpp
   src/hle/modules/xgameruntime.cpp
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xasync_win.cpp>
+  src/hle/modules/xasync.cpp
   src/hle/modules/xuser.cpp
   src/hle/modules/xgameui.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgameui_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xpackage_win.cpp>
+  src/hle/modules/xpackage.cpp
   src/hle/modules/xnetworking.cpp
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/speech_win.cpp>
+  src/hle/modules/speech.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xmem_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/d3d12x_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xg_win.cpp>
+  src/hle/modules/xg.cpp
   src/hle/modules/apu.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/apu_win.cpp>
   src/hle/settings.cpp

@@ -15,8 +15,7 @@ namespace larp::gpu::draw {
 namespace {
 
 ID3D12GraphicsCommandList* commands(const HostList* list) {
-  const auto hooks = list::list_hooks();
-  return hooks.host_list_commands != nullptr ? hooks.host_list_commands(list) : nullptr;
+  return list::host_commands(list);
 }
 
 void root_argument(const HostList* list, bool compute, u32 param, Arg kind, u64 value) {

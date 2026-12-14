@@ -427,6 +427,12 @@ struct ListHooks {
 };
 void set_list_hooks(const ListHooks& hooks) noexcept;
 [[nodiscard]] ListHooks list_hooks() noexcept;
+// The active table is immutable. Keep the owning copy above for installers.
+// A snapshot stays valid when another thread publishes a new table.
+[[nodiscard]] const ListHooks& list_hooks_view() noexcept;
+// The standard callback and the dispatch shared by recording and drawing.
+[[nodiscard]] ID3D12GraphicsCommandList* direct_host_commands(const HostList* list);
+[[nodiscard]] ID3D12GraphicsCommandList* host_commands(const HostList* list);
 
 // Installs the lists into the queues (QueueHooks' list entries), keeping the
 // other hooks.

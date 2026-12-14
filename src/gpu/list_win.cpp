@@ -112,7 +112,10 @@ using State = Owned<RecordState>;
 // The host list's methods (host.rs's HostList), through the hooks.
 namespace hl {
 ID3D12GraphicsCommandList* commands(const HostList* l) {
+  // Test and invoke the same callback. A separately published flag can
+  // outlive its table and bypass an override installed by another thread.
   const auto f = hooks().host_list_commands;
+  if (f == direct_host_commands) [[likely]] return direct_host_commands(l);
   return f != nullptr ? f(l) : nullptr;
 }
 void open(const HostList* l) {
@@ -2118,6 +2121,14 @@ const std::array<object::Fn, 160> kNewerListFunctions = list_table(true);
 void set_list_hooks(const ListHooks& h) noexcept { g_hooks.store(new ListHooks(h), std::memory_order_release); }
 
 ListHooks list_hooks() noexcept { return hooks(); }
+
+const ListHooks& list_hooks_view() noexcept { return hooks(); }
+
+ID3D12GraphicsCommandList* direct_host_commands(const HostList* list) {
+  return list != nullptr ? list->list : nullptr;
+}
+
+ID3D12GraphicsCommandList* host_commands(const HostList* list) { return hl::commands(list); }
 
 Hresult create_allocator(This, u32 kind, const Iid* iid, This* out) {
   auto* const allocator = new Allocator{object::Object(kAllocatorFunctions.data()), kind};

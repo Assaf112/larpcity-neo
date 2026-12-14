@@ -66,7 +66,7 @@ struct BindReal {
   // Interface and holds it as an IUnknown).
   template <class T>
   static void keep(const HostList* list, T* object) {
-    if (const auto f = list::list_hooks().host_list_keep) f(list, reinterpret_cast<ID3D12Resource*>(object));
+    if (const auto f = list::list_hooks_view().host_list_keep) f(list, reinterpret_cast<ID3D12Resource*>(object));
   }
   void descriptor_heaps(const HostList* list, std::span<const Heap> heaps) const {
     if (h.descriptor_heaps != nullptr) h.descriptor_heaps(list, heaps);

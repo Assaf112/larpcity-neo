@@ -95,7 +95,7 @@ struct Real {
   }
   void uses(const HostList* list, usize resource, const std::shared_ptr<resource::HostTexture>& copy,
             u32 state) const {
-    const auto hook = list::list_hooks().host_list_uses;
+    const auto hook = list::list_hooks_view().host_list_uses;
     if (hook == nullptr) return;
     (void)hook(list, as_this(resource), copy, state);
 #ifdef _WIN32

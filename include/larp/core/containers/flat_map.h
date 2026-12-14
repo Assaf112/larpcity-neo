@@ -145,10 +145,19 @@ class FlatMap {
   }
 
   void clear() noexcept {
+    if (!size_) return;
     for (usize i = 0; i < cap_; ++i)
       if (meta_[i]) std::destroy_at(&slots_[i]);
-    if (meta_) std::memset(meta_, 0, cap_);
+    std::memset(meta_, 0, cap_);
     size_ = 0;
+  }
+
+  // Reuse only if both the entries and their probe metadata fit the budget.
+  void clear_bounded(usize keep_bytes) noexcept {
+    if (cap_ > keep_bytes / (sizeof(Entry) + sizeof(u8)))
+      *this = FlatMap{};
+    else
+      clear();
   }
 
   template <class F>

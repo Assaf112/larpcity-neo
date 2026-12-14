@@ -181,10 +181,10 @@ using host::calls;
 usize key(const void* p) { return static_cast<usize>(reinterpret_cast<uptr>(p)); }
 
 // The list's Named of `copy`, made where it has none (the caller holds named_mu).
-Named& named_of(std::unordered_map<usize, Named>& named, const std::shared_ptr<resource::HostTexture>& copy) {
-  auto [it, made] = named.try_emplace(key(copy.get()));
-  if (made) it->second.copy = copy;
-  return it->second;
+Named& named_of(FlatMap<usize, Named>& named, const std::shared_ptr<resource::HostTexture>& copy) {
+  auto [val, made] = named.try_emplace(key(copy.get()));
+  if (made) val->copy = copy;
+  return *val;
 }
 
 }  // namespace
@@ -590,7 +590,7 @@ void HostList::clear() const {
   if (c.zones_reset != nullptr) c.zones_reset(*this);
   {
     std::lock_guard lock(named_mu);
-    named.clear();
+    named.clear_bounded(host::kKeepBytes);
   }
   {
     std::lock_guard lock(entries_mu);
@@ -612,10 +612,7 @@ void HostList::clear() const {
   pass_state.store(false, std::memory_order_relaxed);
   {
     std::lock_guard lock(pipelines_mu);
-    if (pipeline_hashes.capacity() > host::kKeepBytes / (sizeof(decltype(pipeline_hashes)::Entry) + 1))
-      pipeline_hashes = {};
-    else if (!pipeline_hashes.empty())
-      pipeline_hashes.clear();
+    pipeline_hashes.clear_bounded(host::kKeepBytes);
     if (pipelines.capacity() > host::kKeepBytes / sizeof(std::string))
       std::vector<std::string>().swap(pipelines);
     else

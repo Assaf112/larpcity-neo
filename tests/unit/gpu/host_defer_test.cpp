@@ -190,6 +190,32 @@ TEST(gpu_host_defer_clear_steps_before_uploads) {
   restore();
 }
 
+TEST(gpu_host_defer_aligned_refresh_reuse) {
+  install();
+  ls::HostList l;
+  auto& refreshed = l.deferred.refreshed;
+  for (usize i = 0; i < 1024; ++i) {
+    const ho::RefreshKey k{0x10000, 0x400000 + i * 4096, 4096};
+    CK(refreshed.try_emplace(k, u8{1}).second);
+    CK(!refreshed.try_emplace(k, u8{2}).second);
+  }
+  CK(refreshed.size() == 1024 && refreshed.capacity() == 2048);
+  for (usize i = 0; i < 1024; ++i) {
+    const u8* value = refreshed.find(ho::RefreshKey{0x10000, 0x400000 + i * 4096, 4096});
+    CK(value && *value == 1);
+  }
+  // A 16-byte entry alone would fit exactly. The probe bytes put it over.
+  l.deferred.kept_ids.reserve(8192);
+  l.named.reserve(ho::kKeepBytes / sizeof(decltype(l.named)::Entry) + 1);
+  l.release();
+  CK(l.named.capacity() == 0 && l.deferred.kept_ids.capacity() == 0);
+  CK(refreshed.empty() && refreshed.capacity() == 2048);
+  CK(refreshed.try_emplace(ho::RefreshKey{0x10000, 0x400000, 4096}, u8{2}).second);
+  l.release();
+  CK(refreshed.empty());
+  restore();
+}
+
 TEST(gpu_host_defer_clear_keeps_capacity_up_to_keep_bytes) {
   install();
   ls::HostList l;

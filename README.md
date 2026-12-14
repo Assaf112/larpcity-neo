@@ -26,6 +26,7 @@ The changes below are on `main`. The Test 12 downloads above are unchanged.
 
 | Area | Change | Contributors |
 | --- | --- | --- |
+| Command list tracking | Reuse flat lookup tables for texture and buffer references, with a limit on memory retained after reset. | [leixner](https://github.com/leixner) [#394](https://github.com/larpcity/larpcity-neo/pull/394) |
 | Command submission | Skip locks when no shadow writes are pending, reuse submission buffers and visit only active vertex slots. | [leixner](https://github.com/leixner) [#398](https://github.com/larpcity/larpcity-neo/pull/398) |
 | Pipeline diagnostics | Track pipeline names during recording and sort them only when a report needs them. Small command lists skip the hash index. | [leixner](https://github.com/leixner) [#396](https://github.com/larpcity/larpcity-neo/pull/396) |
 | Log reports | Read UTF-16 logs redirected by Windows PowerShell and preserve the original byte counts in GPU pass names. | [timorjay](https://github.com/timorjay) [#401](https://github.com/larpcity/larpcity-neo/pull/401) |

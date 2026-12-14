@@ -213,7 +213,7 @@ void landed_sums(usize queue, std::span<const Mark> marks, std::span<const u64> 
 }
 
 namespace {
-Gaps take_gaps(usize queue, u64 late, Samples* report_samples) {
+Gaps take_gaps(usize queue, u64 late, Samples* report_samples, bool clock_available) {
   const std::scoped_lock lock(g_history_lock[queue]);
   History& spans = g_history[queue];
   std::vector<Span> landed;
@@ -222,7 +222,13 @@ Gaps take_gaps(usize queue, u64 late, Samples* report_samples) {
     Samples& samples = g_samples[queue];
     landed.swap(samples.spans);
     // Standalone between() consumes only spans, preserving sums for report().
-    if (report_samples != nullptr) *report_samples = std::exchange(samples, Samples{});
+    if (report_samples != nullptr) {
+      report_samples->sums = std::exchange(samples.sums, std::nullopt);
+      // Keep probes pending until a report can convert their ticks, as in the reference.
+      if (clock_available && report_samples->sums) {
+        report_samples->read_backs = std::exchange(samples.read_backs, Sum{});
+      }
+    }
   }
   // (The Rust's sort is unstable: lists on one queue do not start at one tick.)
   std::stable_sort(landed.begin(), landed.end(), [](const Span& a, const Span& b) { return a.start < b.start; });
@@ -264,7 +270,7 @@ Gaps take_gaps(usize queue, u64 late, Samples* report_samples) {
 }
 }  // namespace
 
-Gaps between(usize queue, u64 late) { return take_gaps(queue, late, nullptr); }
+Gaps between(usize queue, u64 late) { return take_gaps(queue, late, nullptr, false); }
 
 namespace {
 // Every landed interval goes into one bucket. Gaps are deliberately
@@ -359,7 +365,7 @@ void report() {
       if (const auto clock = c.queue_clock(queue); clock.has_value() && clock->second != 0) hz = clock->second;
     }
     Samples taken;
-    Gaps gaps = take_gaps(queue, hz.has_value() ? *hz * kSentLateMs / 1000 : 0, &taken);
+    Gaps gaps = take_gaps(queue, hz.has_value() ? *hz * kSentLateMs / 1000 : 0, &taken, hz.has_value());
     if (!taken.sums.has_value()) continue;
     if (!hz.has_value()) continue;
     const Sums& sums = *taken.sums;

@@ -111,6 +111,8 @@ void count(usize at, u64 n) noexcept { g_counts[at].fetch_add(n, std::memory_ord
 struct Fed {
   Shadow shadow;
   Kept buffer;
+  u64 width = 0;
+  u64 gpu = 0;
 };
 std::atomic<const Fed*> g_fed{nullptr};
 
@@ -310,7 +312,11 @@ bool fill(const Shadow& shadow, u64 start64, u64 len, ID3D12Resource* buffer) {
     }
     feed.heap = Heap{start, end, shadow, Kept(buffer)};
     // (Before the range: a caller that finds the range finds the copy.)
-    if (g_fed.load(std::memory_order_acquire) == nullptr) g_fed.store(new Fed{shadow, Kept(buffer)}, std::memory_order_release);
+    if (g_fed.load(std::memory_order_acquire) == nullptr) {
+      const u64 width = buffer != nullptr ? buffer->GetDesc().Width : 0;
+      const u64 gpu = buffer != nullptr ? buffer->GetGPUVirtualAddress() : 0;
+      g_fed.store(new Fed{shadow, Kept(buffer), width, gpu}, std::memory_order_release);
+    }
     g_range[0].store(start, std::memory_order_release);
     g_range[1].store(end, std::memory_order_release);
     guard.unlock();
@@ -349,6 +355,15 @@ std::optional<CardBuffer> card_buffer() {
   const Fed* const fed = g_fed.load(std::memory_order_acquire);
   if (fed == nullptr) return std::nullopt;
   return CardBuffer{fed->buffer, start, end - start};
+}
+
+std::optional<CardBufferView> card_buffer_view() noexcept {
+  const u64 end = g_range[1].load(std::memory_order_acquire);
+  if (end == 0) return std::nullopt;
+  const u64 start = g_range[0].load(std::memory_order_acquire);
+  const Fed* const fed = g_fed.load(std::memory_order_acquire);
+  if (fed == nullptr || fed->buffer.get() == nullptr) return std::nullopt;
+  return CardBufferView{fed->buffer.get(), fed->gpu, fed->width, end - start};
 }
 
 void written(usize address, usize len, Event event) {

@@ -269,6 +269,7 @@ std::array<u8, 32> switch_on_detail::build_digest() {
     hash.pod(static_cast<u8>(target.wave32));
     hash.pod(static_cast<u8>(vendor));
     em::hash_wave_profile(hash, vendor, target.wave);
+    em::hash_join_edges(hash, em::join_edges());
     for (const std::string_view name : shader::kSwitches) {
       hash.update(name.data(), name.size());
       hash.update("=", 1);

@@ -260,6 +260,25 @@ bool loop_report() {
   return on;
 }
 
+bool join_edges_for(HostVendor vendor, bool wine, std::string_view setting) {
+  if (vendor != HostVendor::Amd) return false;
+  const auto t = trimmed(setting);
+  if (t == "1") return true;
+  if (t == "0") return false;
+  return !wine;
+}
+
+bool join_edges() {
+  if (!host_amd()) return false;
+  static const bool enabled =
+      join_edges_for(HostVendor::Amd, thread::under_wine(), env("LARP_JOIN_EDGES").value_or(""));
+  return enabled;
+}
+
+void hash_join_edges(Blake3& hash, bool enabled) {
+  if (enabled) hash.str("AMD_JOIN_EDGES");
+}
+
 u32 shader_opt() {
   static const u32 passes = [] {
     const auto v = env("LARP_SHADER_OPT");

@@ -210,6 +210,12 @@ inline constexpr u32 kDefaultLoopLimit = u32{1} << 20;
 // Whether a lane stopped by the iteration limit says so: in diagnostics
 // builds with LARP_LOOP_REPORT set (not `0`). Read once.
 [[nodiscard]] bool loop_report();
+// On AMD adapters collapse empty edges before merging loop latches. Windows
+// defaults on, Wine defaults off. LARP_JOIN_EDGES=1 or 0 overrides that choice.
+[[nodiscard]] bool join_edges_for(HostVendor vendor, bool wine, std::string_view setting);
+[[nodiscard]] bool join_edges();
+// The offline index, translator and pipeline manifest must agree on this bit.
+void hash_join_edges(Blake3& hash, bool enabled);
 // The clean-up passes that run over a translated program before it is
 // written (bitcode/opt.rs's pass bits): LARP_SHADER_OPT, every pass when it
 // is unset. Read once.

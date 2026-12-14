@@ -305,6 +305,26 @@ TEST(emit_nvidia_sdk_layout_requires_a_supported_wave_profile) {
   em::set_host_max_wave(saved);
 }
 
+TEST(emit_join_edges_tracks_effective_adapter_and_wine_setting) {
+  using Vendor = em::HostVendor;
+  for (const Vendor vendor : {Vendor::Other, Vendor::Nvidia, Vendor::Intel, Vendor::Amd}) {
+    for (const bool wine : {false, true}) {
+      const bool amd = vendor == Vendor::Amd;
+      const bool enabled = em::join_edges_for(vendor, wine, {});
+      CHECK(enabled == (amd && !wine));
+      CHECK(em::join_edges_for(vendor, wine, "auto") == enabled);
+      CHECK(em::join_edges_for(vendor, wine, " 1 ") == amd);
+      CHECK(!em::join_edges_for(vendor, wine, " 0 "));
+      Blake3 plain, effective, explicit_setting;
+      em::hash_join_edges(effective, enabled);
+      em::hash_join_edges(explicit_setting, em::join_edges_for(vendor, wine, enabled ? "1" : "0"));
+      const auto got = effective.finish256();
+      CHECK((plain.finish256() != got) == enabled);
+      CHECK(explicit_setting.finish256() == got);
+    }
+  }
+}
+
 TEST(emit_adapter_vendor_and_fog_scope) {
   using Vendor = em::HostVendor;
   struct Restore {

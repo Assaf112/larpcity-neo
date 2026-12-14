@@ -4,6 +4,8 @@
 // mode gpu-draw-copies runs the same functions against the Rust's lines.
 #include <memory>
 #include <optional>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -80,6 +82,41 @@ TEST(gpu_draw_upload_blocks_answer_inside_and_bias_their_views) {
   CK(dr::view_bias(roots, s.upload_blocks, 2, [&](u64) { return c; }) == 13);
   s.clear();
   CK(s.upload_blocks.empty());
+  dr::set_draw_hooks({});
+}
+
+TEST(gpu_draw_flat_tables_hold_and_release_buffers) {
+  hooks();
+  dr::State s;
+  auto buffer = std::make_shared<int>(5);
+  std::weak_ptr<int> live = buffer;
+  s.persistent[0] = std::make_unique<dr::Built>();
+  dr::Built* first = s.persistent[0].get();
+  for (u32 i = 0; i < 512; ++i) {
+    const u32 slot = i * 4096;
+    s.list_views[{0x1000, slot}] = i;
+    first->constants.insert_or_assign(slot, dr::TableConstants{buffer, slot, 4});
+    if (i != 0) s.persistent[slot] = std::make_unique<dr::Built>();
+  }
+  buffer.reset();
+  CK(s.persistent[0].get() == first && !live.expired());
+  usize seen = 0;
+  std::as_const(s.list_views).for_each([&](auto& key, auto& value) {
+    static_assert(std::is_const_v<std::remove_reference_t<decltype(key)>>);
+    static_assert(std::is_const_v<std::remove_reference_t<decltype(value)>>);
+    const auto* c = first->constants.find(value * 4096);
+    CK(c && c->buffer && c->offset == key.second && c->size == 4);
+    ++seen;
+  });
+  CK(seen == 512);
+  s.list_views.reserve(16384);
+  s.persistent.reserve(16384);
+  s.tables_done();
+  CK(live.expired());
+  CK(s.persistent.capacity() == 0 && s.list_views.capacity() == 0);
+  CK(s.built_pool.size() == dr::kBuiltPoolMost);
+  for (const auto& item : s.built_pool) CK(item && item->constants.empty());
+  s.clear();
   dr::set_draw_hooks({});
 }
 

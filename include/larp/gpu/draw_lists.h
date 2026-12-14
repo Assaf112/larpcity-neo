@@ -172,7 +172,7 @@ template <class A, class Views>
     if (!view) return std::nullopt;
     const u64 width = a.width(*v);
     a.raw_at(*view, *v, 0, width);
-    list_views.emplace(key, *view);
+    list_views.try_emplace(key, *view);
   }
   return Place{chunk, v->offset, reinterpret_cast<u32*>(v->to)};
 }

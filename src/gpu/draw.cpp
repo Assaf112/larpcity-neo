@@ -48,7 +48,7 @@ u64 dispatched() noexcept { return counters::dispatched.load(kRelaxed); }
 // ---- Built, SlotTable ----
 
 void Built::reuse() {
-  constants.clear();
+  constants.clear_bounded(kKeepBytes);
   made = false;
   prior = false;
   owed = 0;
@@ -549,15 +549,15 @@ void State::clear() {
   // (Kept with bounded vectors' room: a list reset forgets them.)
   for (auto& slots : table_slots)
     for (SlotTable& t : slots) t.forget();
-  for (auto& [index_of, b] : persistent) {
+  persistent.for_each([&](const u32&, std::unique_ptr<Built>& b) {
     b->reuse();
     if (built_pool.size() < kBuiltPoolMost) built_pool.push_back(std::move(b));
-  }
-  reuse_map(persistent);
+  });
+  persistent.clear_bounded(kKeepBytes);
   if (lent) lent->reuse();
   singles.first = 0;
   reuse_vec(singles.second);
-  reuse_map(list_views);
+  list_views.clear_bounded(kKeepBytes);
   tables_gone = false;
   reuse_vec(upload_blocks);
   part = 0;

@@ -162,8 +162,15 @@ class FlatMap {
 
   template <class F>
   void for_each(F&& f) noexcept {
+    if (!size_) return;
     for (usize i = 0; i < cap_; ++i)
       if (meta_[i]) f(slots_[i].key, slots_[i].value);
+  }
+  template <class F>
+  void for_each(F&& f) const noexcept {
+    if (!size_) return;
+    for (usize i = 0; i < cap_; ++i)
+      if (meta_[i]) f(std::as_const(slots_[i].key), std::as_const(slots_[i].value));
   }
 
   // Longest probe in the table (for tests and the perf counters).

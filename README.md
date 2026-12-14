@@ -26,6 +26,7 @@ The changes below are on `main`. The Test 12 downloads above are unchanged.
 
 | Area | Change | Contributors |
 | --- | --- | --- |
+| Draw tables | Reuse lookups for descriptor tables, buffer views and constants while bounding retained storage. | [leixner](https://github.com/leixner) [#395](https://github.com/larpcity/larpcity-neo/pull/395) |
 | Command list tracking | Reuse flat lookup tables for texture and buffer references, with a limit on memory retained after reset. | [leixner](https://github.com/leixner) [#394](https://github.com/larpcity/larpcity-neo/pull/394) |
 | Command submission | Skip locks when no shadow writes are pending, reuse submission buffers and visit only active vertex slots. | [leixner](https://github.com/leixner) [#398](https://github.com/larpcity/larpcity-neo/pull/398) |
 | Pipeline diagnostics | Track pipeline names during recording and sort them only when a report needs them. Small command lists skip the hash index. | [leixner](https://github.com/leixner) [#396](https://github.com/larpcity/larpcity-neo/pull/396) |

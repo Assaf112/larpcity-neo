@@ -137,14 +137,13 @@ void State::tables_done() {
   // (the tables stay described).
   for (auto& slots : table_slots)
     for (SlotTable& s : slots) s.built->reuse();
-  for (auto& [index_of, b] : persistent) {
+  persistent.for_each([&](const u32&, std::unique_ptr<Built>& b) {
     b->reuse();
     if (built_pool.size() < kBuiltPoolMost) built_pool.push_back(std::move(b));
-  }
-  persistent.clear();
-  reuse_map(persistent);
+  });
+  persistent.clear_bounded(kKeepBytes);
   singles.second.clear();
-  list_views.clear();
+  list_views.clear_bounded(kKeepBytes);
   tables_gone = true;
 }
 

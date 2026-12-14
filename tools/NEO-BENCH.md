@@ -130,3 +130,27 @@ Use `--sequence` on at least three consecutive frames from one capture. Runs spl
 Each step reports the mean absolute difference across RGB channels and PSNR. A step with mean above 8 and PSNR below 30 dB triggers a `flicker` warning if its mean exceeds four times the run median. Two consecutive steps above the same absolute thresholds also trigger a warning if the outer frames differ by less than one quarter of the smaller step. The middle frames of these returns appear in `return_frames`. A scene cut, camera movement or changing float scale can trigger a warning. Compare matching frames separately to judge a regression.
 
 `static` means every saved RGB frame matched. `nan-flicker` indicates intermittent marker colours in float targets. Format 53 is excluded from marker checks because cleared 16-bit depth can look like a half-float NaN. Format 54 retains those checks.
+
+## Per-thread draw and submission timing
+
+To identify the threads that record draws or begin submissions, set both
+`LARP_CARD_TIMES=full` and `LARP_PRODUCER_TIMES=1` before starting a capture.
+Producer timing defaults to off. Keep logs with thread IDs private.
+
+```powershell
+python tools/neo_producers.py run.log.err --telemetry telemetry.csv
+```
+
+The optional CSV must come from the same process and session. It uses UTC
+timestamps in `utc` and cumulative CPU milliseconds in `threadId_cpuMs`, for example `7=150|8=121`.
+Only complete intervals between consecutive host reports contribute to CPU
+time. Missing CPU values mean the association was ambiguous or unavailable.
+An operating system can reuse an ID after a thread exits.
+
+The JSON contains raw counts per report. Each bucket starts at the indicated
+millisecond after the last present began. The final bucket includes everything
+from 128 ms onward. Draw counts include dispatches. Execute counts mark the
+beginning of a call. Thread CPU time includes other work by that thread.
+Slot 64 aggregates additional workers with ID zero. The original 48 timing
+buckets remain available for comparison. Reports take counters one at a time,
+so events near a boundary may appear in an adjacent report.

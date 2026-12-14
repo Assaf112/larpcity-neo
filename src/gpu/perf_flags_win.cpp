@@ -66,6 +66,11 @@ bool fast_heap_tables() {
   return answer(Flag::FastHeapTables, on);
 }
 
+bool producer_times() {
+  static const bool on = read("LARP_PRODUCER_TIMES", "per-thread draw and submission counts", false);
+  return on;
+}
+
 bool opt_copy_batch() {
   static const bool on = read("LARP_OPT_COPY_BATCH", "copy-upload batching & coalescing");
   return answer(Flag::OptCopyBatch, on);

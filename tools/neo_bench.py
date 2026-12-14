@@ -117,6 +117,57 @@ GAP_PARTS = (("between_lists_ms", "between lists"), ("same_submission_ms", "same
              ("send_time_unknown_ms", "send time unknown"))
 
 
+def selected_queues(frames, included, gaps):
+    """Pair only unambiguous gap reports with selected host windows.
+
+    GPU reporting follows the host meter. Neither stream records a common
+    serial number, so this joins reporting windows, never individual frames.
+    """
+    selected = {r["time"] for r in included if r["source"] == "host"}
+    hosts = {r["time"]: r for r in frames if r["source"] == "host"}
+    ends = sorted(hosts)
+    matches = defaultdict(list)
+    for gap in gaps:
+        when = timestamp(gap["time"])
+        left = bisect_left(ends, when - timedelta(milliseconds=250))
+        right = bisect_right(ends, when)
+        # A nearby unselected report can make the association ambiguous too.
+        if right - left != 1 or ends[left] not in selected:
+            continue
+        matches[ends[left], gap["queue"]].append(gap)
+    rows = []
+    for (end, queue), group in sorted(matches.items()):
+        host = hosts[end]
+        if len(group) != 1 or group[0]["frames"] != host.get("frames"):
+            continue
+        gap = group[0]
+        # Each field is independently rounded to four places by cardzones.
+        parts = math.fsum(gap[k] for k, _ in GAP_PARTS[1:])
+        if abs(parts - gap["between_lists_ms"]) > 0.000251:
+            continue
+        pending = host.get("compiling")
+        state = "unknown" if pending is None else "pending" if pending else "zero pending"
+        rows.append(dict(gap, host_end=utc(end), draws=host["draws"], pending=pending,
+                         logged_waits=host["pipeline_waits"], max_wait_ms=host["max_wait_ms"],
+                         pipeline_state=state))
+    return rows
+
+
+def queue_breakdown(rows):
+    """Weight by frame count separately for each queue and wait state."""
+    groups = defaultdict(list)
+    for row in rows:
+        key = row["queue"], row["pipeline_state"], bool(row["logged_waits"])
+        groups[key].append(row)
+    result = []
+    for (queue, state, waited), group in sorted(groups.items()):
+        counts = gap_summary(group)[queue]
+        result.append(dict(queue=queue, pipeline_state=state, wait_logged=waited,
+                           reports=counts["reports"], frames=counts["frames"],
+                           **{k: round(x, 5) for k, x in counts["mean"].items()}))
+    return result
+
+
 def gap_summary(rows):
     """Report medians describe windows. Weight averages by each window's frame count."""
     result = {}
@@ -625,7 +676,9 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
                     draw_ranges.append(rate)
                 routes.append(dict(route=name + " draws", source="host", runs=1, windows=len(group),
                                    mean=reduce_values(group, "fps", stats.mean), spread=None))
+    queue_windows = selected_queues(frames, included, gpu_gaps)
     return dict(schema=1, mode="routes" if report else "session", meta=meta, settings=settings,
+                queue_windows=queue_windows, queue_breakdown=queue_breakdown(queue_windows),
                 complete=complete and all(x["windows"] for x in results), phases=phase_stats(meta, phases, samples),
                 summary=summaries, segments=results, groups=routes, windows=traces, warnings=warnings, streaming=streaming,
                 gpu_waits=gpu_waits, render_events=changes, frame_pacing=pacing, draw_pacing=draw_ranges,
@@ -772,6 +825,19 @@ def html_report(data):
                     'the previous list ended. Early submissions had at least 1 ms of lead. Times are ms/frame.</p>')
         body.append(table(rows, dict(time="Report UTC", queue="Queue", frames="Frames", ahead="Wait ahead",
                                      pending_ms="Pending", late_ms="Late", early_ms="Early")))
+    if rows := data.get("queue_breakdown"):
+        selected = sum(x["windows"] for x in data["segments"] if x["source"] == "host")
+        body.append('<h2>GPU gaps · selected host windows</h2>'
+                    f'<p>{selected} host windows selected. Each row shows frame-weighted ms/frame for '
+                    'one queue. Report counts show how many windows matched. Pending work is sampled '
+                    'at the window end. Waits can finish earlier in the same window, and the runtime '
+                    'logs only some waits. Compare queues separately.</p>')
+        body.append(table(rows, dict(queue="Queue", pipeline_state="End of window", wait_logged="Wait logged",
+                                     reports="Reports", frames="Frames", between_lists_ms="Between lists",
+                                     same_submission_ms="Same submission", not_yet_sent_ms="Not yet sent",
+                                     sent_but_not_begun_ms="Sent but not begun", send_time_unknown_ms="Unknown")))
+    elif data.get("gpu_gaps") and "queue_breakdown" in data:
+        body.append('<p>No GPU gap reports could be matched to the selected host windows.</p>')
     if rows := data.get("gpu_gaps"):
         body.append('<h2>GPU gaps · full log</h2>')
         for queue, info in (data.get("gpu_gap_summary") or gap_summary(rows)).items():
@@ -825,7 +891,8 @@ def write_outputs(folder, result):
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "summary.json").write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
     (folder / "report.html").write_text(html_report(result), encoding="utf-8")
-    optional = ("streaming", "uploads", "gpu_gaps", "gpu_waits", "render_events", "frame_pacing", "draw_pacing")
+    optional = ("streaming", "uploads", "gpu_gaps", "gpu_waits", "render_events", "frame_pacing", "draw_pacing",
+                "queue_windows", "queue_breakdown")
     for name in ("segments", "windows", "groups", *optional):
         if name in optional and not result.get(name):
             continue

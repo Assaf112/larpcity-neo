@@ -64,6 +64,10 @@ Start with the largest host gaps in the report, then inspect the matching log ti
 
 ### Read the GPU gaps line
 
+Use **GPU gaps · selected host windows** to compare scheduling under the same draw filter or route selection as the host results. The table and `queue_breakdown.csv` show frame-weighted means in milliseconds per frame. `queue_windows.csv` has one row per matched queue and host window. Each queue report must follow a single host summary by at most 250 ms, have the same frame count and have a consistent gap breakdown. Duplicate reports for one queue in a window are excluded. Matching associates reporting windows only. Missing or ambiguous data stays out of the selected results.
+
+Pending work is sampled at the end of a window. A wait may have delayed a frame and finished before the sample. The table therefore separates windows with a logged pipeline wait from those without one. The runtime samples long waits, so a blank wait history cannot establish that no stalls occurred. Compare report counts with the number of selected host windows and examine the full log when coverage is low.
+
 When the runtime logs GPU gaps, the HTML report, `summary.json` and `gpu_gaps.csv` list each queue report across the full log. HTML and the JSON field `gpu_gap_summary` show the median across reporting windows and the mean weighted by the number of frames in each window. Use the weighted mean to estimate average time per reported frame when window lengths vary. Each category has its own median, so the medians can sum to a different value than the median total. The total between lists is split into four categories in milliseconds per frame. The line stays visible even when the busiest 40 entries contain no gaps.
 
 - **Same submission** covers time between lists submitted together.

@@ -150,8 +150,9 @@ larp_library(larp_loader
   $<$<PLATFORM_ID:Windows>:src/loader/relocate_win.cpp>
   src/loader/tls.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/tls_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/loader/detour_win.cpp>
+  src/loader/detour.cpp
   src/loader/hooks.cpp
+  src/loader/thunks.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/thunks_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/crash_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/crash_report_win.cpp>

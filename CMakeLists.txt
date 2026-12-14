@@ -429,6 +429,7 @@ target_sources(larp_gpu PRIVATE src/gpu/mfg.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/overlay_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/overlay_font_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/overlay_perf_win.cpp>
+  src/gpu/reflex.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/reflex_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/ffx_win.cpp>
   )  # larp_gpu: presentation
@@ -580,6 +581,7 @@ larp_library(larp_hle
   src/hle/modules/xnetworking.cpp
   src/hle/modules/speech.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xmem_win.cpp>
+  src/hle/modules/d3d12x.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/d3d12x_win.cpp>
   src/hle/modules/xg.cpp
   src/hle/modules/apu.cpp

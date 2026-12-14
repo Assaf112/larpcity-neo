@@ -777,6 +777,9 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
     static std::atomic<u64> said{0};
     const u64 nth = said.fetch_add(1, kRelaxed) + 1;
     if (nth <= 16 || (nth & (nth - 1)) == 0) {
+      // Read the worker subset first. These cumulative counters may
+      // advance independently while the records are being written.
+      const auto [worker_blob, worker_compile] = blobs::worker_in_play_counts();
       const auto [from_blob, compiled] = blobs::in_play_counts();
       // A record takes six arguments. Waiters can interleave and records
       // can drop independently. Keep nth on every part, including totals.
@@ -795,6 +798,9 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
                log_arg("from_blob_longest_ms", from_blob.longest_ms),
                log_arg("compiled_driver_ms", compiled.total_ms), log_arg("compiled_longest_ms", compiled.longest_ms),
                log_arg("blocked_ms_total", blocked_ms()));
+      LARP_LOG(Info, "gpu", "pipeline wait worker totals", log_arg("nth", nth),
+               log_arg("worker_from_blob", worker_blob.n), log_arg("worker_compiled", worker_compile.n),
+               log_arg("worker_blob_ms", worker_blob.total_ms), log_arg("worker_compile_ms", worker_compile.total_ms));
       if (here) {
         LARP_LOG(Info, "gpu", "pipeline wait title creations", log_arg("nth", nth),
                  log_arg("wait_from_blob", title.loaded), log_arg("wait_compiled", title.compiled),
@@ -1041,7 +1047,12 @@ bool workers() {
               {
                 // Cleared however `make` ends: no stale maker for a waiter to raise.
                 const detail::Making making(p->maker, worker_id(i));
-                p->make();
+                // Sample at the start of the make so warm-up work stays out
+                // of the totals even if play begins before the driver returns.
+                if (!holding_input() && world_loaded())
+                  blobs::in_play([&] { p->make(); }, nullptr, blobs::Maker::Worker);
+                else
+                  p->make();
               }
               g_busy.fetch_sub(1, kRelaxed);
               // Raised by a waiter: only the worker sets itself back, at its
@@ -1630,7 +1641,9 @@ void run(usize slot, bool reports) {
     bool kept;
     {
       const make::detail::Making making(p->maker, worker_id(slot));
-      kept = load(*p);
+      kept = !holding_input() && world_loaded()
+                 ? blobs::in_play([&] { return load(*p); }, nullptr, blobs::Maker::Worker)
+                 : load(*p);
     }
     raised = make::detail::after_made(lock, mark, raised);
     if (kept) {
@@ -1950,7 +1963,7 @@ std::shared_ptr<Pending> created(std::shared_ptr<Pending> p) {
 
 const HostPipeline* ready(const std::shared_ptr<Pending>& p) { return detail::ready_with(p, ReadyCalls{}); }
 
-u64 waiting() noexcept { return g_waiting.load(kRelaxed); }
+u64 waiting() noexcept { return g_waiting.load(std::memory_order_acquire); }
 u64 making_now() noexcept { return g_busy.load(kRelaxed) + g_here_now.load(kRelaxed); }
 
 void feed_watchdog_at(usize at) {

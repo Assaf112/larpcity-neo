@@ -57,7 +57,7 @@ Start with the largest host gaps in the report, then inspect the matching log ti
 
 | Observation | What to measure next |
 | --- | --- |
-| A draw waited on a pipeline | Match the wait number with its creation counters. Compare `wait_blob_lookup_us`, `wait_blob_driver_us` and `wait_compile_driver_us`. A cache hit can still take time in the driver. Test preparation of frequently reused pipelines separately from storage throughput. |
+| A draw waited on a pipeline | Match the wait number with its own title-thread sample when present. Compare `wait_blob_lookup_us`, `wait_blob_driver_us` and `wait_compile_driver_us`. A cache hit can still take time in the driver. Creation totals include earlier work. Newer builds also count workers after the input hold ends, render phases finish and the meter observes 120 gameplay frames. Three consecutive non-gameplay windows reset the frame count. Worker times can overlap. Use the wait duration to measure the stall. |
 | GPU memory exceeds the sampled budget | Check several windows around the gap for changes in residency, uploads and system RAM. Test a smaller working set while holding the route and output settings fixed. |
 | CPU texture conversion overlaps a stall | Compare the default with `LARP_NEO_DETILE_BANDS=1`. Look for changes in both preparation time and frame gaps. CPU helpers may compete with audio, decompression or pipeline workers. |
 | Queue work is short but presentation is late | Use `LARP_CARD_TIMES=full` to inspect gaps. Use `passes` for a more detailed capture. A busy queue can overlap another queue's idle interval. |

@@ -522,7 +522,7 @@ TEST(texture_detile_bands_switch_adherence) {
   const auto st_unset = tex::detail::detile_bands_stats();
   CHECK(st_unset.banded_calls == 0);
   CHECK(st_unset.helper_tasks == 0);
-  CHECK(st_unset.inline_calls == 1);
+  CHECK(st_unset.inline_calls == 0);  // Disabled mode does not update shared counters.
 
   set_detile_bands_env("0");
   CHECK(!tex::detail::detile_bands_enabled());
@@ -534,9 +534,14 @@ TEST(texture_detile_bands_switch_adherence) {
   CHECK(tex::detail::detile_bands_enabled());
   REQUIRE(made_1m->detile(tiled, 0, 0, out_on, 256 * 16, 0).has_value());
   const auto st_on = tex::detail::detile_bands_stats();
-  CHECK(st_on.banded_calls == 1);
-  CHECK(st_on.helper_tasks >= 1);
-  CHECK(st_on.inline_calls == 0);
+  if (std::thread::hardware_concurrency() > 1) {
+    CHECK(st_on.banded_calls == 1);
+    CHECK(st_on.helper_tasks >= 1);
+    CHECK(st_on.inline_calls == 0);
+  } else {
+    CHECK(st_on.banded_calls == 0);
+    CHECK(st_on.inline_calls == 1);
+  }
   CHECK(blake3_256(out_off) == blake3_256(out_on));
 
   set_detile_bands_env("\tON\r\n");
@@ -552,6 +557,15 @@ TEST(texture_detile_bands_switch_adherence) {
   tex::detail::reset_detile_bands_for_tests();
   set_detile_bands_env("1");
   REQUIRE(made_small->detile(small_tiled, 0, 0, small_out, 256 * 16, 0).has_value());
+  // Huge row padding does not make this 512 KiB surface extra work.
+  constexpr usize padded_pitch = 16384;
+  std::vector<u8> padded(padded_pitch * 128, 0x5a);
+  REQUIRE(made_small->detile(small_tiled, 0, 0, padded, padded_pitch, 0).has_value());
+  for (usize row = 0; row < 128; ++row) {
+    CHECK(padded[row * padded_pitch] == 0x3c);
+    CHECK(padded[row * padded_pitch + 4095] == 0x3c);
+    CHECK(padded[row * padded_pitch + 4096] == 0x5a);
+  }
   const auto st_small = tex::detail::detile_bands_stats();
   CHECK(st_small.banded_calls == 0);
   CHECK(st_small.helper_tasks == 0);

@@ -339,15 +339,28 @@ class DetilePool {
 
   [[nodiscard]] u32 free_mask() const noexcept { return free_mask_.load(std::memory_order_acquire); }
 
-  void dispatch(usize slot_idx, const void* ctx, bool (*fn)(const void*, usize) noexcept, usize band_idx) {
-    DetileWorkerSlot& slot = slots_[slot_idx];
-    if (!slot.started.load(std::memory_order_acquire)) {
-      std::lock_guard<std::mutex> lk(slot.init_mu);
-      if (!slot.started.load(std::memory_order_relaxed)) {
-        slot.worker = std::thread([this, slot_idx]() noexcept { worker_loop(slot_idx); });
+  // Finish every potentially throwing thread creation before publishing a
+  // pointer to the caller's stack. An unavailable worker means an inline copy.
+  [[nodiscard]] u32 ready_helpers(usize want) noexcept {
+    const u32 mask = claim(want);
+    try {
+      for (u32 bits = mask; bits != 0; bits &= bits - 1) {
+        const usize i = static_cast<usize>(std::countr_zero(bits));
+        DetileWorkerSlot& slot = slots_[i];
+        if (slot.started.load(std::memory_order_acquire)) continue;
+        const std::lock_guard<std::mutex> lk(slot.init_mu);
+        slot.worker = std::thread([this, i]() noexcept { worker_loop(i); });
         slot.started.store(true, std::memory_order_release);
       }
+    } catch (...) {
+      release(mask);
+      return 0;
     }
+    return mask;
+  }
+
+  void dispatch(usize slot_idx, const void* ctx, bool (*fn)(const void*, usize) noexcept, usize band_idx) noexcept {
+    DetileWorkerSlot& slot = slots_[slot_idx];
     slot.ctx = ctx;
     slot.fn = fn;
     slot.band_idx = band_idx;
@@ -1219,19 +1232,18 @@ Result<void> Layout::walk(bool to_linear, std::span<const u8> src, std::span<u8>
     return true;
   };
 
-  const bool explicit_bands = (t_max_bands_override != 0);
-  const usize requested_bands =
-      to_linear
-          ? (explicit_bands ? t_max_bands_override : (detail::detile_bands_enabled() ? kMaxDetileBands : usize{1}))
-          : usize{1};
-  const bool eligible = to_linear && *need >= kParallelMinBytes && units >= 2;
-  if (eligible && requested_bands > 1) {
+  // Padding is not work. Skip the switch, TLS and pool for small transfers and all tiling.
+  const usize payload = bytes * m.height * depth;  // bounded by the checked destination extent
+  if (to_linear && payload >= kParallelMinBytes && units >= 2) {
+    const bool explicit_bands = t_max_bands_override != 0;
+    const usize requested_bands = explicit_bands ? t_max_bands_override
+                                                 : (detail::detile_bands_enabled() ? kMaxDetileBands : usize{1});
     const usize cap = explicit_bands ? std::min<usize>({requested_bands, kMaxDetileBands, units})
                                      : std::min<usize>({requested_bands, kMaxDetileBands, host_detile_threads(),
-                                                        *need / kMinBytesPerBand, units});
+                                                        payload / kMinBytesPerBand, units});
     if (cap >= 2) {
       DetilePool& pool = detile_pool();
-      const u32 mask = pool.claim(cap - 1);
+      const u32 mask = pool.ready_helpers(cap - 1);
       if (mask != 0) {
         const usize helper_count = static_cast<usize>(std::popcount(mask));
         const usize bands = 1 + helper_count;
@@ -1283,9 +1295,8 @@ Result<void> Layout::walk(bool to_linear, std::span<const u8> src, std::span<u8>
         return {};
       }
     }
-  }
-  if (eligible) {
-    g_inline_calls.fetch_add(1, std::memory_order_relaxed);
+    // No shared counter updates when the option is disabled.
+    if (requested_bands > 1) g_inline_calls.fetch_add(1, std::memory_order_relaxed);
   }
   if (!copy_units(0, units, 0, dst)) return fail_internal();
   return {};

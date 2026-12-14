@@ -18,7 +18,7 @@ All relative paths start beside `LarpNeo.exe`. Keep a copy of any file you custo
 
 | Location | Purpose | When changes apply |
 | --- | --- | --- |
-| `launcher.ini` | Remembers the **Play** page choices. | Next launcher start |
+| `launcher.ini` | Remembers the **Play** choices and advanced launcher settings. | Next launcher start |
 | `options.ini` | Five startup options shared by the launcher and the two command shortcuts. | Next run |
 | `settings.ini` under `data\` | Picture, latency, memory and advanced rendering settings. Use **Settings → Open settings.ini** to find the active file after the first run. | F10 shows immediate changes, renderer resets and next-start changes. |
 | `controls.example.ini` → `controls.ini` | Optional custom keyboard and mouse layout. An existing `controls.ini` takes priority over the built-in profile. | Next run |
@@ -39,6 +39,17 @@ Start with the launcher for common changes. Use **F10** while Neo is running. Fo
 | **Updates** | Check the public Neo release list on demand and open the release page. The launcher never applies updates automatically. |
 
 Launcher edits can create `options.ini.bak` and `settings.ini.bak`. Check the preview when applying recommendations so you keep intentional overrides.
+
+### Advanced launcher settings
+
+Available on `main` after Test 12. In **Settings → Advanced settings**, change one option at a time. These choices apply next time you select **Play** in the launcher. They leave the command scripts unchanged. Select **default** to stop requesting an option. An explicit entry for one of these four switches in `bin\neo-switches.txt` takes priority, including edits made while the launcher is open.
+
+| Option | When to try it | Equivalent switch |
+| --- | --- | --- |
+| **Packed pipeline cache** | Experimental. Writes new pipeline blobs in batches to `pso.pack` with an index in `pso.idx`. Keeps existing loose files readable. A second writer falls back to loose files. Returning to default leaves the pack on disk and may require preparing some entries again. | `LARP_NEO_PSO_PACK=1` |
+| **Audio decode workers** | Try this for crackling or dropouts. Moves decoding and reverb to worker threads. Restore default if the sound starts to lag. | `LARP_AUDIO_DECODE_THREAD=1` |
+| **Whole geometry buffers** | Tries larger buffers on adapters with at least 14 GiB of dedicated VRAM and enough remaining budget. May increase memory use. | `LARP_NEO_GEOMETRY_WHOLE=1` |
+| **DLSS frame generation backend** | NVIDIA only. Choose **streamline** if you have the compatible runtime. Enable frame generation separately. The package does not include the runtime. | `LARP_FG_BACKEND=streamline` |
 
 ### Language and command-line options
 
@@ -172,6 +183,7 @@ Leave these unset for normal use. Change one line per comparison and keep the sa
 | Both | `LARP_DXIL_LAYOUT=original` | Neo uses SDK-compatible shader metadata on AMD and on NVIDIA adapters reporting a maximum wave size of 32 or 64. Use `original` to compare. Switching layouts can trigger shader preparation. |
 | NVIDIA | `LARP_BUFFER_HEAP_MB=128` | Cards with up to 8 GiB of dedicated memory use 32 MiB buffer blocks. Other cards use 128 MiB. Choose `32`, `64` or `128` to compare. |
 | NVIDIA | `LARP_COMPACT_TEXHEAPS=0` | On cards with up to 8 GiB and Tier 2 support, Neo shares compact texture heaps by default. Use `0` for separate 64 MiB pools, `1` for separate compact pools or `shared` to request sharing on Tier 2. |
+| AMD | `LARP_JOIN_EDGES=0` | On `main` after Test 12, Neo simplifies empty shader branches by default on native AMD. Set `0` to compare. Under Wine the default is off and `1` opts in. Changing the effective setting can trigger preparation. |
 | AMD | `LARP_HEAP_FIRST_LANE=0` | AMD normally reads a uniform pixel shader descriptor index from the first active lane. Set `0` to compare with the earlier behavior or `1` to enable it explicitly. |
 | AMD RDNA 2 | `LARP_HEAP_NONUNIFORM=0` | Identified RDNA 2 adapters preserve per-lane descriptor selection in one affected compute shader by default. `0` disables that workaround. `1` forces it for that shader on AMD. |
 | Both | `LARP_ONE_QUEUE=1` | Routes compute work through the graphics queue for diagnosis. Separate queues are the default, including on RDNA 2. Sharing a queue can reduce overlap. |
@@ -195,6 +207,10 @@ The following comparisons are opt-in unless a row says otherwise. Keep `pipeline
 | Pipeline cache writer | `LARP_NEO_BLOB_WRITER` is on by default. It raises writer priority when work accumulates. `LARP_NEO_BLOB_FLUSH_S` controls how long shutdown waits for pending writes, from 2 to 600 seconds, default 90. |
 | Audio | `LARP_AUDIO_DECODE_THREAD=1` moves decoding and convolution to workers. `LARP_SOUND_THREADS=1` requests Windows Pro Audio scheduling for eligible threads. Reverb is enabled by default. Use `LARP_DSP_REVERB=0` to compare dry audio. |
 | Storage | `LARP_DSTORAGE_WORKER_HANDLES=1` gives parallel reads separate handles on suitable storage. `LARP_DSTORAGE_STORE_ZLIB=1` caches additional decompressed results, trading disk space for less repeated work. |
+
+### Comparing reports
+
+For two comparable runs, keep the adapter, settings, route and cache state the same and vary only one option. Record whether each run started with a warm cache. Use the same inclusive draw range for both logs. For example, from a source checkout run `python tools/neo_perf_report.py --draws 6000 --max-draws 8999 first.log second.log`. Pick a range with enough samples in both reports. A draw count alone cannot establish that the workloads were identical.
 
 ## Troubleshooting and private diagnostics
 

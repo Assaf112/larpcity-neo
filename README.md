@@ -20,6 +20,22 @@ Choose the edition for your adapter. Check the ZIP against its matching SHA-256 
 
 Thanks to [iceboerg00 and the larp-amd contributors](https://github.com/iceboerg00/larp-amd) for the [pixel shader investigation](https://github.com/iceboerg00/larp-amd/commit/9fc9808c00c3ed28ab7eeccb53e10101b77e18b3) and [RDNA 2, preparation and queue-ordering work](https://github.com/iceboerg00/larp-amd/commit/3b762b79156dc5cef91aef785ef18b902bef998b). Neo adapts those findings to its C++ implementation. Thanks to everyone who shared crash reports and comparison runs.
 
+## Development after Test 12
+
+The changes below are on `main`. The Test 12 downloads above are unchanged.
+
+| Area | Change | Contributors |
+| --- | --- | --- |
+| AMD shaders | Simplify empty branches and keep uniform and non-uniform heap indices distinct. | [IxMxAMAR](https://github.com/IxMxAMAR) [#19](https://github.com/larpcity/larpcity-neo/pull/19) |
+| Pipeline cache | Optionally group new pipeline blobs into a pack and share work on simultaneous requests for the same key. Existing loose files remain readable. | [mariocjun](https://github.com/mariocjun) [#344](https://github.com/larpcity/larpcity-neo/pull/344) |
+| Compute queue | Allow more eligible commands with the optional compute lane. Split transitions and unsupported operations stay on the direct queue. | [leixner](https://github.com/leixner) [#384](https://github.com/larpcity/larpcity-neo/pull/384) |
+| Uploads | Reuse space for small uploads in 64 KiB blocks. | [leixner](https://github.com/leixner) [#386](https://github.com/larpcity/larpcity-neo/pull/386) |
+| Settings and input | Separate platform-specific code from shared settings and input handling. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#382](https://github.com/larpcity/larpcity-neo/pull/382), [#383](https://github.com/larpcity/larpcity-neo/pull/383) |
+| Developer tools | Filter reports by draw range and compare C++ shader translations with the optional offline Rust reference. | [leixner](https://github.com/leixner) [#381](https://github.com/larpcity/larpcity-neo/pull/381), [DuckCaller](https://github.com/DuckCaller) [#378](https://github.com/larpcity/larpcity-neo/pull/378) |
+| Build options | Opt into link-time GPU optimization and AVX2 on supported x64 MSVC builds. Both options default to off. | [leixner](https://github.com/leixner) [#387](https://github.com/larpcity/larpcity-neo/pull/387) |
+
+The [launcher’s advanced settings](FEATURES.md#advanced-launcher-settings) now offer packed caching, audio workers, whole geometry buffers and NVIDIA Streamline. All four start at **default**. Test one change at a time.
+
 ## Test 11 archive
 
 Choose the **Windows AMD** or **Windows NVIDIA** FULL package on the [Test 11 page](https://github.com/larpcity/larpcity-neo/releases/tag/neo-t11). Extract it into a new folder. Keep your existing saves and configuration backed up. Both packages use the C++ GPU layer and shader translator. Test 10 remains available for comparison.

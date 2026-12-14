@@ -13,7 +13,7 @@ The upper bound is optional. Run-wide events such as pipeline waits remain unfil
   device memory         optional LARP_DEVICE_MEMORY_TRACE=1 startup intervals and host memory counters
   card memory           the system's budget and the use of the card's own memory, the PC's shared memory
   Reflex                how long the title's update thread was held before a tick
-  streamed memory       the pager's refusals a minute
+  streamed memory       the pager's refusals (totals and per-minute rate over timed windows)
   pipelines             sampled waits and warmup timing. JSON pipeline_wait_records contains the
                         fields observed per wait. Totals are cumulative across title threads.
                         title_creations counts only successful driver calls on the thread that
@@ -63,7 +63,11 @@ DEVICE_SAMPLE = re.compile(r"\bdevice memory: phase=(\w+) adapter=(\d+) interval
 DEVICE_COUNTERS = ("working_set_mib", "private_mib", "private_ws_mib", "shared_commit_mib",
                    "available_mib", "system_commit_mib", "system_limit_mib", "headroom_mib")
 REFLEX = re.compile(r"Reflex: \d+ sleeps before a game tick since the last line, ([\d.]+) ms on average")
-PAGER = re.compile(r"streamed memory: (\d+) refusals of [\d.]+ MB in all .*? in the last 60 s")
+PAGER = re.compile(
+    r"streamed memory: ([0-9]{1,20}) refusals? of \d+(?:\.\d+)? MB in all for the title's budget "
+    r"and ([0-9]{1,20}) of \d+(?:\.\d+)? MB for room in the arena "
+    r"(?:in the last ([0-9]{1,20}) s|since the start)\b"
+)
 WAIT_HEAD = "waited for its pipeline in play"
 WAIT = re.compile(r"\b(pipeline wait identity|pipeline wait driver totals|pipeline wait title creations|"
                   r"pipeline wait accepted blobs|"
@@ -346,7 +350,8 @@ def analyze(
     windows: list[dict] = []
     device: list[dict] = []
     pending = None  # the presents line comes before the frame line it belongs to
-    refusals: list[int] = []
+    refusals: list[float] = []
+    refusals_total = arena_refusals_total = 0
     wait_parts: list[tuple[int, str, dict]] = []
     wait_run = 1
     build = adapter = None
@@ -479,7 +484,15 @@ def analyze(
                     start = counts
             continue
         if m := PAGER.search(line):
-            refusals.append(int(m.group(1)))
+            budget_refusals, room_refusals = int(m.group(1)), int(m.group(2))
+            count = budget_refusals + room_refusals
+            refusals_total += count
+            arena_refusals_total += room_refusals
+            # Only timed windows have a known duration for a per-minute rate; "since the start"
+            # and 0 s windows still count toward the totals.
+            elapsed = int(m.group(3)) if m.group(3) is not None else None
+            if elapsed:
+                refusals.append(count if elapsed == 60 else count * 60 / elapsed)
             continue
         if m := WAIT.search(line):
             wait_parts.append((wait_run, m.group(1), wait_fields(line[m.end():])))
@@ -527,6 +540,10 @@ def analyze(
         "use_high_mb": max((w["use"] for w in with_memory), default=None),
         "shared_high_mb": max((w["shared"] for w in with_memory), default=None),
         "over_budget_pct": round(100 * len(over) / len(with_memory)) if with_memory else None,
+        "pager_refusals_total": refusals_total,
+        "pager_budget_refusals_total": refusals_total - arena_refusals_total,
+        "pager_timed_windows": len(refusals),
+        "pager_arena_refusals_total": arena_refusals_total,
         "pager_refusals_a_minute_median": percentile(refusals, 0.5),
         "pager_refusals_a_minute_most": max(refusals, default=None),
         "pipeline_waits_in_play": len(waits),
@@ -591,8 +608,8 @@ def analyze(
         finding(
             "PAGER_SPIN",
             f"The pager refused {result['pager_refusals_a_minute_median'] / 1e6:.1f} million requests a minute "
-            f"(median; most {result['pager_refusals_a_minute_most'] / 1e6:.1f} million): a title thread retries "
-            "at once on a lock.",
+            f"across timed reports (median, peak {result['pager_refusals_a_minute_most'] / 1e6:.1f} million). "
+            "Frequent retries may be consuming CPU time.",
         )
     if start and start["worker_ms_per_blob"] is not None and start["loaded_with_blob"] >= 1000 \
             and start["worker_ms_per_blob"] >= 100:

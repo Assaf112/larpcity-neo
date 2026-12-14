@@ -71,6 +71,10 @@ When the runtime logs GPU gaps, the HTML report, `summary.json` and `gpu_gaps.cs
 - **Sent but not begun** covers time after submission. Check dependencies, fence waits and scheduling.
 - **Send time unknown** covers gaps without a usable send timestamp.
 
+When the queue records include wait details, see **Queued submissions** and `gpu_waits.csv`. Each row splits pending time by the waits ahead of the submission. An early submission had at least 1 ms of lead when the previous list finished. A late one had less lead or arrived afterwards. The wait label records a dependency. It cannot tell you whether the fence was still blocking execution. Wait details may appear in older logs without the full gap breakdown. Each row shares the frame count of its report. Count those frames once per queue and report.
+
+The **Rendering changes** table and `render_events.csv` show logged upscaler context limits and frame generation switches, including events outside selected routes. Check the timestamps before comparing runs. A new context can change internal resolution even at a fixed output size. Missing switch events leave the active mode uncertain.
+
 Compare one queue at a time. Adding the four categories to their total double-counts the interval. Graphics and compute can overlap, so their sum cannot estimate frame time. Start with the default queue routing. If a logical queue spans physical engines, verify timestamp clocks before interpreting differences.
 
 ## Interpret the results

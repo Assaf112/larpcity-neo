@@ -218,6 +218,43 @@ class Bench(unittest.TestCase):
         self.assertEqual(rows[0]["refusals_per_second"], "")
         self.assertIn("Streaming memory", (output / "report.html").read_text(encoding="utf8"))
 
+    def test_queued_reports_split_late_and_early_per_queue(self):
+        header = b.STOOD + ", per frame over 30 frames, by the waits put on their queue ahead of them: "
+        item = ("behind waits of several kinds 1.250 ms in 3.0 stretches, of them 0.750 ms in 2.0 "
+                "before a submission sent under 1 ms before the list ahead of it ended or after; "
+                "2.0 were sent before that, by 1.50 ms on average and 4.00 at most")
+        compute = item.replace("several kinds", "several kinds (compute queue)")
+        self.write(host("00:00:10") + line("00:00:15", header + "; ".join((item, compute, item))) +
+                   line("00:00:16", header + item + "; " + compute[:-2]) +
+                   line("00:00:17", header + item.replace("0.750", "1.251")))
+        data = b.analyze([self.log, self.log])
+        g, c = data["gpu_waits"]
+        self.assertEqual((g["queue"], g["ahead"], g["frames"]), ("graphics", "multiple", 30))
+        self.assertEqual((g["pending_ms"], g["late_ms"], g["early_ms"]), (2.5, 1.5, 1))
+        self.assertEqual((c["queue"], c["early_ms"]), ("compute", 0.5))
+        self.assertEqual(data["gpu_gaps"], [])
+        folder = self.root / "out"
+        b.write_outputs(folder, data)
+        self.assertIn("Queued submissions", (folder / "report.html").read_text(encoding="utf8"))
+        with (folder / "gpu_waits.csv").open(encoding="utf-8-sig") as f:
+            self.assertEqual(len(list(csv.DictReader(f))), 2)
+
+    def test_mixed_rendering_is_flagged_without_changing_rates(self):
+        context = "upscaler: the title made its FidelityFX context upscaler=DLSS flags=0 max_render=960x544 max_upscale=1920x1080"
+        self.write(host("00:00:10") + line("00:00:01", context) + line("00:00:02", context))
+        d = b.analyze([self.log])
+        self.assertFalse(any("upscaler" in w for w in d["warnings"]))
+        self.write(self.log.read_text() + line("00:00:04", "FSR frame generation: on, 1 generated") +
+                   line("00:00:03", context.replace("DLSS", "FSR")) +
+                   line("00:00:05", "frame generation: off; no generated frames"))
+        mixed = b.analyze([self.log])
+        self.assertEqual(mixed["summary"], d["summary"])
+        self.assertEqual([r["value"] for r in mixed["render_events"]][-2:], ["On", "Off"])
+        self.assertTrue(any("Multiple upscaler" in w for w in mixed["warnings"]))
+        self.assertTrue(any("Frame generation was enabled" in w for w in mixed["warnings"]))
+        b.write_outputs(self.root / "out", mixed)
+        self.assertTrue((self.root / "out" / "render_events.csv").exists())
+
     def test_gpu_gaps_are_parsed_per_queue(self):
         def event(t, queue, frames, between, same, unsent, sent, unknown):
             return (f"2026-10-01T{t}Z  INFO larp_gpu::cardzones: "

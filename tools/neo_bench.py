@@ -132,7 +132,47 @@ def gap_summary(rows):
     return result
 
 
-def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None):
+STOOD = "the time submissions stood sent and not begun (LARP_CARD_TIMES)"
+WAIT_HEADER = re.compile(re.escape(STOOD) + r", per frame over ([1-9]\d{0,19}) frames, "
+                         r"by the waits put on their queue ahead of them: (.+)$")
+WAIT_NAMES = {"no wait put on the queue": "none", "behind a wait for the copy queue": "copy",
+              "behind a wait for the other queue": "other", "behind a wait for the relay's fetch": "fetch",
+              "behind waits of several kinds": "multiple"}
+WAIT_ITEM = re.compile(
+    "(" + "|".join(map(re.escape, WAIT_NAMES)) + r")( \(compute queue\))? "
+    r"(\d{1,20}\.\d{3}) ms in \d{1,20}\.\d stretches, of them (\d{1,20}\.\d{3}) ms in \d{1,20}\.\d "
+    r"before a submission sent under 1 ms before the list ahead of it ended or after; "
+    r"\d{1,20}\.\d were sent before that, by \d{1,20}\.\d{2} ms on average and \d{1,20}\.\d{2} at most")
+CONTEXT = re.compile(r"upscaler: the title made its FidelityFX context upscaler=([\w-]{1,32}) .*?"
+                     r"max_render=(\d+x\d+) max_upscale=(\d+x\d+)")
+
+
+def queue_waits(time, line):
+    """Keep each report atomic. Different mixed wait masks can share one label."""
+    m = WAIT_HEADER.search(line)
+    if not m:
+        return []
+    totals = defaultdict(lambda: [0, 0])
+    items = m[2].split(" at most; ")
+    if len(items) > 16:
+        return []
+    for i, item in enumerate(items):
+        match = WAIT_ITEM.fullmatch(item + (" at most" if i + 1 < len(items) else ""))
+        if not match:
+            return []
+        # Integer microseconds preserve the producer's rounded precision.
+        sent, late = (int(x.replace(".", "")) for x in match.groups()[2:])
+        if late > sent:
+            return []
+        values = totals["compute" if match[2] else "graphics", WAIT_NAMES[match[1]]]
+        values[0] += sent
+        values[1] += late
+    return [dict(time=utc(time), queue=q, frames=int(m[1]), ahead=tag, pending_ms=sent / 1000,
+                 late_ms=late / 1000, early_ms=(sent - late) / 1000)
+            for (q, tag), (sent, late) in totals.items()]
+
+
+def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=None, changes=None):
     """Merge split stdout/stderr logs chronologically. Never attach metrics across distant windows."""
     events = set()
     meta, builds = {}, set()
@@ -148,7 +188,9 @@ def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None):
                     line = line[m.end():].lstrip()
                     if any(t in line for t in (" fps,", "times between presents", "presents a second",
                                                "card memory, the system", "pipeline warmup", "workers_making_s", "streamed memory:",
-                                               "uploaded buffer copies since startup", "GPU gaps ", "creations in earlier runs are queued",
+                                               "uploaded buffer copies since startup", "GPU gaps ", STOOD,
+                                               "FidelityFX context upscaler=", "frame generation: on,",
+                                               "frame generation: off;", "creations in earlier runs are queued",
                                                "every queued one is made",
                                                "render phases are built", "host pipeline workers: started",
                                                "waited for its pipeline in play", "DLSS: feature made")):
@@ -180,6 +222,15 @@ def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None):
             streaming.append(dict(time=utc(time), seconds=seconds, budget_refusals=budget, arena_refusals=arena,
                                   refusals_per_second=round((budget + arena) / seconds, 2) if seconds else None,
                                   used_mib=float(m[4]), pool_mib=float(m[5])))
+        if gpu_waits is not None and STOOD in line:
+            gpu_waits.extend(queue_waits(time, line))
+        if changes is not None:
+            if m := CONTEXT.search(line):
+                changes.append(dict(time=utc(time), event="Upscaler context", value=f"{m[1]} {m[2]} to {m[3]}"))
+            elif "frame generation: on," in line:
+                changes.append(dict(time=utc(time), event="Frame generation", value="On"))
+            elif "frame generation: off;" in line:
+                changes.append(dict(time=utc(time), event="Frame generation", value="Off"))
         if gpu_gaps is not None and (m := GPU_GAPS.search(line)):
             between, same, unsent, sent, unknown = map(float, m.groups()[2:])
             gpu_gaps.append(dict(time=utc(time), queue=m[1], frames=int(m[2]), between_lists_ms=between,
@@ -376,9 +427,14 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
     streaming = []
     uploads = []
     gpu_gaps = []
-    meta, frames, phases = parse_logs(paths, streaming, uploads, gpu_gaps)
+    gpu_waits, changes = [], []
+    meta, frames, phases = parse_logs(paths, streaming, uploads, gpu_gaps, gpu_waits, changes)
     samples = load_samples(load)
     warnings, segments, settings = [], [], {}
+    if len({r["value"] for r in changes if r["event"] == "Upscaler context"}) > 1:
+        warnings.append("Multiple upscaler configurations were logged. The session may mix rendering settings.")
+    if any(r["event"] == "Frame generation" and r["value"] == "On" for r in changes):
+        warnings.append("Frame generation was enabled during this session. Verify the native comparison interval.")
     complete = True
     if report:
         segments, settings, complete = report_segments(report, offset)
@@ -483,6 +539,7 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
     return dict(schema=1, mode="routes" if report else "session", meta=meta, settings=settings,
                 complete=complete and all(x["windows"] for x in results), phases=phase_stats(meta, phases, samples),
                 summary=summaries, segments=results, groups=routes, windows=traces, warnings=warnings, streaming=streaming,
+                gpu_waits=gpu_waits, render_events=changes,
                 uploads=uploads, gpu_gaps=gpu_gaps, gpu_gap_summary=gap_summary(gpu_gaps),
                 logged_waits=sum(x.get("pipeline_waits", 0) for x in included))
 
@@ -598,6 +655,17 @@ def html_report(data):
                     'The percentage counts objects and cannot predict frame time.</p>')
         body.append(table(rows, dict(time="Report UTC", placed="Shared heap", padded="Padded", fallback="Fallback",
                                      total="Total copies", placed_pct="Shared heap %")))
+    if rows := data.get("render_events"):
+        body.append('<h2>Rendering changes · full log</h2>'
+                    '<p>Context sizes are limits. Logged events alone cannot establish the settings of every frame.</p>')
+        body.append(table(rows, dict(time="Event UTC", event="Event", value="Recorded value")))
+    if rows := data.get("gpu_waits"):
+        body.append('<h2>Queued submissions · full log</h2>'
+                    '<p>Each row breaks down sent but not begun time by the waits inserted before submission. '
+                    'A wait may already have completed. Late submissions had under 1 ms of lead or arrived after '
+                    'the previous list ended. Early submissions had at least 1 ms of lead. Times are ms/frame.</p>')
+        body.append(table(rows, dict(time="Report UTC", queue="Queue", frames="Frames", ahead="Wait ahead",
+                                     pending_ms="Pending", late_ms="Late", early_ms="Early")))
     if rows := data.get("gpu_gaps"):
         body.append('<h2>GPU gaps · full log</h2>')
         for queue, info in (data.get("gpu_gap_summary") or gap_summary(rows)).items():
@@ -650,8 +718,9 @@ def write_outputs(folder, result):
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "summary.json").write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
     (folder / "report.html").write_text(html_report(result), encoding="utf-8")
-    for name in ("segments", "windows", "groups", "streaming", "uploads", "gpu_gaps"):
-        if name in ("streaming", "uploads", "gpu_gaps") and not result.get(name):
+    optional = ("streaming", "uploads", "gpu_gaps", "gpu_waits", "render_events")
+    for name in ("segments", "windows", "groups", *optional):
+        if name in optional and not result.get(name):
             continue
         rows = result[name]
         with (folder / (name + ".csv")).open("w", encoding="utf-8-sig", newline="") as f:

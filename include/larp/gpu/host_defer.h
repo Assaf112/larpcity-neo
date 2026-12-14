@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "larp/core/base.h"
+#include "larp/core/containers/flat_map.h"
 #include "larp/gpu/copyback.h"
 #include "larp/gpu/fillclose.h"
 #include "larp/gpu/list.h"
@@ -115,19 +116,19 @@ struct Deferred {
   u64 upload_bytes = 0;
   // Host objects the list's commands name, each once (kept_ids: by pointer; also first()'s ids).
   std::vector<IUnknown*> kept;
-  std::unordered_set<usize> kept_ids;
+  FlatMap<usize, u8> kept_ids;
   // Host copies whose card buffer is the layer's that the list reads or writes, each once, by pointer.
-  std::unordered_map<usize, std::shared_ptr<shadow::Shadow>> copies_held;
+  FlatMap<usize, std::shared_ptr<shadow::Shadow>> copies_held;
   // What else the list's commands need alive until it has run.
   std::vector<std::shared_ptr<void>> held;
   // Buffer ranges refreshed since the last title copy (an exact one's len has bit 63 set).
-  std::unordered_set<RefreshKey, RefreshKeyHash> refreshed;
+  FlatMap<RefreshKey, u8, RefreshKeyHash> refreshed;
   // Textures the list has used (first_use).
-  std::unordered_set<usize> textures;
+  FlatMap<usize, u8> textures;
   std::vector<DeferredWrite> writes;
   std::vector<Back> backs;
   // The first host texture written for each title resource key.
-  std::unordered_map<usize, std::shared_ptr<resource::HostTexture>> wrote;
+  FlatMap<usize, std::shared_ptr<resource::HostTexture>> wrote;
   // Only when a key is reused within this list. Named holds the textures
   // until reset, so remembering other sources needs no extra strong owners.
   std::vector<std::pair<usize, std::weak_ptr<resource::HostTexture>>> other_texture_writes;

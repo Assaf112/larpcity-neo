@@ -169,12 +169,42 @@ class Bench(unittest.TestCase):
         self.assertEqual(partial["segments"][1]["source"], "missing")
         self.assertFalse(partial["complete"])
 
+    def test_streaming_refusals_are_full_log_intervals(self):
+        def event(t, budget, room, when):
+            noun = "refusal" if budget == 1 else "refusals"
+            return line(t, f"streamed memory: {budget} {noun} of 3.5 MB in all for the title's budget "
+                        f"and {room} of 0.5 MB for room in the arena {when} "
+                        "(in use 2416.2 MB of a 2416.3 MB budget, automatic)")
+
+        self.write(event("00:00:01", 1, 0, "since the start") + host("00:00:10") +
+                   event("00:01:01", 150, 30, "in the last 60 s") +
+                   event("00:01:02", 0, 1, "in the last 0 s") +
+                   line("00:01:03", "streamed memory: 50 refusals of 30 MB in all"))
+        data = b.analyze([self.log, self.log])
+        first, interval, short = data["streaming"]
+        self.assertIsNone(first["seconds"])
+        self.assertIsNone(first["refusals_per_second"])
+        self.assertIsNone(short["refusals_per_second"])
+        self.assertEqual(interval["refusals_per_second"], 3)
+        self.assertEqual(interval["budget_refusals"], 150)
+        self.assertEqual(interval["arena_refusals"], 30)
+        self.assertEqual((interval["used_mib"], interval["pool_mib"]), (2416.2, 2416.3))
+        self.assertEqual(data["summary"]["host"]["windows"], 1)
+        output = self.root / "stream"
+        b.write_outputs(output, data)
+        with (output / "streaming.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["refusals_per_second"], "")
+        self.assertIn("Streaming memory", (output / "report.html").read_text(encoding="utf8"))
+
     def test_report_export_escaping_and_no_overwrite(self):
         self.routes()
         d = self.analyze()
         d["groups"][0]["route"] = "=<script>"
         output = self.root / "out"
         b.write_outputs(output, d)
+        self.assertFalse((output / "streaming.csv").exists())
         self.assertEqual(d, json.loads((output / "summary.json").read_text(encoding="utf8")))
         self.assertNotIn("<script>", (output / "report.html").read_text(encoding="utf8"))
         with (output / "groups.csv").open(encoding="utf-8-sig") as f:

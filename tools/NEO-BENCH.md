@@ -2,6 +2,12 @@
 
 [neo_bench.py](neo_bench.py) turns existing logs into a local HTML report with a timeline, the five largest host gaps over 100 ms, pipeline preparation, hardware samples and CSV exports. It uses Python 3.10 or newer and the standard library. It makes no network requests and starts no workload.
 
+## Read streaming memory reports
+
+When the runtime reports refused requests, the HTML report, `summary.json` and `streaming.csv` separate the streaming pool budget from arena space. A full budget can reject a request even when the arena has space. The pool limit covers only streaming memory.
+
+Counts include retries across the full log. The reports can span several routes, so use their UTC timestamps and intervals when comparing sessions. Rates use the reported interval in whole seconds. An unknown or zero interval leaves the rate blank. Missing reports give no evidence about the number of refusals. A lower refusal rate alone cannot establish higher throughput.
+
 ## Review a session
 
 From the repository root in PowerShell, use a new output directory each time.

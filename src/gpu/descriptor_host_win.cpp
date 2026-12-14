@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <format>
 #include <limits>
@@ -36,15 +37,24 @@ struct Options19 {
   UINT max_view_heap_size;
   BOOL compute_only_custom_heap;
 };
+static_assert(sizeof(Options19) == 40 && offsetof(Options19, aniso_filter_with_point_mip) == 20);
 
-// Whether the host filters anisotropically with point mips, asked once of the
-// host device. Older runtimes do not know the query, which means no.
+// Cache only a query on the owning device. Hooks and standalone heaps can
+// supply other devices, including before the process Host exists.
 bool aniso_point_mip(ID3D12Device* dev) {
-  static const bool supported = [dev] {
+  const auto ask = [dev](bool report) {
     Options19 o{};
-    return SUCCEEDED(dev->CheckFeatureSupport(kFeatureOptions19, &o, sizeof o)) && o.aniso_filter_with_point_mip != FALSE;
-  }();
-  return supported;
+    const HRESULT hr = dev->CheckFeatureSupport(kFeatureOptions19, &o, sizeof o);
+    const bool supported = SUCCEEDED(hr) && o.aniso_filter_with_point_mip != FALSE;
+    if (report) {
+      LARP_LOG(Info, "gpu", "host sampler anisotropic point mip support",
+               log_arg("options19_hr", static_cast<i32>(hr)), log_arg("supported", supported));
+    }
+    return supported;
+  };
+  auto* const owner = ::larp::gpu::host::host_if_initialized();
+  if (owner && owner->device == dev) return owner->answers.aniso_point_mip([&] { return ask(true); });
+  return ask(false);
 }
 
 static_assert(sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC) == 40 && sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC) == 40);
@@ -1392,7 +1402,7 @@ std::optional<MadeView> make(const View& v, usize at, BufferCopy* owner) {
     return MadeView{};
   }
   if (const auto* const s = std::get_if<ConsoleSampler>(&v)) {
-    const sampler::HostDesc console = sampler::console(s->desc, aniso_point_mip(dev));
+    const sampler::HostDesc console = sampler::for_host(s->desc, aniso_point_mip(dev));
     D3D12_SAMPLER_DESC desc;
     std::memcpy(&desc, &console, sizeof desc);
     // A slot of our sampler heap.

@@ -270,6 +270,19 @@ TEST(gpu_descriptor_host_sampler_heap_on_the_host) {
   CK(heap->mirror_by(0, start, dh::By::Write) == ds::View(ds::Sampler{plain}));
   CK(heap->mirror(0, start, true) == ds::View(ds::Sampler{plain}));
   CK(heap->mirror_by(1, start + 16, dh::By::Write) == ds::View(ds::ConsoleSampler{console}));
+  // Mirror through the actual device's Options19 path. Sanitizing the host
+  // sampler must leave the guest record intact for a later remake.
+  auto aniso = console;
+  aniso[1] = aniso[2] = 3;
+  aniso[3] = 1;
+  aniso[6] = 0;
+  aniso[9] = std::bit_cast<u32>(2.75f);
+  aniso[10] = std::bit_cast<u32>(8.0f);
+  aniso[13] = 8;
+  at<void (*)(ob::This, const std::array<u32, 27>*, u64)>(dev, 61)(dev, &aniso, start + 48);
+  CK(heap->mirror_by(3, start + 48, dh::By::Write) == ds::View(ds::ConsoleSampler{aniso}));
+  heap->remake(3, start + 48, dh::By::Draw);
+  CK(ds::view(start + 48) == ds::View(ds::ConsoleSampler{aniso}) && !dh::device_removed());
   // A slot never written reads nothing; one past the heap is not made.
   CK(!heap->mirror_by(2, start + 32, dh::By::Write) && !heap->mirror_by(8, start, dh::By::Write));
   // The record goes: the slot is a plain sampler again.

@@ -192,6 +192,15 @@ struct Host {
     bool bounds = false;
     bool blackwell = false;
     std::optional<u32> version;
+    // D3D12_OPTIONS19 belongs to the device. Unsupported runtimes keep
+    // the linear-mip fallback for this Host only.
+    std::once_flag point_mip_asked;
+    bool point_mip = false;
+    template <class Ask>
+    bool aniso_point_mip(Ask ask) {
+      std::call_once(point_mip_asked, [this, &ask] { point_mip = ask(); });
+      return point_mip;
+    }
     // D3D12_FORMAT_SUPPORT1 belongs to this device. A failed query must not poison later requests.
     std::array<std::atomic<u64>, 256> support_by_format{};
     template <class Ask>

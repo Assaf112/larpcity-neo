@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import math
 import re
@@ -732,7 +733,11 @@ def main(argv: list[str] | None = None) -> int:
     reports = []
     for path in args.logs:
         try:
-            report = analyze(path.read_text(encoding="utf-8", errors="replace"), args.draws, load, max_draws=args.max_draws)
+            with path.open("rb") as raw:
+                # A Windows PowerShell redirect can be UTF-16 even in a set of UTF-8 logs.
+                encoding = "utf-16" if raw.peek(2).startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+                with io.TextIOWrapper(raw, encoding=encoding, errors="replace") as source:
+                    report = analyze(source.read(), args.draws, load, max_draws=args.max_draws)
         except (OSError, KeyError, TypeError, ValueError, OverflowError) as exc:
             parser.error(f"cannot read the log or load samples ({exc})")
         report["log"] = path.name

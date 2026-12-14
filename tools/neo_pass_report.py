@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import math
 import re
@@ -43,6 +44,18 @@ def read_index(path: Path) -> set[str]:
                 raise ValueError(f"invalid program ID on index line {reader.line_num}")
             ids.add(key)
         return ids
+
+
+def log_lines(path: Path) -> Iterator[bytes]:
+    with path.open("rb") as raw:
+        if raw.peek(2).startswith((b"\xff\xfe", b"\xfe\xff")):
+            # Recover the original UTF-8 byte counts in pass names after a
+            # Windows PowerShell redirect. Keep trailing spaces and line endings.
+            with io.TextIOWrapper(raw, encoding="utf-16", newline="\n") as text:
+                for line in text:
+                    yield line.encode("utf-8")
+        else:
+            yield from raw
 
 
 def windows(lines: Iterable[bytes], warnings: list[str]) -> Iterator[tuple]:
@@ -198,8 +211,7 @@ def main() -> None:
         if len({log.resolve() for log in files}) != len(files):
             raise ValueError("repeat captures must use distinct log files")
         for log in files:
-            with log.open("rb") as lines:
-                reports.append(analyze(lines, args.min_kinds, args.min_ms, index))
+            reports.append(analyze(log_lines(log), args.min_kinds, args.min_ms, index))
         result = compare(reports) if args.compare else reports[0]
     except (OSError, ValueError, csv.Error) as error:
         ap.error(str(error))

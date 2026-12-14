@@ -1,0 +1,205 @@
+import contextlib
+import importlib.util
+import io
+import json
+import struct
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+from unittest import mock
+
+TOOL = Path(__file__).resolve().parents[1] / "tools" / "neo_target_check.py"
+SPEC = importlib.util.spec_from_file_location("neo_target_check", TOOL)
+check = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(check)
+
+
+def png(width, height, pixels, *, color=2, filt=0, interlace=0):
+    n = 3 if color == 2 else 4
+    raw = bytearray()
+    prev = bytes(width * n)
+    for y in range(height):
+        row = bytes(c for p in pixels[y * width:(y + 1) * width] for c in (p if n == 3 else (*p, 255)))
+        if filt == 1:
+            row = bytes((row[i] - (row[i - n] if i >= n else 0)) & 255 for i in range(len(row)))
+        elif filt == 2:
+            row = bytes((row[i] - prev[i]) & 255 for i in range(len(row)))
+        raw += bytes([filt]) + row
+        prev = bytes(c for p in pixels[y * width:(y + 1) * width] for c in (p if n == 3 else (*p, 255)))
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    header = struct.pack(">IIBBBBB", width, height, 8, color, 0, 0, interlace)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b""))
+
+
+def put(folder, frame, index, pixels, width=64, height=64, fmt=27, resource="0x1000", full=None):
+    full = full or (width * 2, height * 2)
+    name = f"frame-{frame}-{index:02}-{resource}-{full[0]}x{full[1]}-f{fmt}.png"
+    (Path(folder) / name).write_bytes(png(width, height, pixels))
+
+
+def gradient(width=64, height=64):
+    return [(x * 4 % 256, y * 4 % 256, 128) for y in range(height) for x in range(width)]
+
+
+def noise(count, seed=1):
+    out = []
+    for _ in range(count):
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff
+        out.append((seed >> 4 & 255, seed >> 12 & 255, seed >> 20 & 255))
+    return out
+
+
+def kinds(result, index=0):
+    return [f["kind"] for f in result["targets"][index]["flags"]]
+
+
+class TargetCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def sub(self, name):
+        path = self.dir / name
+        path.mkdir()
+        return path
+
+    def test_png_reader_handles_filters_and_alpha(self):
+        pixels = gradient(8, 8)
+        for filt in (0, 1, 2):
+            self.assertEqual(check.read_png(png(8, 8, pixels, filt=filt))[2], bytes(c for p in pixels for c in p))
+        self.assertEqual(check.read_png(png(8, 8, pixels, color=6))[2], bytes(c for p in pixels for c in p))
+
+    def test_gradient_is_not_flagged(self):
+        put(self.dir, 5, 0, gradient())
+        result = check.check(self.dir, None)
+        self.assertEqual(result["targets"][0]["flags"], [])
+        self.assertEqual(result["counts"], {"error": 0, "warn": 0, "info": 0})
+
+    def test_solid_and_black_are_info(self):
+        put(self.dir, 5, 0, [(200, 100, 50)] * 1024, 32, 32)
+        put(self.dir, 5, 1, [(0, 0, 0)] * 1024, 32, 32, fmt=2)
+        result = check.check(self.dir, None)
+        self.assertEqual(result["targets"][0]["flags"][0]["severity"], "info")
+        self.assertEqual(result["targets"][0]["solid"], "c86432")
+        self.assertEqual(kinds(result, 1), ["black"])
+        self.assertEqual(result["counts"]["error"], 0)
+
+    def test_nan_marker_is_an_error_only_in_float_formats(self):
+        pixels = gradient()
+        pixels[100:110] = [(255, 0, 255)] * 10
+        put(self.dir, 5, 0, pixels, fmt=2)
+        put(self.dir, 5, 1, pixels, fmt=27)
+        pixels = gradient()
+        pixels[7] = (0, 255, 255)
+        put(self.dir, 5, 2, pixels, fmt=41)
+        result = check.check(self.dir, None)
+        self.assertEqual(kinds(result, 0), ["nan"])
+        self.assertEqual(result["targets"][0]["flags"][0]["severity"], "error")
+        self.assertEqual(result["targets"][0]["nan_pixels"], 10)
+        self.assertEqual(kinds(result, 1), [])
+        self.assertEqual(kinds(result, 2), ["inf"])
+
+    def test_blocky_garbage_is_flagged(self):
+        pixels = [(100, 100, 100)] * (64 * 64)
+        random = noise(64 * 64)
+        for y in range(64):
+            for x in range(32, 64):
+                pixels[y * 64 + x] = random[y * 64 + x]
+        put(self.dir, 5, 0, pixels)
+        result = check.check(self.dir, None)
+        self.assertEqual(kinds(result), ["blocky"])
+        self.assertEqual(result["targets"][0]["blocks"]["count"], 64)
+        self.assertEqual(result["targets"][0]["blocks"]["noisy_share"], 0.5)
+
+    def test_ops_line_naming_the_target_labels_it(self):
+        put(self.dir, 5, 0, gradient(), resource="0xabc123")
+        (self.dir / "frame-5-ops.txt").write_text(
+            "1 list 0x1 draw\n2 list 0x1 clear colour of 0xabc123 128x128 f27 to [0.0], 0 rectangles\n")
+        label = check.check(self.dir, None)["targets"][0]["label"]
+        self.assertEqual(label["ops_lines"], 1)
+        self.assertIn("clear colour", label["first_op"])
+
+    def test_frame_selection(self):
+        put(self.dir, 5, 0, gradient())
+        put(self.dir, 6, 0, [(1, 2, 3)] * 4096)
+        self.assertEqual(len(check.check(self.dir, 6)["targets"]), 1)
+        with self.assertRaises(ValueError):
+            check.check(self.dir, 7)
+
+    def test_compare_finds_first_difference_and_ignores_identical(self):
+        a, b = self.sub("a"), self.sub("b")
+        base = gradient()
+        put(a, 5, 0, base)
+        put(b, 5, 0, base)
+        put(a, 5, 1, base)
+        put(b, 5, 1, [((r + 1) % 256, g, bl) for r, g, bl in [(min(r, 254), g, bl) for r, g, bl in base]])
+        put(a, 5, 2, base)
+        put(b, 5, 2, [(min(r + 100, 255), g, bl) for r, g, bl in base])
+        result = check.compare(a, b, None, 40.0, 64)
+        self.assertEqual(result["first_divergence"], {"frame": 5, "index": 2})
+        self.assertEqual(result["targets"][0]["max_diff"], 0)
+        self.assertIsNone(result["targets"][0]["psnr"])
+        self.assertEqual(result["targets"][0]["status"], "same")
+        self.assertEqual(result["targets"][1]["status"], "close")
+        self.assertEqual(result["targets"][1]["max_diff"], 1)
+        self.assertGreater(result["targets"][1]["psnr"], 40)
+        self.assertEqual(result["targets"][2]["status"], "differs")
+
+    def test_compare_exact_numbers(self):
+        a, b = self.sub("a"), self.sub("b")
+        put(a, 1, 0, [(10, 10, 10)] * 4096)
+        put(b, 1, 0, [(14, 10, 10)] * 4096)
+        row = check.compare(a, b, None, 0.0, 255)["targets"][0]
+        self.assertEqual(row["max_diff"], 4)
+        self.assertAlmostEqual(row["mean_diff"], 4 / 3)
+        self.assertAlmostEqual(row["psnr"], 10 * __import__("math").log10(255 * 255 / (16 / 3)))
+
+    def test_compare_mismatched_target_lists_is_a_finding(self):
+        a, b = self.sub("a"), self.sub("b")
+        put(a, 5, 0, gradient(), fmt=27)
+        put(b, 5, 0, gradient(), fmt=2)
+        put(a, 5, 1, gradient())
+        put(b, 5, 2, gradient())
+        put(a, 6, 0, gradient())
+        result = check.compare(a, b, None, 40.0, 64)
+        self.assertEqual([t["status"] for t in result["targets"]],
+                         ["mismatch", "only in the first capture", "only in the second capture"])
+        self.assertEqual(len(result["findings"]), 4)
+        self.assertIsNone(result["first_divergence"])
+
+    def test_malformed_png_is_a_clean_error(self):
+        put(self.dir, 5, 0, gradient())
+        path = next(self.dir.glob("*.png"))
+        path.write_bytes(path.read_bytes()[:40])
+        err = io.StringIO()
+        with mock.patch.object(sys, "argv", ["neo_target_check.py", str(self.dir)]), \
+                contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            check.main()
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("truncated PNG chunk", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_interlaced_and_16_bit_pngs_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "unsupported PNG"):
+            check.read_png(png(8, 8, gradient(8, 8), interlace=1))
+        with self.assertRaisesRegex(ValueError, "not a PNG"):
+            check.read_png(b"GIF89a" + bytes(40))
+
+    def test_json_lists_every_target(self):
+        put(self.dir, 5, 0, gradient())
+        put(self.dir, 5, 1, [(0, 0, 0)] * 4096)
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["neo_target_check.py", str(self.dir), "--json"]), \
+                contextlib.redirect_stdout(out):
+            check.main()
+        self.assertEqual([t["index"] for t in json.loads(out.getvalue())["targets"]], [0, 1])
+
+
+if __name__ == "__main__":
+    unittest.main()

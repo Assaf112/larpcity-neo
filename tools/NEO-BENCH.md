@@ -86,3 +86,14 @@ Compare one queue at a time. Adding the four categories to their total double-co
 - The frame table divides the frame count by the sum of the intervals. Each low is the reciprocal of the mean duration of the slowest fraction, rounded up to a whole number of frames. The 1% and 0.1% columns require 100 and 1,000 frames respectively. P50, P95 and P99 use the meter’s nearest-index rule. Hitch counts include every interval strictly longer than the indicated threshold. These are host intervals. Verify that frame generation is off when comparing native rendering.
 - An amber bar marks a window containing a gap over 100 ms. Compare its longest pipeline wait with the gap and check memory against the budget sampled at that window's end. Coincidence alone does not prove the cause.
 - `summary.json` contains the full analysis. `segments.csv`, `groups.csv` and `windows.csv` show individual runs, grouped results and the timeline. Missing measurements stay blank in CSV. Review hardware details, timestamps and route names before sharing reports.
+
+## Check render-target dumps
+
+Neo's C++ layer does not write target dumps yet (`include/larp/gpu/capture.h` says they were not ported), so today the checker reads captures from larp diagnostics builds. Set `LARP_CAPTURE=<folder>`, `LARP_DUMP_TARGETS=1` and `LARP_CAPTURE_FRAMES=<frames>` (or use the capture key). Each captured frame writes one 8-bit RGB PNG per written 2D target, `frame-<frame>-<index>-<resource>-<w>x<h>-f<format>.png`, plus `frame-<frame>-ops.txt`. Pictures are half size unless `LARP_CAPTURE_FULL` is set. Float and depth targets are scaled to show structure, NaN is saved as magenta and infinity as cyan.
+
+```
+python tools/neo_target_check.py <folder> [--frame N] [--json]
+python tools/neo_target_check.py <folder> --compare <folder2>
+```
+
+The first form lists solid or black targets (info), NaN or infinity markers in float formats (error) and blocky noise (warning). A flag marks a target to look at and does not prove a fault. The second form matches targets of the same frame by index, size and format and names the first one whose PSNR or maximum difference passes `--psnr` or `--max-diff`. Compare captures made with the same settings, since scaling is per target. `--help` lists the thresholds.

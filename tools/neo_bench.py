@@ -213,6 +213,21 @@ def summarize_intervals(rows, batches):
                 over_100ms=n - bisect_right(values, 100000), over_250ms=n - bisect_right(values, 250000))
 
 
+def draw_pacing(name, rows, intervals):
+    """Summarize one host draw range without averaging differently sized windows."""
+    raw = summarize_intervals(rows, intervals)
+    if raw and raw["windows"] == len(rows):
+        return dict(group=name, method="Raw intervals", **raw)
+    # A partial raw trace can omit the slowest window. Fall back for the
+    # whole range, never splice different clocks or estimate percentiles.
+    if not rows or any(not r.get("frames") or not r.get("ms") for r in rows):
+        return None
+    frames = sum(r["frames"] for r in rows)
+    duration = sum(r["frames"] * r["ms"] for r in rows)
+    return dict(group=name, method="Rounded window estimates", frames=frames, windows=len(rows),
+                fps=round(1000 * frames / duration, 3))
+
+
 def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=None, changes=None, intervals=None):
     """Merge split stdout/stderr logs chronologically. Never attach metrics across distant windows."""
     events = set()
@@ -596,18 +611,24 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
             warnings.append(f"{route} ({source}) repeat range exceeds 5% of its mean.")
     summaries = {s: summarize([x for x in included if x["source"] == s]) for s in ("host", "fg")
                  if any(x["source"] == s for x in included)}
+    draw_ranges = []
     if not report:
+        selected_host = [x for x in included if x["source"] == "host"]
+        if total := draw_pacing("All selected", selected_host, intervals):
+            draw_ranges.append(total)
         for low, high in [(0, 3500), (3500, 5500), (5500, 7500), (7500, 9500), (9500, math.inf)]:
             group = [x for x in included if x["source"] == "host" and low <= x["draws"] < high]
             if group:
                 bottom, top = max(low, min_draws), min(high - 1, max_draws if max_draws is not None else math.inf)
                 name = f"{bottom}-{top}" if math.isfinite(top) else f"{bottom}+"
+                if rate := draw_pacing(name + " draws", group, intervals):
+                    draw_ranges.append(rate)
                 routes.append(dict(route=name + " draws", source="host", runs=1, windows=len(group),
                                    mean=reduce_values(group, "fps", stats.mean), spread=None))
     return dict(schema=1, mode="routes" if report else "session", meta=meta, settings=settings,
                 complete=complete and all(x["windows"] for x in results), phases=phase_stats(meta, phases, samples),
                 summary=summaries, segments=results, groups=routes, windows=traces, warnings=warnings, streaming=streaming,
-                gpu_waits=gpu_waits, render_events=changes, frame_pacing=pacing,
+                gpu_waits=gpu_waits, render_events=changes, frame_pacing=pacing, draw_pacing=draw_ranges,
                 uploads=uploads, gpu_gaps=gpu_gaps, gpu_gap_summary=gap_summary(gpu_gaps),
                 logged_waits=sum(x.get("pipeline_waits", 0) for x in included))
 
@@ -732,6 +753,14 @@ def html_report(data):
                                      frames="Frames", fps="Host FPS", low_1_fps="1% low", low_01_fps="0.1% low",
                                      p50_ms="P50 ms", p95_ms="P95 ms", p99_ms="P99 ms", worst_ms="Worst ms",
                                      over_100ms=">100 ms", over_250ms=">250 ms")))
+    if rows := data.get("draw_pacing"):
+        body.append('<h2>Host throughput by draw count</h2>'
+                    '<p>Frames divided by total measured time. Each window uses its average draws per frame. '
+                    'Where raw coverage is incomplete, estimates use the counts and rounded mean durations of all windows. '
+                    'Rows without complete counts are omitted. Verify rendering settings before comparing.</p>')
+        body.append(table(rows, dict(group="Draws/frame", method="Timing", windows="Windows", frames="Frames",
+                                     fps="Host FPS", low_1_fps="1% low", low_01_fps="0.1% low", p50_ms="P50 ms",
+                                     p95_ms="P95 ms", p99_ms="P99 ms", over_100ms=">100 ms", over_250ms=">250 ms")))
     if rows := data.get("render_events"):
         body.append('<h2>Rendering changes · full log</h2>'
                     '<p>Context sizes are limits. Logged events alone cannot establish the settings of every frame.</p>')
@@ -796,7 +825,7 @@ def write_outputs(folder, result):
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "summary.json").write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
     (folder / "report.html").write_text(html_report(result), encoding="utf-8")
-    optional = ("streaming", "uploads", "gpu_gaps", "gpu_waits", "render_events", "frame_pacing")
+    optional = ("streaming", "uploads", "gpu_gaps", "gpu_waits", "render_events", "frame_pacing", "draw_pacing")
     for name in ("segments", "windows", "groups", *optional):
         if name in optional and not result.get(name):
             continue

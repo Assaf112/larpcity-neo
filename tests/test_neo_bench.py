@@ -290,6 +290,35 @@ class Bench(unittest.TestCase):
         with (folder / "gpu_waits.csv").open(encoding="utf-8-sig") as f:
             self.assertEqual(len(list(csv.DictReader(f))), 2)
 
+    def test_throughput_by_draw_count_uses_all_intervals_and_excludes_fg(self):
+        def batch(t, draws, us):
+            return (line(t, f"present intervals us: {us} {us}") +
+                    line(t, f"times between presents over 2 frames: 99th {us/1000}, longest {us/1000}") +
+                    host(t, fps=1000000/us, draws=draws))
+        self.write(batch("00:00:05", 7499, 20000) + batch("00:00:10", 7500, 100000) +
+                   batch("00:00:15", 9499, 300000) + fg("00:00:15"))
+        data = b.analyze([self.log])
+        total, light, busy = data["draw_pacing"]
+        self.assertEqual((total["frames"], total["fps"]), (6, 7.143))
+        self.assertEqual((light["frames"], light["fps"]), (2, 50))
+        self.assertEqual((busy["group"], busy["frames"], busy["fps"]), ("7500-9499 draws", 4, 5))
+        self.assertEqual((busy["over_100ms"], busy["over_250ms"]), (2, 2))
+        self.assertIn("Host throughput by draw count", b.html_report(data))
+        b.write_outputs(self.root / "out", data)
+        self.assertTrue((self.root / "out" / "draw_pacing.csv").exists())
+
+    def test_partial_draw_ranges_use_all_summaries_or_omit_the_rate(self):
+        first = (line("00:00:05", "present intervals us: 20000 20000") +
+                 line("00:00:05", "times between presents over 2 frames: 99th 20, longest 20") +
+                 host("00:00:05", 50))
+        self.write(first + present("00:00:10", count=4) + host("00:00:10", 10))
+        total, group = b.analyze([self.log])["draw_pacing"]
+        self.assertEqual((total["frames"], group["fps"]), (6, 13.636))
+        self.assertEqual(group["method"], "Rounded window estimates")
+        self.assertNotIn("p99_ms", group)
+        self.write(first + host("00:00:10", 10))
+        self.assertEqual(b.analyze([self.log])["draw_pacing"], [])
+
     def test_mixed_rendering_is_flagged_without_changing_rates(self):
         context = "upscaler: the title made its FidelityFX context upscaler=DLSS flags=0 max_render=960x544 max_upscale=1920x1080"
         self.write(host("00:00:10") + line("00:00:01", context) + line("00:00:02", context))

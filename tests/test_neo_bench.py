@@ -218,6 +218,47 @@ class Bench(unittest.TestCase):
         self.assertEqual(rows[0]["refusals_per_second"], "")
         self.assertIn("Streaming memory", (output / "report.html").read_text(encoding="utf8"))
 
+    def test_gpu_gaps_are_parsed_per_queue(self):
+        def event(t, queue, frames, between, same, unsent, sent, unknown):
+            return (f"2026-10-01T{t}Z  INFO larp_gpu::cardzones: "
+                    f"GPU gaps {queue} queue over {frames:.0f} frames (ms/frame): "
+                    f"between lists {between:.4f}; same submission {same:.4f}; "
+                    f"not yet sent {unsent:.4f}; sent but not begun {sent:.4f}; "
+                    f"send time unknown {unknown:.4f}\n")
+
+        self.write(host("00:00:10") +
+                   event("00:00:20", "graphics", 250, 2.75, 0.25, 1.4, 1.05, 0.05) +
+                   event("00:00:10", "graphics", 200, 1.25, 0.15, 0.6, 0.45, 0.05) +
+                   event("00:00:15", "compute", 200, 0.4, 0.05, 0.2, 0.125, 0.025) +
+                   event("00:00:22", "graphics", 0, 6.0, 6.0, 0, 0, 0) +
+                   line("00:00:25", "GPU gaps graphics queue over 200 frames (ms/frame): between lists 1.0000"))
+        data = b.analyze([self.log, self.log])
+        first, compute, second = data["gpu_gaps"]
+        graphics = data["gpu_gap_summary"]["graphics"]
+        self.assertEqual((graphics["frames"], graphics["reports"]), (450, 2))
+        self.assertEqual(graphics["median"]["between_lists_ms"], 2.0)
+        self.assertAlmostEqual(graphics["mean"]["between_lists_ms"], (200 * 1.25 + 250 * 2.75) / 450)
+        self.assertAlmostEqual(graphics["mean"]["not_yet_sent_ms"], (200 * 0.6 + 250 * 1.4) / 450)
+        self.assertEqual(data["gpu_gap_summary"]["compute"]["frames"], 200)
+        self.assertEqual(first, dict(time="2026-10-01T00:00:10Z", queue="graphics", frames=200,
+                                     between_lists_ms=1.25, same_submission_ms=0.15, not_yet_sent_ms=0.6,
+                                     sent_but_not_begun_ms=0.45, send_time_unknown_ms=0.05))
+        self.assertEqual(compute, dict(time="2026-10-01T00:00:15Z", queue="compute", frames=200,
+                                       between_lists_ms=0.4, same_submission_ms=0.05, not_yet_sent_ms=0.2,
+                                       sent_but_not_begun_ms=0.125, send_time_unknown_ms=0.025))
+        self.assertEqual((second["queue"], second["frames"], second["between_lists_ms"]), ("graphics", 250, 2.75))
+        output = self.root / "gaps"
+        b.write_outputs(output, data)
+        with (output / "gpu_gaps.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual([(r["queue"], r["frames"], r["between_lists_ms"]) for r in rows],
+                         [("graphics", "200", "1.25"), ("compute", "200", "0.4"), ("graphics", "250", "2.75")])
+        report = (output / "report.html").read_text(encoding="utf8")
+        self.assertIn("GPU gaps", report)
+        self.assertIn("Graphics queue frame-weighted mean (450 frames, ms/frame)", report)
+        self.assertIn("Graphics queue median (2 reports, ms/frame) · between lists <strong>2.0000</strong>", report)
+        self.assertIn("Compute queue median (1 report, ms/frame) · between lists <strong>0.4000</strong>", report)
+
     def test_report_export_escaping_and_no_overwrite(self):
         self.routes()
         d = self.analyze()
@@ -226,8 +267,12 @@ class Bench(unittest.TestCase):
         b.write_outputs(output, d)
         self.assertFalse((output / "streaming.csv").exists())
         self.assertFalse((output / "uploads.csv").exists())
+        self.assertFalse((output / "gpu_gaps.csv").exists())
+        self.assertEqual(d["gpu_gaps"], [])
         self.assertEqual(d, json.loads((output / "summary.json").read_text(encoding="utf8")))
-        self.assertNotIn("<script>", (output / "report.html").read_text(encoding="utf8"))
+        report = (output / "report.html").read_text(encoding="utf8")
+        self.assertNotIn("<script>", report)
+        self.assertNotIn("GPU gaps", report)
         with (output / "groups.csv").open(encoding="utf-8-sig") as f:
             self.assertTrue(next(csv.DictReader(f))["route"].startswith("'="))
         with self.assertRaises(FileExistsError):

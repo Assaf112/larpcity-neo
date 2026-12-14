@@ -27,6 +27,11 @@ REFUSALS = re.compile(
     r"streamed memory: (\d{1,20}) refusals? of \d+(?:\.\d+)? MB in all for the title's budget "
     r"and (\d{1,20}) of \d+(?:\.\d+)? MB for room in the arena "
     r"(?:since the start|in the last (\d{1,10}) s) \(in use (\d{1,20}\.\d+) MB of a (\d{1,20}\.\d+) MB budget,")
+GPU_GAPS = re.compile(
+    r"GPU gaps (graphics|compute) queue over ([1-9][0-9]{0,19}) frames \(ms/frame\): "
+    r"between lists (\d{1,20}(?:\.\d+)?); same submission (\d{1,20}(?:\.\d+)?); "
+    r"not yet sent (\d{1,20}(?:\.\d+)?); sent but not begun (\d{1,20}(?:\.\d+)?); "
+    r"send time unknown (\d{1,20}(?:\.\d+)?)\s*$")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 MIB = 1024 ** 2
 
@@ -107,7 +112,27 @@ def report_segments(path, offset):
     return segments, opts, complete
 
 
-def parse_logs(paths, streaming=None, uploads=None):
+GAP_PARTS = (("between_lists_ms", "between lists"), ("same_submission_ms", "same submission"),
+             ("not_yet_sent_ms", "not yet sent"), ("sent_but_not_begun_ms", "sent but not begun"),
+             ("send_time_unknown_ms", "send time unknown"))
+
+
+def gap_summary(rows):
+    """Report medians describe windows. Weight averages by each window's frame count."""
+    result = {}
+    for queue in ("graphics", "compute"):
+        windows = [r for r in rows if r["queue"] == queue and r["frames"] > 0]
+        frames = sum(r["frames"] for r in windows)
+        if frames:
+            result[queue] = dict(
+                frames=frames, reports=len(windows),
+                median={k: stats.median(r[k] for r in windows) for k, _ in GAP_PARTS},
+                mean={k: math.fsum(r[k] * r["frames"] for r in windows) / frames for k, _ in GAP_PARTS},
+            )
+    return result
+
+
+def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None):
     """Merge split stdout/stderr logs chronologically. Never attach metrics across distant windows."""
     events = set()
     meta, builds = {}, set()
@@ -123,7 +148,7 @@ def parse_logs(paths, streaming=None, uploads=None):
                     line = line[m.end():].lstrip()
                     if any(t in line for t in (" fps,", "times between presents", "presents a second",
                                                "card memory, the system", "pipeline warmup", "workers_making_s", "streamed memory:",
-                                               "uploaded buffer copies since startup", "creations in earlier runs are queued",
+                                               "uploaded buffer copies since startup", "GPU gaps ", "creations in earlier runs are queued",
                                                "every queued one is made",
                                                "render phases are built", "host pipeline workers: started",
                                                "waited for its pipeline in play", "DLSS: feature made")):
@@ -155,6 +180,11 @@ def parse_logs(paths, streaming=None, uploads=None):
             streaming.append(dict(time=utc(time), seconds=seconds, budget_refusals=budget, arena_refusals=arena,
                                   refusals_per_second=round((budget + arena) / seconds, 2) if seconds else None,
                                   used_mib=float(m[4]), pool_mib=float(m[5])))
+        if gpu_gaps is not None and (m := GPU_GAPS.search(line)):
+            between, same, unsent, sent, unknown = map(float, m.groups()[2:])
+            gpu_gaps.append(dict(time=utc(time), queue=m[1], frames=int(m[2]), between_lists_ms=between,
+                                 same_submission_ms=same, not_yet_sent_ms=unsent, sent_but_not_begun_ms=sent,
+                                 send_time_unknown_ms=unknown))
         fields = dict(re.findall(r"\b(\w+)=([\d.]+)", line))
         if "host pipeline workers: started" in line:
             meta.update({k: int(fields[k]) for k in ("logical", "workers", "while_held") if k in fields})
@@ -345,7 +375,8 @@ def covered_seconds(rows):
 def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draws=None, legacy=None):
     streaming = []
     uploads = []
-    meta, frames, phases = parse_logs(paths, streaming, uploads)
+    gpu_gaps = []
+    meta, frames, phases = parse_logs(paths, streaming, uploads, gpu_gaps)
     samples = load_samples(load)
     warnings, segments, settings = [], [], {}
     complete = True
@@ -452,7 +483,7 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
     return dict(schema=1, mode="routes" if report else "session", meta=meta, settings=settings,
                 complete=complete and all(x["windows"] for x in results), phases=phase_stats(meta, phases, samples),
                 summary=summaries, segments=results, groups=routes, windows=traces, warnings=warnings, streaming=streaming,
-                uploads=uploads,
+                uploads=uploads, gpu_gaps=gpu_gaps, gpu_gap_summary=gap_summary(gpu_gaps),
                 logged_waits=sum(x.get("pipeline_waits", 0) for x in included))
 
 
@@ -567,6 +598,22 @@ def html_report(data):
                     'The percentage counts objects and cannot predict frame time.</p>')
         body.append(table(rows, dict(time="Report UTC", placed="Shared heap", padded="Padded", fallback="Fallback",
                                      total="Total copies", placed_pct="Shared heap %")))
+    if rows := data.get("gpu_gaps"):
+        body.append('<h2>GPU gaps · full log</h2>')
+        for queue, info in (data.get("gpu_gap_summary") or gap_summary(rows)).items():
+            for metric, key in (("median", "median"), ("frame-weighted mean", "mean")):
+                values = " · ".join(f'{title} <strong>{info[key][k]:.4f}</strong>' for k, title in GAP_PARTS)
+                count = info["reports"] if key == "median" else info["frames"]
+                unit = "report" if key == "median" else "frame"
+                body.append(f'<p>{esc(queue.capitalize())} queue {metric} ({count} {unit}'
+                            f'{"s" if count != 1 else ""}, ms/frame) · {values}</p>')
+        body.append('<p>Reports cover the full log in milliseconds per frame. Compare one queue at a time. '
+                    'The four categories split the total between lists; adding them to it double-counts the interval, '
+                    'and graphics and compute can overlap.</p>')
+        body.append(table(rows, dict(time="Report UTC", queue="Queue", frames="Frames",
+                                     between_lists_ms="Between lists ms", same_submission_ms="Same submission ms",
+                                     not_yet_sent_ms="Not yet sent ms", sent_but_not_begun_ms="Sent but not begun ms",
+                                     send_time_unknown_ms="Send time unknown ms")))
     if data["phases"]:
         body.append('<h2>Pipeline preparation</h2>')
         if "while_held" in meta and "logical" in meta:
@@ -603,8 +650,8 @@ def write_outputs(folder, result):
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "summary.json").write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
     (folder / "report.html").write_text(html_report(result), encoding="utf-8")
-    for name in ("segments", "windows", "groups", "streaming", "uploads"):
-        if name in ("streaming", "uploads") and not result.get(name):
+    for name in ("segments", "windows", "groups", "streaming", "uploads", "gpu_gaps"):
+        if name in ("streaming", "uploads", "gpu_gaps") and not result.get(name):
             continue
         rows = result[name]
         with (folder / (name + ".csv")).open("w", encoding="utf-8-sig", newline="") as f:

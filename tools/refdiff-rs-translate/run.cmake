@@ -16,7 +16,7 @@
 #    (SOURCE=amd: tests/unit/<name>.amd.txt where there is one), and with `<REFDIFF> translate` of the same cases
 #    with the same host selector when REFDIFF is given. REFDIFF is a command: a refdiff executable, or a list such
 #    as "wine64;build/refdiff.exe". Both translators select AMD with LARP_REFDIFF_HOST_AMD.
-#    The C++ NVIDIA comparison uses the original layout, matching refdiff_translate_nvidia.
+#    For either named host, use the released DXIL layout on the C++ side.
 # One line per comparison: `same`, or how many lines differ and the first cases that do. Exits non-zero when
 # a comparison differs, a release golden is missing, or a step fails. Lines are a translation's fields with
 # its DXIL as length and FNV-1a hash, as `refdiff translate` prints them.
@@ -301,7 +301,7 @@ foreach(run IN LISTS runs)
   if(have_refdiff)
     set(cpp_out "${out_dir}/${name}_cpp.txt")
     set(cpp_env ${env})
-    if(name STREQUAL "translate_nvidia")
+    if(SOURCE STREQUAL "amd" OR name STREQUAL "translate_nvidia")
       list(APPEND cpp_env "LARP_DXIL_LAYOUT=original")
     endif()
     execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${clean_hosts} ${cpp_env} ${REFDIFF} translate "${cases}"

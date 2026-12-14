@@ -80,8 +80,9 @@ On Linux, use a native `refdiff` or pass a Windows build through Wine, for examp
    `<WORK>/refdiff-rs-<source>/` for `fc` or `diff`.
 
 Both translators use LARP_REFDIFF_HOST_AMD=1 for the AMD comparison. Use a C++ refdiff
-built from this revision or newer. For NVIDIA, the C++ comparison sets LARP_DXIL_LAYOUT=original
-to match the released reference. CTest checks the current layout separately in refdiff_translate_nvidia_wave64.
+built from this revision or newer. For both AMD and NVIDIA, the C++ comparison sets `LARP_DXIL_LAYOUT=original`
+to match the released reference. This only affects the comparison process. CTest checks the current
+NVIDIA layout separately in `refdiff_translate_nvidia_wave64`.
 
 ## What it does not do
 

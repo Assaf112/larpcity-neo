@@ -23,6 +23,7 @@
 #include "larp/gpu/descriptor_stage.h"
 #include "larp/gpu/frame.h"
 #include "larp/gpu/texevents.h"
+#include "larp/gpu/texevents_slots.h"
 
 namespace larp::gpu::texevents {
 
@@ -1143,6 +1144,14 @@ void handle_sent(u64 handle, const std::shared_ptr<Hosted>& hosted) {
     }
   }
   if (made) told(handle);
+}
+
+std::vector<u64> slots_showing_batch(std::span<const u64> addresses) {
+  if (addresses.empty()) return {};
+  // Registry::show removes a slot's previous entry before inserting it.
+  if (addresses.size() == 1) return slots_showing(addresses.front());
+  const std::lock_guard lock(g_registry_mu);
+  return detail::collect_slots_showing(addresses, g_registry.by_address);
 }
 
 std::vector<u64> slots_showing(u64 address) {

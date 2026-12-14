@@ -658,6 +658,91 @@ TEST(gpu_list_objects_with_no_host) {
   CHECK(drop(list) == 0 && drop(allocator) == 0);
 }
 
+TEST(gpu_list_guarded_recording) {
+  gpu::device::detail::reset_newer();
+  li::detail::reset();
+  g = {};
+  auto hooks = standin();
+  hooks.descriptor_dsv_record = [](u64 handle, ob::This*, D3D12_DEPTH_STENCIL_VIEW_DESC*, bool*) {
+    g.executed.push_back(hex(handle));
+    return false;
+  };
+  li::set_list_hooks(hooks);
+  const ob::This allocator = make_allocator();
+  REQUIRE(allocator != nullptr);
+  const ob::This list = make_list(allocator);
+  REQUIRE(list != nullptr && host_of(list) != nullptr);
+  FakeHost* const host = host_of(list);
+  const ob::This a = make_buffer(64), b = make_buffer(64);
+  REQUIRE(a != nullptr && b != nullptr);
+
+  // A whole-buffer self-copy is a no-op. Moving a range within a buffer
+  // and copying to a different buffer still reach the deferred copy path.
+  at<CopyResource>(list, 17)(list, a, a);
+  CHECK(!host->touched && host->copies.empty());
+  at<CopyBuffer>(list, 15)(list, a, 32, a, 0, 32);
+  at<CopyResource>(list, 17)(list, b, a);
+  REQUIRE(host->copies.size() == 2);
+  CHECK(host->copies[0].src == bytes_of(a) && host->copies[0].dst == bytes_of(a) + 32 && host->copies[0].len == 32);
+  CHECK(host->copies[1].src == bytes_of(a) && host->copies[1].dst == bytes_of(b) && host->copies[1].len == 64);
+
+  // No depth or stencil plane means no descriptor lookup.
+  using ClearDsv = void (*)(ob::This, u64, u32, f32, u8, u32, const li::Rect*);
+  const auto clear = at<ClearDsv>(list, 51);
+  clear(list, 1, 0, 1.f, 0, 0, nullptr);
+  clear(list, 2, 4, 1.f, 0, 0, nullptr);
+  clear(list, 3, 1, 1.f, 0, 0, nullptr);
+  clear(list, 4, 2, 1.f, 0, 0, nullptr);
+  CHECK(same(take(g.executed), {"0x3", "0x4"}));
+
+  const qy::Desc desc{qy::kHeapOcclusion, 4, 0};
+  ob::This heap = nullptr;
+  REQUIRE(at<CreateQueryHeap>(device(), 39)(device(), &desc, &qy::kHeapIids[0], &heap) == ob::kOk);
+  const auto resolve = at<ResolveQueries>(list, 30);
+  resolve(list, heap, qy::kOcclusion, 0, 0, b, 0);
+  resolve(list, heap, qy::kOcclusion, 4, 1, b, 0);
+  resolve(list, heap, qy::kOcclusion, 0, 1, b, 4);
+  resolve(list, heap, qy::kOcclusion, 0, 2, b, 56);
+  resolve(list, heap, qy::kOcclusion, 0, 1, b, ~u64{0} - 7);
+  resolve(list, heap, qy::kTimestamp, 0, 1, b, 4);
+  resolve(list, heap, qy::kPipelineStatistics, 0, 1, b, 0);
+  CHECK(host->writes.empty() && host->answers.empty());
+  // The last two answers exactly fit, even though the request extends
+  // beyond the heap. Their backing must survive the title releasing it.
+  resolve(list, heap, qy::kOcclusion, 2, ~u32{0}, b, 48);
+  CHECK(drop(heap) == 0);
+  REQUIRE(host->answers.size() == 1 && host->writes.size() == 2);
+  CHECK(std::get<0>(host->writes[0]) == bytes_of(b) + 48 && std::get<0>(host->writes[1]) == bytes_of(b) + 56);
+  CHECK(std::get<1>(host->writes[1]).kind == qu::Written::Kind::Answer);
+  CHECK(std::get<1>(host->writes[1]).value == host->answers[0]->answer(3));
+
+  const std::array<u32, 4> draw = {0, 0, 0, 0};
+  const ob::This signature = make_signature(16, std::span(&draw, 1));
+  const ob::This short_stride = make_signature(12, std::span(&draw, 1));
+  REQUIRE(signature != nullptr && short_stride != nullptr);
+  FakeState* const state = state_of(list);
+  (void)take(state->log);
+  const auto indirect = at<Indirect>(list, 59);
+  indirect(list, signature, 0, a, 0, nullptr, 0);
+  CHECK(state->log.empty() && li::take_indirect() == 0);
+  indirect(list, short_stride, 1, a, 0, nullptr, 0);
+  indirect(list, signature, 2, a, 36, nullptr, 0);
+  indirect(list, signature, 2, a, 2, nullptr, 0);
+  indirect(list, signature, 1, a, ~u64{0} - 3, nullptr, 0);
+  indirect(list, signature, 2, a, 32, b, 64);
+  indirect(list, signature, 2, a, 32, b, 2);
+  CHECK(state->log.empty() && li::take_indirect() == 6);
+  indirect(list, signature, 2, a, 32, b, 60);
+  const auto expected = std::format("indirect 0 16 2 {} {}", address_of(bytes_of(a) + 32) % 4096,
+                                    address_of(bytes_of(b) + 60) % 4096);
+  CHECK(same(take(state->log), {expected.c_str(), "queried true"}));
+  CHECK(li::take_indirect() == 0);
+  CHECK(drop(list) == 0 && drop(allocator) == 0);
+  CHECK(drop(short_stride) == 0 && drop(signature) == 0 && drop(a) == 0 && drop(b) == 0);
+  li::detail::reset();
+  li::set_list_hooks({});
+}
+
 TEST(gpu_list_upload_arena) {
   li::detail::reset();
   g = {};
@@ -1318,6 +1403,25 @@ TEST(gpu_list_copies_and_clears_through_host_d3d12) {
 
   FakeHost* const host = host_of(list);
   const auto copy_texture = at<CopyTexture>(list, 16);
+  {
+    // Exercise the texture guards with a real host texture. Observe the
+    // record-time uses without sending self-copies to the driver.
+    auto probe = standin();
+    probe.host_list_commands = [](const li::HostList*) -> ID3D12GraphicsCommandList* { return nullptr; };
+    probe.texture_host_written = [](ob::This) { g.executed.emplace_back("write"); };
+    li::set_list_hooks(probe);
+    const li::CopyLocation tile{target, 0, {}};
+    const std::array<u32, 6> left{0, 0, 0, 8, 8, 1};
+    at<CopyResource>(list, 17)(list, target, target);
+    copy_texture(list, &tile, 0, 0, 0, &tile, nullptr);
+    copy_texture(list, &tile, 4, 4, 0, &tile, &left);
+    CHECK(g.uses.empty() && g.executed.empty());
+    copy_texture(list, &tile, 8, 0, 0, &tile, &left);
+    CHECK(g.uses == (std::vector<Use>{{target, 0x800}, {target, 0x400}}));
+    CHECK(same(take(g.executed), {"write"}));
+    g.uses.clear();
+    li::set_list_hooks(hooks);
+  }
   // Buffer to texture: through an upload buffer of the list's, filled at the submission.
   const li::CopyLocation from_buffer{source, 1, {512, 28, 16, 16, 1, 256}};
   const li::CopyLocation to_filled{filled, 0, {}};

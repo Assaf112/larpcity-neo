@@ -1130,6 +1130,9 @@ bool unlike(This dst, This src) {
 
 void copy_resource(This self, This dst, This src) {
   LARP_ZONE_FINE("list: copy resource");
+  // Buffers also pass through here. A whole-buffer self-copy must not
+  // schedule a deferred copy or change ownership of the buffer.
+  if (dst == src) return;
   const HostList* const list = host_list(self);
   if (list == nullptr) return;
   ID3D12Resource* const to = resource::host_resource(dst);
@@ -1522,11 +1525,15 @@ void end_query(This self, This heap, u32 kind, u32 index) {
 // of them.
 void resolve_queries(This self, This heap, u32 kind, u32 first, u32 count, This buffer, u64 offset) {
   LARP_ZONE_FINE("list: resolve queries");
+  if (count == 0) return;
   const auto bytes_of = resource::buffer_bytes(buffer);
   if (!bytes_of) return;
   const auto [data, size] = *bytes_of;
+  // Every result needs at least one aligned word. Check it before
+  // collecting answers, then check the full range after heap clipping.
+  if (!resolve_range_fits(offset, 1, 8, size)) return;
   if (auto answered = query::resolved(heap, kind, first, count)) {
-    if (!resolve_range_fits(offset, u64{answered->at.size()}, 8, size)) return;
+    if (answered->at.empty() || !resolve_range_fits(offset, u64{answered->at.size()}, 8, size)) return;
     if (const HostList* list = host_list(self))
       if (const auto f = hooks().host_list_hold_answers) f(list, answered->answers);
     for (usize i = 0; i < answered->at.size(); ++i) {

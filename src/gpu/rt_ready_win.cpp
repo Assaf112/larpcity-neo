@@ -14,6 +14,7 @@
 #include "larp/gpu/heaps.h"
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_adapter.h"
+#include "larp/gpu/host_buffers.h"
 #include "larp/gpu/host_device.h"
 #include "larp/gpu/host_pure.h"
 #include "larp/gpu/hostmem.h"
@@ -129,8 +130,12 @@ ReadyCalls real_ready_calls() noexcept {
     return std::pair<HostRef, u8*>(held(b->buffer), b->data);
   };
   c.counts_on_card = [] {
-    static neo::Switch cell{0};
-    return neo::opt_in(cell, "LARP_NEO_RT_COUNTS_ON_CARD", "try ray tracing counters in mapped card memory");
+    // Ready is made once. Replacement shaders may still update these
+    // counters when the translator's own diagnostics are off.
+    if (const auto value = neo::var("LARP_NEO_RT_COUNTS_ON_CARD")) return neo::asked_on(*value);
+    const host::Host* h = host::host();
+    const auto wine = host::create_calls().on_wine;
+    return h && wine && host::native_nvidia_gpu_upload(h->device, h->adapter, wine());
   };
   c.card_buffer = [](u64 size) -> ReadyCalls::MappedUav {
     host::Host* h = host::host();

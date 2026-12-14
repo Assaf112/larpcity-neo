@@ -26,6 +26,8 @@ The changes below are on `main`. The Test 12 downloads above are unchanged.
 
 | Area | Change | Contributors |
 | --- | --- | --- |
+| Command recording | Read the installed command callback once per draw command and skip a full copy of the callback table. | [leixner](https://github.com/leixner) [#397](https://github.com/larpcity/larpcity-neo/pull/397) |
+| Ray-tracing counters | On native Windows, discrete NVIDIA adapters with GPU upload support automatically try mapped video memory for counters. Shared memory remains the fallback. | Based on the mapped counter work from [leixner](https://github.com/leixner) [#223](https://github.com/larpcity/larpcity-neo/pull/223) and [mariocjun](https://github.com/mariocjun) [#346](https://github.com/larpcity/larpcity-neo/pull/346) |
 | Texture conversion | Optionally split large tiled surfaces into rows for up to three CPU helpers. | [mariocjun](https://github.com/mariocjun) [#336](https://github.com/larpcity/larpcity-neo/pull/336) |
 | Texture and buffer uploads | Retire shared uploads once per submission, refresh each affected mip slot once per batch and reuse GPU heaps for fully initialized buffer copies. | [popcoinm8-stack](https://github.com/popcoinm8-stack) [#376](https://github.com/larpcity/larpcity-neo/pull/376) (upload changes only) |
 | GPU timing | Report the four sources of gaps between command lists separately for each queue. | [leixner](https://github.com/leixner) [#389](https://github.com/larpcity/larpcity-neo/pull/389) |

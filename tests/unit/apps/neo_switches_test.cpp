@@ -1,5 +1,5 @@
 // apps/larp neo_switches.h: the switch file's reading and what the Neo switches set of the released
-// layer's own variables. Every switch is off when nothing is set.
+// layer's own variables. The table reports the default for each switch.
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -38,7 +38,7 @@ TEST(neo_switches_table_names_each_switch_once) {
   bool counts = false;
   for (usize i = 0; i < all.size(); ++i) {
     REQUIRE(all[i].var.starts_with("LARP_NEO_"));
-    if (all[i].var == "LARP_NEO_RT_COUNTS_ON_CARD") counts = all[i].unset == "0";
+    if (all[i].var == "LARP_NEO_RT_COUNTS_ON_CARD") counts = all[i].unset == "automatic";
     REQUIRE(!all[i].unset.empty() && !all[i].reader.empty() && !all[i].what.empty());
     for (usize j = i + 1; j < all.size(); ++j) REQUIRE((all[i].var != all[j].var));
   }

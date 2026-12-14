@@ -177,7 +177,7 @@ struct ReadyCalls {
   // Host::shared_buffer(Pool::RayTracing, size): the buffer and its mapping (none: none).
   using MappedUav = std::optional<std::pair<HostRef, u8*>>;
   MappedUav (*shared_buffer)(u64 size) = nullptr;
-  // Opt-in outside diagnostics. Host::card_mapped_buffer_as(Pool::RayTracing, size, true) may be unavailable.
+  // Outside diagnostics, try mapped card memory when selected. Fall back to shared memory on failure.
   bool (*counts_on_card)() = nullptr;
   MappedUav (*card_buffer)(u64 size) = nullptr;
   void (*said_card_counts)(bool available) = nullptr;

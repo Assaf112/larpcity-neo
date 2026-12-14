@@ -53,6 +53,14 @@ class NeoDiagnoseTests(unittest.TestCase):
         self.assertEqual(report["findings"], [])
         self.assertIn("does not prove", render_text(report))
 
+    def test_build_name_excludes_structured_build_field(self):
+        log = (
+            '2026-12-12T22:25:50.172098Z  INFO larp_gpu::host: '
+            'LarpCity (github.com/larpcity/larp): larp build neo-t9-amd build="neo-t9-amd"\n'
+        )
+        report = analyze(log)
+        self.assertEqual(report["build"], "neo-t9-amd")
+
     def test_cli_json_and_exit_code(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "play.log"

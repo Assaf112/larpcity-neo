@@ -315,6 +315,28 @@ class Bench(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             b.write_outputs(output, d)
 
+    def test_build_name_in_timestamped_info_and_single_session_forms(self):
+        info = ('2026-12-12T22:25:50.172098Z  INFO larp_gpu::host: '
+                'LarpCity (github.com/larpcity/larp): larp build neo-t9-amd build="neo-t9-amd"\n')
+        self.write(info + host("00:00:05"))
+        self.assertEqual(b.analyze([self.log])["meta"]["build"], "neo-t9-amd")
+
+        self.write("larp build neo-t9-amd\n" + info + host("00:00:05"))
+        self.assertEqual(b.analyze([self.log])["meta"]["build"], "neo-t9-amd")
+
+        self.write("larp build neo-t9-amd (61a7212)\n" + info + host("00:00:05"))
+        self.assertEqual(b.analyze([self.log])["meta"]["build"], "neo-t9-amd (61a7212)")
+
+        self.write(info + "larp build neo-t8\n" + host("00:00:05"))
+        with self.assertRaisesRegex(ValueError, "Multiple builds"):
+            b.analyze([self.log])
+
+    def test_card_vendor_mismatch_parses_adapter(self):
+        self.write("  card         AMD Radeon RX 7900 XTX (DXGI NVIDIA, Windows AMD), 24 GB (24564 MiB), "
+                   "Windows gives this program 22000 MiB now, driver 32.0.12033.1030, "
+                   "hardware ray tracing unknown, DLSS support unknown\n" + host("00:00:05"))
+        self.assertEqual(b.analyze([self.log])["meta"]["adapter"], "AMD Radeon RX 7900 XTX")
+
     def test_conflicting_logs(self):
         self.write(host("00:00:05") + host("00:00:05", 50))
         with self.assertRaisesRegex(ValueError, "Conflicting"):

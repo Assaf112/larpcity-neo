@@ -175,7 +175,7 @@ def queue_waits(time, line):
 def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=None, changes=None):
     """Merge split stdout/stderr logs chronologically. Never attach metrics across distant windows."""
     events = set()
-    meta, builds = {}, set()
+    meta, builds, commits = {}, set(), set()
     queued = None
     for path in paths:
         with path.open("rb") as raw_file:
@@ -195,10 +195,15 @@ def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=Non
                                                "render phases are built", "host pipeline workers: started",
                                                "waited for its pipeline in play", "DLSS: feature made")):
                         events.add((timestamp(m[1]), line))
-                if m := re.match(r"larp build ([\w.-]+)(?: \(([0-9a-f]+)\))?", line):
-                    builds.add(m[0])
-                    meta["build"] = m[0].removeprefix("larp build ")
-                if m := re.match(r"card\s+([^,]+?) \((?:NVIDIA|AMD|Intel)\)", line, re.I):
+                if m := re.search(r"\blarp build ([\w.-]+)(?: \(([0-9a-f]+)\))?", line):
+                    name, commit = m[1], m[2]
+                    builds.add(name)
+                    if commit:
+                        commits.add(commit)
+                        meta["build"] = f"{name} ({commit})"
+                    elif "build" not in meta:
+                        meta["build"] = name
+                if m := re.match(r"card\s+([^,]+?) \((?:NVIDIA|AMD|Intel|DXGI (?:NVIDIA|AMD|Intel), Windows (?:NVIDIA|AMD|Intel))\)", line, re.I):
                     meta["adapter"] = m[1][:90]
                 if m := re.match(r"processor\s+([^,]+),", line):
                     meta["cpu"] = m[1][:90]
@@ -206,7 +211,7 @@ def parse_logs(paths, streaming=None, uploads=None, gpu_gaps=None, gpu_waits=Non
                     meta["profile"] = m[1][:30]
                 if m := re.search(r"driver (\d+(?:\.\d+){2,})", line):
                     meta["driver"] = m[1]
-    if len(builds) > 1:
+    if len(builds) > 1 or len(commits) > 1:
         raise ValueError("Multiple builds in log inputs. Supply only files from one session")
     frames, phases, waits = [], {}, {}
     meters, memory = {}, {}

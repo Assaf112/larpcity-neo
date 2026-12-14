@@ -663,7 +663,8 @@ TEST(gpu_pso_pack_abba_7x_ntfs_loose_vs_mmapped_pack_benchmark) {
     const auto t0 = Clock::now();
     {
       auto p = pack::PsoPack::open(dir.path);
-      REQUIRE(p != nullptr);
+      CHECK(p != nullptr);
+      if (!p) return {};
       CHECK(p->append_batch(items, true) == kBlobs);
     }
     const double write_bulk_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -672,7 +673,8 @@ TEST(gpu_pso_pack_abba_7x_ntfs_loose_vs_mmapped_pack_benchmark) {
     const auto t_tr = Clock::now();
     {
       auto p_tr = pack::PsoPack::open(dir_trickle.path);
-      REQUIRE(p_tr != nullptr);
+      CHECK(p_tr != nullptr);
+      if (!p_tr) return {};
       for (usize i = 0; i < kBlobs; ++i) {
         CHECK(p_tr->append_batch(std::span(&items[i], 1), false) == 1);
       }
@@ -682,7 +684,8 @@ TEST(gpu_pso_pack_abba_7x_ntfs_loose_vs_mmapped_pack_benchmark) {
     const double write_trickle_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_tr).count();
 
     auto warm = pack::PsoPack::open(dir.path);
-    REQUIRE(warm != nullptr);
+    CHECK(warm != nullptr);
+    if (!warm) return {};
     CHECK(warm->entry_count() == kBlobs);
 
     const auto t1 = Clock::now();
@@ -697,6 +700,7 @@ TEST(gpu_pso_pack_abba_7x_ntfs_loose_vs_mmapped_pack_benchmark) {
     for (usize i = 0; i < kBlobs; ++i) {
       const auto r = warm->read(keys[i]);
       CHECK(r.kind == pack::ReadResult::Has && r.blob != nullptr);
+      if (!r.blob) return {};
       if (i == 0 || i == kBlobs - 1) CHECK(*r.blob == blobs_data[i]);
     }
     const double read_ms = std::chrono::duration<double, std::milli>(Clock::now() - t2).count();

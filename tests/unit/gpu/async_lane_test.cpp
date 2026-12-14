@@ -28,7 +28,7 @@ TEST(async_lane_compute_enhanced_sync_and_access_eligibility) {
   CHECK(al::compute_sync_ok(D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE));
   CHECK(!al::compute_sync_ok(D3D12_BARRIER_SYNC_PIXEL_SHADING));
   CHECK(!al::compute_sync_ok(D3D12_BARRIER_SYNC_RENDER_TARGET));
-  CHECK(!al::compute_sync_ok(D3D12_BARRIER_SYNC_SPLIT));
+  CHECK(!al::compute_sync_ok(static_cast<unsigned int>(D3D12_BARRIER_SYNC_SPLIT)));
   CHECK(!al::compute_sync_ok(D3D12_BARRIER_SYNC_ALL | D3D12_BARRIER_SYNC_COPY));
 
   CHECK(al::compute_access_ok(D3D12_BARRIER_ACCESS_COMMON));

@@ -7,6 +7,7 @@ claim that an unrecognized log is healthy.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import sys
@@ -151,7 +152,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
     args = parser.parse_args(argv)
     try:
-        log_text = args.log.read_text(encoding="utf-8-sig", errors="replace")
+        with args.log.open("rb") as raw:
+            # Windows PowerShell redirects stdout to UTF-16 with a byte-order mark.
+            encoding = "utf-16" if raw.peek(2).startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+            with io.TextIOWrapper(raw, encoding=encoding, errors="replace") as source:
+                log_text = source.read()
     except OSError as exc:
         print(f"Error reading {args.log}: {exc}", file=sys.stderr)
         return 2

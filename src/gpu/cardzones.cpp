@@ -365,6 +365,14 @@ void report() {
     const int mode = g_times.load(kRelaxed);
     if (mode >= 2 && c.info != nullptr) {
       c.info(queue_totals(queue, sums, frames, rate));
+      // Keep the four disjoint parts of the gap visible even when the busiest
+      // passes push them out of the top 40. They are separate from work time.
+      c.info(std::format(
+          "GPU gaps {} queue over {:.0f} frames (ms/frame): between lists {:.4f}; same submission {:.4f}; "
+          "not yet sent {:.4f}; sent but not begun {:.4f}; send time unknown {:.4f}",
+          queue == queues::kGraphics ? "graphics" : "compute", frames, ms(gaps.all.ticks) / frames,
+          ms(gaps.inside.ticks) / frames, ms(gaps.unsent.ticks) / frames, ms(gaps.sent.ticks) / frames,
+          ms(gaps.unknown.ticks) / frames));
       if (mode == 3) report_passes(c, queue, sums, frames, rate);
     }
     per_queue[queue] = {total / frames, sums.size()};

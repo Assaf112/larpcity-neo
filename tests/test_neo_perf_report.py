@@ -46,6 +46,17 @@ def window(fps, ms, preparing, stood, draws, busy=None, hold=None, use=None, bud
     return "\n".join(lines) + "\n"
 
 
+def pager_line(budget, when, *, room=0, budget_mb=0.5, room_mb=0.0):
+    """A realistic streamed-memory refusal line matching src/gpu/pager_win.cpp refusals_line()."""
+    noun = "refusal" if budget == 1 else "refusals"
+    return (
+        f"2026-12-09T03:38:01.6Z  INFO larp_gpu::pager: streamed memory: {budget} {noun} of {budget_mb:.1f} MB "
+        f"in all for the title's budget and {room} of {room_mb:.1f} MB for room in the arena {when} "
+        "(in use 2407.0 MB of a 2407.0 MB budget, automatic for this card's memory); while refused, "
+        "the title may show lower-detail or missing streamed models and textures\n"
+    )
+
+
 def codes(report):
     return [f["code"] for f in report["findings"]]
 
@@ -204,9 +215,82 @@ class NeoPerfReportTests(unittest.TestCase):
         )
         report = analyze(log)
         self.assertEqual(report["pager_refusals_a_minute_median"], 5461320)
+        self.assertEqual(report["pager_refusals_a_minute_most"], 5461320)
+        self.assertEqual(report["pager_refusals_total"], 5461320 + 277333)
+        self.assertEqual(report["pager_arena_refusals_total"], 0)
         self.assertEqual((report["pipeline_waits_in_play"], report["pipeline_wait_longest_ms"]), (1, 680))
         self.assertIn("PAGER_SPIN", codes(report))
         self.assertIn("PIPELINE_WAITS", codes(report))
+
+    def test_pager_refusals_singular_non_60_since_start_and_arena_room(self):
+        base = window(27.0, 37.0, 7.0, 0.0, 4500, busy=95)
+
+        empty = analyze(base)
+        self.assertEqual((empty["pager_refusals_total"], empty["pager_arena_refusals_total"]), (0, 0))
+        self.assertIsNone(empty["pager_refusals_a_minute_median"])
+        self.assertIsNone(empty["pager_refusals_a_minute_most"])
+
+        singular_60 = analyze(base + pager_line(1, "in the last 60 s", budget_mb=0.5))
+        self.assertEqual(singular_60["pager_refusals_total"], 1)
+        self.assertEqual(singular_60["pager_refusals_a_minute_median"], 1)
+        self.assertEqual(singular_60["pager_refusals_a_minute_most"], 1)
+        self.assertNotIn("PAGER_SPIN", codes(singular_60))
+
+        singular_61 = analyze(base + pager_line(1, "in the last 61 s", budget_mb=0.5))
+        self.assertEqual(singular_61["pager_refusals_total"], 1)
+        self.assertAlmostEqual(singular_61["pager_refusals_a_minute_median"], 60 / 61)
+        self.assertAlmostEqual(singular_61["pager_refusals_a_minute_most"], 60 / 61)
+
+        non_60 = analyze(
+            base
+            + pager_line(240, "in the last 120 s", budget_mb=48.0)
+            + pager_line(610, "in the last 61 s", budget_mb=122.0)
+            + pager_line(1800, "in the last 90 s", budget_mb=360.0)
+        )
+        self.assertEqual(non_60["pager_refusals_total"], 2650)
+        self.assertEqual(non_60["pager_refusals_a_minute_median"], 600.0)
+        self.assertEqual(non_60["pager_refusals_a_minute_most"], 1200.0)
+
+        # PAGER_SPIN uses the normalized per-minute rate, not the raw window count.
+        spin_120 = analyze(base + pager_line(2_000_000, "in the last 120 s", budget_mb=500000.0))
+        self.assertEqual(spin_120["pager_refusals_a_minute_median"], 1_000_000.0)
+        self.assertIn("PAGER_SPIN", codes(spin_120))
+        no_spin_120 = analyze(base + pager_line(1_500_000, "in the last 120 s", budget_mb=400000.0))
+        self.assertEqual(no_spin_120["pager_refusals_a_minute_median"], 750_000.0)
+        self.assertNotIn("PAGER_SPIN", codes(no_spin_120))
+
+        # "since the start" and 0 s windows count toward totals without fabricating a rate.
+        since_only = analyze(
+            base
+            + pager_line(1, "since the start", budget_mb=0.5)
+            + pager_line(2_000_000, "since the start", budget_mb=500000.0)
+            + pager_line(5, "in the last 0 s", budget_mb=1.0)
+        )
+        self.assertEqual(since_only["pager_refusals_total"], 2_000_006)
+        self.assertIsNone(since_only["pager_refusals_a_minute_median"])
+        self.assertIsNone(since_only["pager_refusals_a_minute_most"])
+        self.assertNotIn("PAGER_SPIN", codes(since_only))
+
+        # A large "since the start" burst must not skew timed per-minute rates.
+        mixed = analyze(
+            base
+            + pager_line(500_000, "since the start", budget_mb=100000.0)
+            + pager_line(610, "in the last 61 s", budget_mb=122.0)
+        )
+        self.assertEqual(mixed["pager_refusals_total"], 500_610)
+        self.assertEqual(mixed["pager_refusals_a_minute_median"], 600.0)
+        self.assertEqual(mixed["pager_refusals_a_minute_most"], 600.0)
+
+        # Arena-room refusals count toward both totals and per-minute rates, and are tracked separately.
+        arena = analyze(
+            base
+            + pager_line(0, "in the last 60 s", room=12, budget_mb=0.0, room_mb=24.0)
+            + pager_line(10, "in the last 120 s", room=20, budget_mb=5.0, room_mb=40.0)
+        )
+        self.assertEqual(arena["pager_refusals_total"], 42)
+        self.assertEqual(arena["pager_arena_refusals_total"], 32)
+        self.assertEqual(arena["pager_refusals_a_minute_median"], 15.0)
+        self.assertEqual(arena["pager_refusals_a_minute_most"], 15.0)
 
     def test_inline_pipeline_wait_retains_identity_and_cumulative_cache_evidence(self):
         key = "7a" * 16

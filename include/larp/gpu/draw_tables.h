@@ -204,11 +204,13 @@ template <class A>
     // The entries named by their bytes' place that the stage reads and whose
     // word its program takes as a slot alone: each with its class.
     std::vector<std::pair<u32, ViewKind>> viewed;
-    for (const TableSlot k : b.bytes) {
-      const bool slot_bit = usize{k} / 64 < tp.slot_bits.size() && (tp.slot_bits[k / 64] & u64{1} << (k % 64)) != 0;
-      if (!((tp.every_slot || slot_bit) && reads.has(k))) continue;
-      if (k >= b.at.size() || b.at[k] == 0 || usize{b.at[k]} - 1 >= b.entries.size()) continue;
-      viewed.emplace_back(u32{k}, entry_kind(b.entries[usize{b.at[k]} - 1]));
+    if (tp.every_slot || !tp.slot_bits.empty()) {
+      for (const TableSlot k : b.bytes) {
+        const bool slot_bit = usize{k} / 64 < tp.slot_bits.size() && (tp.slot_bits[k / 64] & u64{1} << (k % 64)) != 0;
+        if (!((tp.every_slot || slot_bit) && reads.has(k))) continue;
+        if (k >= b.at.size() || b.at[k] == 0 || usize{b.at[k]} - 1 >= b.entries.size()) continue;
+        viewed.emplace_back(u32{k}, entry_kind(b.entries[usize{b.at[k]} - 1]));
+      }
     }
     if (twins.empty() && viewed.empty() && reach <= len) {
       starts.push_back(Placed{slot, Source{false, at, 0}, len, b.chunk, b.offset});

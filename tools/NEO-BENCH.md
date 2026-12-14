@@ -62,6 +62,18 @@ Start with the largest host gaps in the report, then inspect the matching log ti
 | CPU texture conversion overlaps a stall | Compare the default with `LARP_NEO_DETILE_BANDS=1`. Look for changes in both preparation time and frame gaps. CPU helpers may compete with audio, decompression or pipeline workers. |
 | Queue work is short but presentation is late | Use `LARP_CARD_TIMES=full` to inspect gaps. Use `passes` for a more detailed capture. A busy queue can overlap another queue's idle interval. |
 
+### Name shaders in logs and captures
+
+Use [shader_names.py](shader_names.py) to identify the passes behind shader keys in Neo and larp logs and text captures, such as the pixel shader in a pipeline wait. Build the table from your own copy of `game/shaders.rpf` and keep `names.tsv` private. Do not share or commit the table.
+
+```text
+python tools/shader_names.py build /path/to/game -o names.tsv
+python tools/shader_names.py annotate --names names.tsv play.log
+python tools/shader_names.py lookup --names names.tsv f6e7139e15a906d8 RayPrePass
+```
+
+Build requires `pip install blake3` and accepts the archive path directly. Annotate writes to stdout and reads stdin when given no files. Lookup takes exact keys or case-insensitive name substrings.
+
 ### Read the GPU gaps line
 
 Use **GPU gaps · selected host windows** to compare scheduling under the same draw filter or route selection as the host results. The table and `queue_breakdown.csv` show frame-weighted means in milliseconds per frame. `queue_windows.csv` has one row per matched queue and host window. Each queue report must follow a single host summary by at most 250 ms, have the same frame count and have a consistent gap breakdown. Duplicate reports for one queue in a window are excluded. Matching associates reporting windows only. Missing or ambiguous data stays out of the selected results.

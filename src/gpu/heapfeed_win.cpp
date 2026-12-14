@@ -385,7 +385,9 @@ void written(usize address, usize len, Event event) {
   for (;;) {
     std::unique_lock guard(g_feed_mu);
     Feed& feed = g_feed;
-    const auto held = std::chrono::steady_clock::now();
+    // Only the debug log reports lock duration. Avoid two clock reads and a counter update per upload.
+    const bool time_lock = log_cap() >= Level::Debug;
+    const auto held = time_lock ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (!feed.heap) {
       guard.unlock();
       upload.reset();
@@ -423,8 +425,10 @@ void written(usize address, usize len, Event event) {
       }
     }
     guard.unlock();
-    count(kHeldUs, static_cast<u64>(
-                       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - held).count()));
+    if (time_lock) {
+      const auto dt = std::chrono::steady_clock::now() - held;
+      count(kHeldUs, static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(dt).count()));
+    }
     // Made for a range that came out otherwise: dropped unlocked.
     upload.reset();
     if (!wanted) return;

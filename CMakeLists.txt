@@ -520,6 +520,7 @@ larp_library(larp_hle
   src/hle/resolver.cpp
   src/hle/pending.cpp
   src/hle/modules/all.cpp
+  src/hle/modules/kernel.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/kernel_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/files_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/placement_win.cpp>

@@ -560,6 +560,7 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/d3d12x_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xg_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/apu_win.cpp>
+  src/hle/settings.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/settings_win.cpp>
 )
 target_link_libraries(larp_hle PUBLIC larp_loader larp_pe larp_core larp_game larp_formats)

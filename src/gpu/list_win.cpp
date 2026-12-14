@@ -1,4 +1,5 @@
 #include "larp/gpu/list.h"
+#include "larp/gpu/list_guards.h"
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_list.h"
 
@@ -1134,7 +1135,8 @@ void copy_resource(This self, This dst, This src) {
   ID3D12Resource* const to = resource::host_resource(dst);
   ID3D12Resource* const from = resource::host_resource(src);
   if (to != nullptr && from != nullptr) {
-    if (unlike(dst, src)) return;
+    // A resource copied onto itself is invalid in D3D12.
+    if (to == from || unlike(dst, src)) return;
     uses(list, dst, kCopyDest);
     uses(list, src, kCopySource);
     texture_host_written(dst);
@@ -1340,6 +1342,13 @@ void copy_texture_region(This self, const CopyLocation* dst_at, u32 x, u32 y, u3
   } else {
     ID3D12Resource* const texture = resource::host_resource(src.resource);
     if (texture == nullptr) return;
+    // A subresource copied onto itself, or onto an overlapping part of it,
+    // is invalid in D3D12.
+    if (to == texture) {
+      const auto dst_sub = copy_location_subresource(dst);
+      const auto src_sub = copy_location_subresource(src);
+      if (dst_sub && src_sub && same_subresource_copy_conflicts(*dst_sub, *src_sub, x, y, z, source_box)) return;
+    }
     uses(list, src.resource, kCopySource);
     from.resource = as_this(texture);
   }
@@ -1420,6 +1429,9 @@ void clear_rtv(This self, u64 handle, const std::array<f32, 4>* color, u32 count
 // 1 depth, 2 stencil.
 void clear_dsv(This self, u64 handle, u32 flags, f32 depth, u8 stencil, u32 count, const Rect* rects) {
   LARP_ZONE_FINE("list: clear");
+  // Flags naming neither plane clear nothing, and D3D12 refuses them.
+  const auto clear_flags = dsv_clear_flags(flags);
+  if (!clear_flags) return;
   const ListHooks& h = hooks();
   const HostList* const list = host_list(self);
   This record = nullptr;
@@ -1438,7 +1450,7 @@ void clear_dsv(This self, u64 handle, u32 flags, f32 depth, u8 stencil, u32 coun
   // An open list, a fresh view of a live texture.
   if (ID3D12GraphicsCommandList* const commands = hl::commands(list))
     commands->ClearDepthStencilView(D3D12_CPU_DESCRIPTOR_HANDLE{dsv},
-                                    static_cast<D3D12_CLEAR_FLAGS>(static_cast<i32>(flags) & 3), depth, stencil,
+                                    static_cast<D3D12_CLEAR_FLAGS>(*clear_flags), depth, stencil,
                                     some ? count : 0, some ? reinterpret_cast<const D3D12_RECT*>(rects) : nullptr);
 }
 
@@ -1514,7 +1526,7 @@ void resolve_queries(This self, This heap, u32 kind, u32 first, u32 count, This 
   if (!bytes_of) return;
   const auto [data, size] = *bytes_of;
   if (auto answered = query::resolved(heap, kind, first, count)) {
-    if (offset + u64{answered->at.size()} * 8 > size) return;
+    if (!resolve_range_fits(offset, u64{answered->at.size()}, 8, size)) return;
     if (const HostList* list = host_list(self))
       if (const auto f = hooks().host_list_hold_answers) f(list, answered->answers);
     for (usize i = 0; i < answered->at.size(); ++i) {
@@ -1542,7 +1554,7 @@ void resolve_queries(This self, This heap, u32 kind, u32 first, u32 count, This 
     case query::kPipelineStatistics: bytes = 88; break;
     default: break;
   }
-  if (offset + u64{count} * bytes > size) return;
+  if (!resolve_range_fits(offset, u64{count}, bytes, size)) return;
   for (u64 i = 0; i < count; ++i) {
     // Wider results are written as 8-byte pieces.
     for (u64 piece = 0; piece < bytes / 8; ++piece) {
@@ -1832,15 +1844,21 @@ void draw_indexed(This self, u32 indices, u32 instances, u32 first, i32 base, u3
 // per signature).
 void execute_indirect(This self, This signature, u32 max, This arguments, u64 offset, This count, u64 count_offset) {
   LARP_ZONE_FINE("list: ExecuteIndirect");
+  if (max == 0) return;
   count_draw();
   const auto layout = signature::layout(signature);
   if (!layout) return;
   const u32 stride = layout->stride;
   const auto args = layout->arguments;
+  // Both ranges must lie inside their buffers: the arguments' by the bytes
+  // the records span, the count's by its one 32-bit word.
   std::optional<u64> address;
-  if (const auto b = resource::buffer_bytes(arguments)) address = reinterpret_cast<u64>(b->first) + offset;
+  if (const auto bytes = indirect_record_bytes(args, stride, max))
+    if (const auto b = resource::buffer_bytes(arguments))
+      address = indirect_buffer_address(reinterpret_cast<u64>(b->first), b->second, offset, *bytes);
   std::optional<u64> counter;
-  if (const auto b = resource::buffer_bytes(count)) counter = reinterpret_cast<u64>(b->first) + count_offset;
+  if (const auto b = resource::buffer_bytes(count))
+    counter = indirect_buffer_address(reinterpret_cast<u64>(b->first), b->second, count_offset, 4);
   bool ran = false;
   if (args.size() == 1 && address && (count == nullptr || counter)) {
     constexpr u32 kDispatch = 2;

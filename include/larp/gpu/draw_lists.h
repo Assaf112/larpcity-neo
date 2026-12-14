@@ -89,6 +89,11 @@ struct ListsHooks {
                                      const descriptor::host::HostHeap& host, usize heap_key, bool staged_here,
                                      u64 handle, ViewKind kind, bool read,
                                      std::optional<std::pair<Own, u32>> kept) = nullptr;
+  std::optional<Entry> (*list_entry_with_record)(State& state, const HostList* list, std::optional<u32> title,
+                                                 const descriptor::host::HostHeap& host, usize heap_key,
+                                                 bool staged_here, u64 handle, const std::array<u64, 4>* pre_record,
+                                                 ViewKind kind, bool read,
+                                                 std::optional<std::pair<Own, u32>> kept) = nullptr;
   // draw.rs's State::single (gpu-draw-7): a single slot of the list's own.
   std::optional<u32> (*single)(State& state, usize heap_key, const descriptor::host::HostHeap& host) = nullptr;
   // draw.rs's State::view_entry (gpu-draw-7): the word of a stage's own list for the entry at `handle` the
@@ -312,13 +317,24 @@ template <class A>
       }
       if (from_before) built.found[k / 64] |= u64{1} << (k % 64);
       std::optional<u32> bytes;
-      if (title(k)) bytes = a.bytes_word(handle(k));
+      if (title(k)) {
+        if constexpr (requires { a.bytes_word_of(*record); }) {
+          bytes = record ? a.bytes_word_of(*record) : std::nullopt;
+        } else {
+          bytes = a.bytes_word(handle(k));
+        }
+      }
       Entry entry;
       if (bytes) {
         built.bytes.push_back(slot);
         entry = Entry{*bytes, false, Lasts::List, Own::Place};
       } else {
-        const std::optional<Entry> got = a.list_entry(title(k), handle(k), entry_kind(e), reads.has(k), kept);
+        std::optional<Entry> got;
+        if constexpr (requires { a.list_entry_with_record(title(k), handle(k), record, entry_kind(e), reads.has(k), kept); }) {
+          got = a.list_entry_with_record(title(k), handle(k), record, entry_kind(e), reads.has(k), kept);
+        } else {
+          got = a.list_entry(title(k), handle(k), entry_kind(e), reads.has(k), kept);
+        }
         if (!got) return false;
         entry = *got;
       }

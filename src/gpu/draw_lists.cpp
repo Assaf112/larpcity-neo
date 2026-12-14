@@ -80,17 +80,31 @@ struct StandReal {
   static std::optional<u32> entries(const Described& d, std::vector<u32>& out) {
     return g_lists.tablefill_entries != nullptr ? g_lists.tablefill_entries(d, out) : std::nullopt;
   }
-  // An entry of the table in the view heap, 32 bytes.
+  // An entry of the table in the view heap, 32 bytes (captured tear-free via read_record).
   static std::array<u64, 4> record(u64 handle) {
+    u32 words[8]{};
+    descriptor::read_record(handle, words);
     std::array<u64, 4> r{};
-    std::memcpy(r.data(), reinterpret_cast<const void*>(static_cast<usize>(handle)), sizeof r);
+    std::memcpy(r.data(), words, sizeof r);
     return r;
   }
   std::optional<u32> bytes_word(u64 handle) const { return draw::bytes_word(list, *host, handle); }
+  std::optional<u32> bytes_word_of(const std::array<u64, 4>& rec) const {
+    return draw::bytes_word_of(list, *host, rec);
+  }
   std::optional<Entry> list_entry(std::optional<u32> title, u64 handle, ViewKind kind, bool read,
                                   std::optional<std::pair<Own, u32>> kept) const {
     if (g_lists.list_entry == nullptr) return std::nullopt;
     return g_lists.list_entry(*state, list, title, *host, heap_key, staged_here, handle, kind, read, kept);
+  }
+  std::optional<Entry> list_entry_with_record(std::optional<u32> title, u64 handle,
+                                              const std::optional<std::array<u64, 4>>& rec, ViewKind kind, bool read,
+                                              std::optional<std::pair<Own, u32>> kept) const {
+    if (g_lists.list_entry_with_record != nullptr) {
+      return g_lists.list_entry_with_record(*state, list, title, *host, heap_key, staged_here, handle,
+                                            rec ? &*rec : nullptr, kind, read, kept);
+    }
+    return list_entry(title, handle, kind, read, kept);
   }
   std::optional<Lasts> read_entry(std::optional<u32> title, u32 word, u64 handle, ViewKind kind) const {
     return draw::read_entry(*state, list, title, word, handle, kind);

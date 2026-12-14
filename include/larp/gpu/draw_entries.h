@@ -243,6 +243,11 @@ template <class A, class S>
                                               const descriptor::host::HostHeap& host, usize heap_key,
                                               bool staged_here, u64 handle, ViewKind kind, bool read,
                                               std::optional<std::pair<Own, u32>> kept);
+[[nodiscard]] std::optional<Entry> list_entry_with_record(State& state, const HostList* list, std::optional<u32> title,
+                                                          const descriptor::host::HostHeap& host, usize heap_key,
+                                                          bool staged_here, u64 handle,
+                                                          const std::array<u64, 4>* pre_record, ViewKind kind,
+                                                          bool read, std::optional<std::pair<Own, u32>> kept);
 // Fills ListsHooks' list_entry, single, view_entry and twin_entry with the
 // above (the table's other entries stay).
 void install_entries() noexcept;

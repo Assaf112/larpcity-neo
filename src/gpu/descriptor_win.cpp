@@ -859,12 +859,21 @@ std::optional<u64> placed_address(u32 i, u32 generation) noexcept {
   return placed_bits(i, generation).bits;
 }
 
+std::optional<Record> staged_record_from(std::span<const u32, 8> words) noexcept {
+  if (words[0] != kViewTag || kind_of(words[2]) == kConstant) return std::nullopt;
+  return Record{words[1], words[2], {words[3], words[4], words[5], words[6], words[7]}};
+}
+
+std::optional<View> view_from(std::span<const u32, 8> words) {
+  if (words[0] != kViewTag) return std::nullopt;
+  return view_at(words[1], words[2]);
+}
+
 std::optional<Record> staged_record(u64 handle) {
   // (The handle is a view's descriptor slot the title passes back, 32 bytes.)
   u32 words[8];
   read_record(handle, words);
-  if (words[0] != kViewTag || kind_of(words[2]) == kConstant) return std::nullopt;
-  return Record{words[1], words[2], {words[3], words[4], words[5], words[6], words[7]}};
+  return staged_record_from(words);
 }
 
 std::optional<u64> structure_view_at(u64 handle) {

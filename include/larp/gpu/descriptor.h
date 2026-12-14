@@ -305,6 +305,8 @@ struct Record {
 // The record at `handle` (a slot of a view heap), if it names a view that is
 // no constant buffer view: what a staged view is found by.
 [[nodiscard]] std::optional<Record> staged_record(u64 handle);
+[[nodiscard]] std::optional<Record> staged_record_from(std::span<const u32, 8> words) noexcept;
+[[nodiscard]] std::optional<View> view_from(std::span<const u32, 8> words);
 
 // A write of the record at a handle under way: readers of its stripe read
 // again until the guard goes. Holds no lock; nothing is to be waited for

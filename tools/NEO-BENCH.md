@@ -8,6 +8,12 @@ When the runtime reports refused requests, the HTML report, `summary.json` and `
 
 Counts include retries across the full log. The reports can span several routes, so use their UTC timestamps and intervals when comparing sessions. Rates use the reported interval in whole seconds. An unknown or zero interval leaves the rate blank. Missing reports give no evidence about the number of refusals. A lower refusal rate alone cannot establish higher throughput.
 
+## Read buffer placement reports
+
+When the runtime reports uploaded buffer copies, the HTML report, `summary.json` and `uploads.csv` show cumulative counts since startup. Use the latest row for totals. Subtract two rows from the same run to isolate an interval. Repeated lookups of the same copy do not add to the counts.
+
+Shared heap copies reuse card memory. Padded copies use dedicated storage to keep trailing bytes zero. Fallback counts aligned copies that used dedicated storage, including those too large for a heap piece. The shared heap percentage counts objects. Measure frame times separately to assess any performance change.
+
 ## Review a session
 
 From the repository root in PowerShell, use a new output directory each time.

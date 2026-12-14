@@ -169,6 +169,26 @@ class Bench(unittest.TestCase):
         self.assertEqual(partial["segments"][1]["source"], "missing")
         self.assertFalse(partial["complete"])
 
+    def test_upload_counters_are_snapshots_and_never_summed(self):
+        def event(t, counts):
+            return line(t, "  uploaded buffer copies since startup, " + counts)
+
+        self.write(host("00:00:10") + event("00:00:30", "placed 6, padded 3, fallback 1") +
+                   event("00:00:20", "placed 1, padded 1, fallback 1") +
+                   event("00:00:05", "placed 0, padded 0, fallback 0") +
+                   event("00:00:40", "placed 99, padded 2, fallback 7x"))
+        data = b.analyze([self.log, self.log])
+        empty, first, last = data["uploads"]
+        self.assertIsNone(empty["placed_pct"])
+        self.assertEqual(first["placed_pct"], 33.33)
+        self.assertEqual((last["total"], last["placed_pct"]), (10, 60.0))
+        out = self.root / "uploads"
+        b.write_outputs(out, data)
+        with (out / "uploads.csv").open(encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual([row["total"] for row in rows], ["0", "3", "10"])
+        self.assertIn("Uploaded buffer copies", (out / "report.html").read_text(encoding="utf8"))
+
     def test_streaming_refusals_are_full_log_intervals(self):
         def event(t, budget, room, when):
             noun = "refusal" if budget == 1 else "refusals"
@@ -205,6 +225,7 @@ class Bench(unittest.TestCase):
         output = self.root / "out"
         b.write_outputs(output, d)
         self.assertFalse((output / "streaming.csv").exists())
+        self.assertFalse((output / "uploads.csv").exists())
         self.assertEqual(d, json.loads((output / "summary.json").read_text(encoding="utf8")))
         self.assertNotIn("<script>", (output / "report.html").read_text(encoding="utf8"))
         with (output / "groups.csv").open(encoding="utf-8-sig") as f:

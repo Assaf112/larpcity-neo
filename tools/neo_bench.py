@@ -21,6 +21,8 @@ FRAME = re.compile(r"([\d.]+) fps, ([\d.]+) ms/frame")
 FG = re.compile(r"frame generation: ([\d.]+) presents a second, ([\d.]+) pictures shown; between presents longest ([\d.]+) ms")
 PRESENT = re.compile(r"times between presents over (\d+) frames: .*?99th ([\d.]+), longest ([\d.]+)")
 DRAWS = re.compile(r"(\d+) draws/frame")
+UPLOAD_COPIES = re.compile(
+    r"uploaded buffer copies since startup, placed (\d{1,20}), padded (\d{1,20}), fallback (\d{1,20})\s*$")
 REFUSALS = re.compile(
     r"streamed memory: (\d{1,20}) refusals? of \d+(?:\.\d+)? MB in all for the title's budget "
     r"and (\d{1,20}) of \d+(?:\.\d+)? MB for room in the arena "
@@ -105,7 +107,7 @@ def report_segments(path, offset):
     return segments, opts, complete
 
 
-def parse_logs(paths, streaming=None):
+def parse_logs(paths, streaming=None, uploads=None):
     """Merge split stdout/stderr logs chronologically. Never attach metrics across distant windows."""
     events = set()
     meta, builds = {}, set()
@@ -121,7 +123,8 @@ def parse_logs(paths, streaming=None):
                     line = line[m.end():].lstrip()
                     if any(t in line for t in (" fps,", "times between presents", "presents a second",
                                                "card memory, the system", "pipeline warmup", "workers_making_s", "streamed memory:",
-                                               "creations in earlier runs are queued", "every queued one is made",
+                                               "uploaded buffer copies since startup", "creations in earlier runs are queued",
+                                               "every queued one is made",
                                                "render phases are built", "host pipeline workers: started",
                                                "waited for its pipeline in play", "DLSS: feature made")):
                         events.add((timestamp(m[1]), line))
@@ -141,6 +144,11 @@ def parse_logs(paths, streaming=None):
     frames, phases, waits = [], {}, {}
     meters, memory = {}, {}
     for time, line in sorted(events):
+        if uploads is not None and (m := UPLOAD_COPIES.search(line)):
+            placed, padded, fallback = map(int, m.groups())
+            total = placed + padded + fallback
+            uploads.append(dict(time=utc(time), placed=placed, padded=padded, fallback=fallback, total=total,
+                                placed_pct=round(100 * placed / total, 2) if total else None))
         if streaming is not None and (m := REFUSALS.search(line)):
             budget, arena = int(m[1]), int(m[2])
             seconds = int(m[3]) if m[3] else None
@@ -336,7 +344,8 @@ def covered_seconds(rows):
 
 def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draws=None, legacy=None):
     streaming = []
-    meta, frames, phases = parse_logs(paths, streaming)
+    uploads = []
+    meta, frames, phases = parse_logs(paths, streaming, uploads)
     samples = load_samples(load)
     warnings, segments, settings = [], [], {}
     complete = True
@@ -443,6 +452,7 @@ def analyze(paths, report=None, offset=None, load=None, min_draws=1500, max_draw
     return dict(schema=1, mode="routes" if report else "session", meta=meta, settings=settings,
                 complete=complete and all(x["windows"] for x in results), phases=phase_stats(meta, phases, samples),
                 summary=summaries, segments=results, groups=routes, windows=traces, warnings=warnings, streaming=streaming,
+                uploads=uploads,
                 logged_waits=sum(x.get("pipeline_waits", 0) for x in included))
 
 
@@ -550,6 +560,13 @@ def html_report(data):
         body.append(table(rows, dict(time="Report UTC", seconds="Interval s", budget_refusals="Budget refusals",
                                      arena_refusals="Arena refusals", refusals_per_second="Refusals/s",
                                      used_mib="Pool used MiB", pool_mib="Pool limit MiB")))
+    if rows := data.get("uploads"):
+        body.append('<h2>Uploaded buffer copies</h2>'
+                    '<p>Each row counts new copies since startup. Repeated lookups are excluded. '
+                    'Padded copies need zeroed storage. Fallback includes aligned copies that used dedicated allocations. '
+                    'The percentage counts objects and cannot predict frame time.</p>')
+        body.append(table(rows, dict(time="Report UTC", placed="Shared heap", padded="Padded", fallback="Fallback",
+                                     total="Total copies", placed_pct="Shared heap %")))
     if data["phases"]:
         body.append('<h2>Pipeline preparation</h2>')
         if "while_held" in meta and "logical" in meta:
@@ -586,8 +603,8 @@ def write_outputs(folder, result):
     folder.mkdir(parents=True, exist_ok=False)
     (folder / "summary.json").write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
     (folder / "report.html").write_text(html_report(result), encoding="utf-8")
-    for name in ("segments", "windows", "groups", "streaming"):
-        if name == "streaming" and not result.get(name):
+    for name in ("segments", "windows", "groups", "streaming", "uploads"):
+        if name in ("streaming", "uploads") and not result.get(name):
             continue
         rows = result[name]
         with (folder / (name + ".csv")).open("w", encoding="utf-8-sig", newline="") as f:

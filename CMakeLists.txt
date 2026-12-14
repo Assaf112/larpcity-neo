@@ -13,6 +13,8 @@ option(LARP_TESTS "Build unit tests" ON)
 # vector's size) stay calls on the per-draw paths. /Ob2 lets it inline any function it judges worth it, as
 # Release builds do. LARP_INLINE_ANY=OFF keeps the flags as given.
 option(LARP_INLINE_ANY "Inline any suitable function in RelWithDebInfo (/Ob2 in place of /Ob1)" ON)
+option(LARP_GPU_LTCG "Enable MSVC whole-program optimization (/GL + /LTCG) for larp_gpu" OFF)
+option(LARP_AVX2 "Enable AVX2 code generation (/arch:AVX2) for hot C++ libraries" OFF)
 # (applied below, once C is enabled: before enable_language(C) the C flags are still empty, and the REPLACE
 # would leave C files with no optimization at all when the flags are not given on the command line)
 
@@ -576,6 +578,18 @@ target_include_directories(larp_hle PRIVATE "${PROJECT_BINARY_DIR}/generated")
 if(WIN32)
   add_executable(larp apps/larp/main.cpp apps/larp/cli.cpp apps/larp/run.cpp apps/larp/gpu.cpp)
   target_link_libraries(larp PRIVATE larp_hle larp_gpu larp_loader larp_game larp_core)
+  if(MSVC AND LARP_GPU_LTCG)
+    target_compile_options(larp_gpu PRIVATE "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CONFIG:Debug>>>:/GL>")
+    set_property(TARGET larp_gpu APPEND_STRING PROPERTY STATIC_LIBRARY_FLAGS_RELWITHDEBINFO " /LTCG")
+    set_property(TARGET larp_gpu APPEND_STRING PROPERTY STATIC_LIBRARY_FLAGS_RELEASE " /LTCG")
+    target_link_options(larp_gpu INTERFACE "$<$<NOT:$<CONFIG:Debug>>:/LTCG>")
+    target_link_options(larp PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/OPT:REF;/OPT:ICF>")
+  endif()
+  if(MSVC AND LARP_AVX2)
+    foreach(t larp_gpu larp_shader larp_formats larp_core larp)
+      target_compile_options(${t} PRIVATE "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CONFIG:Debug>>>:/arch:AVX2>")
+    endforeach()
+  endif()
   # The title hooks of hooks.rs, pieces.rs and copyback.rs (apps/larp/hooks.h).
   target_sources(larp PRIVATE apps/larp/hooks.cpp apps/larp/pieces.cpp apps/larp/copyback.cpp)
   # The Opus decoder, the layer's options, the upscaler's and the ray-tracing builder's import hooks.

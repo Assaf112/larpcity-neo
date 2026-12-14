@@ -550,7 +550,9 @@ larp_library(larp_hle
   src/hle/settings_file.cpp
   src/hle/settings_menu.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/net_win.cpp>
+  src/hle/modules/dsp.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/dsp_win.cpp>
+  src/hle/modules/audio.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/audio_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xsystem_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgame_win.cpp>
@@ -569,6 +571,7 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xmem_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/d3d12x_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xg_win.cpp>
+  src/hle/modules/apu.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/apu_win.cpp>
   src/hle/settings.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/settings_win.cpp>

@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -28,6 +29,18 @@ def cpu(a="7=50", b="7=150"):
 
 
 class ProducerTests(unittest.TestCase):
+    def test_redirected_logs(self):
+        text = "".join(fixture())
+        wanted = p.read_reports(fixture())
+        self.assertTrue(wanted[0])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "capture.log"
+            for encoding, prefix in (("utf-8", b""), ("utf-8-sig", b""),
+                                     ("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff")):
+                path.write_bytes(prefix + text.encode(encoding))
+                with p.open_log(path) as stream:
+                    self.assertEqual(p.read_reports(stream), wanted)
+
     def test_cpu_intervals(self):
         reports, hosts = p.read_reports(fixture())
         p.attach_cpu(reports, hosts, cpu())

@@ -104,16 +104,22 @@ def attach_cpu(reports, hosts, samples):
             w["sampled_cpu_ms"] = values[b][tid] - values[a][tid]
 
 
+def open_log(path):
+    with path.open("rb") as raw:
+        encoding = "utf-16" if raw.read(2) in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    return path.open(encoding=encoding, errors="replace", newline="")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--telemetry", type=Path)
     args = parser.parse_args()
-    with args.log.open(encoding="utf-8-sig", errors="replace") as f:
+    with open_log(args.log) as f:
         reports, hosts = read_reports(f)
     if not reports:
         parser.error("No producer counts in log")
     if args.telemetry:
-        with args.telemetry.open(encoding="utf-8-sig", newline="") as f:
+        with open_log(args.telemetry) as f:
             attach_cpu(reports, hosts, cpu_samples(f))
     print(json.dumps(dict(bucket_start_ms=STARTS, reports=reports), indent=2))

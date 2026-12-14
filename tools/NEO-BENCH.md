@@ -149,8 +149,9 @@ An operating system can reuse an ID after a thread exits.
 
 The JSON contains raw counts per report. Each bucket starts at the indicated
 millisecond after the last present began. The final bucket includes everything
-from 128 ms onward. Draw counts include dispatches. Execute counts mark the
-beginning of a call. Thread CPU time includes other work by that thread.
+from 128 ms onward. Draw counts include direct draws, mesh dispatches and
+nonzero ExecuteIndirect calls. They count requests before execution and
+exclude direct compute dispatches. Execute counts mark the start of a call. Thread CPU time includes other work by that thread.
 Slot 64 aggregates additional workers with ID zero. The original 48 timing
 buckets remain available for comparison. Reports take counters one at a time,
 so events near a boundary may appear in an adjacent report.

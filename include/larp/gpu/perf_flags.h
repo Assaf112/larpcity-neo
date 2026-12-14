@@ -18,11 +18,9 @@ namespace larp::gpu::perf_flags {
 
 // LARP_FAST_HEAP_TABLES: fast heap table cache.
 [[nodiscard]] bool fast_heap_tables();
-// LARP_OPT_COPY_BATCH: copy-upload batching & coalescing.
 // Optional per-thread recording and submission counts for card timing reports.
 [[nodiscard]] bool producer_times();
-[[nodiscard]] bool opted_in(std::optional<std::string_view> value) noexcept;
-
+// LARP_OPT_COPY_BATCH: copy-upload batching & coalescing.
 [[nodiscard]] bool opt_copy_batch();
 // LARP_OPT_VIEW_MIRROR: descriptor view mirror fast path.
 [[nodiscard]] bool opt_view_mirror();

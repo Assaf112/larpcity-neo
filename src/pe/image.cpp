@@ -492,7 +492,12 @@ Result<void> parse_exports(ImageInfo& info, View file, Arena& arena) noexcept {
     e.address = field<u32>(addresses, 4ULL * i);
     // target_from_address: an address inside the export data is a forwarder.
     const u64 fo = static_cast<u32>(e.address - d.rva);
-    if (fo >= data.size()) continue;  // ExportTarget::Address
+    if (fo >= data.size()) {  // ExportTarget::Address
+      // larp: an export address is an RVA into the image, so a target at or
+      // past SizeOfImage cannot be real. An address of 0 is an unused slot.
+      if (e.address >= info.size_of_image) return err(Errc::Malformed);  // "export #{} address ... is outside the image"
+      continue;
+    }
     const auto fwd = str_at(data, fo);
     if (!fwd) return err(Errc::Malformed);  // "Invalid PE forwarded export address"
     usize dot = fwd->size();
@@ -751,6 +756,12 @@ Result<ImageInfo> ImageInfo::parse(std::span<const u8> file, Arena& arena) noexc
   const u32 nd = ndirs < 16 ? ndirs : 16;
   for (u32 i = 0; i < nd; ++i) {
     info.dirs[i] = {field<u32>(*opt_rest, 8ULL * i), field<u32>(*opt_rest, 8ULL * i + 4)};
+  }
+
+  // larp: 0 means "no entry point" (the loader clears it for patched images);
+  // a nonzero entry RVA must lie strictly inside the image.
+  if (info.entry_rva != 0 && info.entry_rva >= info.size_of_image) {
+    return err(Errc::Malformed);  // "entry point RVA ... is outside the image (SizeOfImage ...)"
   }
 
   // 4. Sections. Raw bounds are checked when the data is read, not here; the

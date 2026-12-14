@@ -177,3 +177,113 @@ TEST(pe_section_extent_past_image_is_rejected) {
   REQUIRE(!r.has_value());
   CHECK(r.error().code == Errc::Malformed);
 }
+
+// larp-pe image.rs tests (upstream #2232): a nonzero entry RVA must lie
+// strictly inside the image; 0 means "no entry point" and stays accepted.
+// SizeOfImage stays 0x2000 so the .text section [0x1000, 0x2000) is valid and
+// only the entry-point check can reject it.
+TEST(pe_entry_rva_inside_image_parses) {
+  Arena a;
+  auto d = pe_with_tls_callback(kImageBase + 0x1200);
+  put<u32>(d, kOptionalHeader + 16, 0x1200);
+  auto r = pe::ImageInfo::parse(d, a);
+  REQUIRE(r.has_value());
+  CHECK(r->entry_rva == 0x1200);
+  CHECK(r->size_of_image == 0x2000);
+
+  put<u32>(d, kOptionalHeader + 16, 0);
+  r = pe::ImageInfo::parse(d, a);
+  REQUIRE(r.has_value());
+  CHECK(r->entry_rva == 0);
+}
+
+TEST(pe_entry_rva_last_byte_of_image_parses) {
+  Arena a;
+  auto d = pe_with_tls_callback(kImageBase + 0x1200);
+  put<u32>(d, kOptionalHeader + 16, 0x1fff);
+  const auto r = pe::ImageInfo::parse(d, a);
+  REQUIRE(r.has_value());
+  CHECK(r->entry_rva == 0x1fff);
+}
+
+TEST(pe_entry_rva_at_or_past_size_of_image_is_rejected) {
+  for (const u32 entry : {0x2000u, 0x2001u}) {
+    Arena a;
+    auto d = pe_with_tls_callback(kImageBase + 0x1200);
+    put<u32>(d, kOptionalHeader + 16, entry);
+    const auto r = pe::ImageInfo::parse(d, a);
+    REQUIRE(!r.has_value());
+    CHECK(r.error().code == Errc::Malformed);
+  }
+}
+
+// larp-pe image.rs tests (upstream #5173): an export address at or past
+// SizeOfImage is rejected. One named export `f` whose address table slot is
+// `target_rva`; the export directory (RVA 0x1000, file 0x200) also holds the
+// name and ordinal tables, and SizeOfImage is 0x2000.
+namespace {
+std::vector<u8> pe_with_export(u32 target_rva) {
+  std::vector<u8> d(0x400, 0);
+  d[0] = 'M';
+  d[1] = 'Z';
+  put<u32>(d, 0x3C, 0x80);
+  std::memcpy(d.data() + 0x80, "PE\0\0", 4);
+  put<u16>(d, 0x84, pe::kMachineAmd64);
+  put<u16>(d, 0x86, 1);    // NumberOfSections
+  put<u16>(d, 0x94, 240);  // SizeOfOptionalHeader
+  const usize opt = kOptionalHeader;
+  put<u16>(d, opt, 0x20B);
+  put<u32>(d, opt + 16, 0x1000);  // entry point
+  put<u64>(d, opt + 24, kImageBase);
+  put<u32>(d, opt + 32, 0x1000);  // SectionAlignment
+  put<u32>(d, opt + 36, 0x200);   // FileAlignment
+  put<u32>(d, opt + 56, 0x2000);  // SizeOfImage
+  put<u32>(d, opt + 60, 0x200);   // SizeOfHeaders
+  put<u16>(d, opt + 68, 3);       // Subsystem
+  put<u32>(d, opt + 108, 16);     // NumberOfRvaAndSizes
+  put<u32>(d, opt + 112, 0x1000);  // export directory RVA
+  put<u32>(d, opt + 112 + 4, 0x40);
+  std::memcpy(d.data() + kSectionHeader, ".edata", 6);
+  put<u32>(d, kSectionHeader + 8, 0x1000);   // VirtualSize
+  put<u32>(d, kSectionHeader + 12, 0x1000);  // VirtualAddress
+  put<u32>(d, kSectionHeader + 16, 0x200);   // SizeOfRawData
+  put<u32>(d, kSectionHeader + 20, 0x200);   // PointerToRawData
+  const usize ed = 0x200;
+  put<u32>(d, ed + 12, 0x1028);  // Name
+  put<u32>(d, ed + 16, 1);       // Base
+  put<u32>(d, ed + 20, 1);       // NumberOfFunctions
+  put<u32>(d, ed + 24, 1);       // NumberOfNames
+  put<u32>(d, ed + 28, 0x1030);  // AddressOfFunctions
+  put<u32>(d, ed + 32, 0x1034);  // AddressOfNames
+  put<u32>(d, ed + 36, 0x1038);  // AddressOfNameOrdinals
+  std::memcpy(d.data() + 0x228, "f\0", 2);
+  put<u32>(d, 0x230, target_rva);
+  put<u32>(d, 0x234, 0x1028);
+  put<u16>(d, 0x238, 0);
+  return d;
+}
+}  // namespace
+
+TEST(pe_export_address_at_size_of_image_is_rejected) {
+  Arena a;
+  const auto r = pe::ImageInfo::parse(pe_with_export(0x2000), a);
+  REQUIRE(!r.has_value());
+  CHECK(r.error().code == Errc::Malformed);
+}
+
+TEST(pe_export_address_past_size_of_image_is_rejected) {
+  Arena a;
+  const auto r = pe::ImageInfo::parse(pe_with_export(0x2001), a);
+  REQUIRE(!r.has_value());
+  CHECK(r.error().code == Errc::Malformed);
+}
+
+TEST(pe_export_address_inside_image_parses) {
+  Arena a;
+  const auto r = pe::ImageInfo::parse(pe_with_export(0x1100), a);
+  REQUIRE(r.has_value());
+  REQUIRE(r->exports.size() == 1);
+  CHECK(r->exports[0].name == "f");
+  CHECK(r->exports[0].rva == 0x1100);
+  CHECK(r->exports[0].forward.empty());
+}

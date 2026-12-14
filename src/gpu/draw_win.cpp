@@ -8,6 +8,7 @@
 #include "larp/gpu/draw.h"
 #include "larp/gpu/draw_bind.h"
 #include "larp/gpu/draw_rects.h"
+#include "larp/gpu/host_list.h"
 #include "larp/gpu/resource.h"
 
 namespace larp::gpu::draw {
@@ -15,6 +16,7 @@ namespace larp::gpu::draw {
 namespace {
 
 ID3D12GraphicsCommandList* commands(const HostList* list) {
+  if (list::direct_host_list()) [[likely]] return list != nullptr ? list->list : nullptr;
   const auto hooks = list::list_hooks();
   return hooks.host_list_commands != nullptr ? hooks.host_list_commands(list) : nullptr;
 }

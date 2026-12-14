@@ -579,6 +579,7 @@ larp_library(larp_hle
   src/hle/modules/xpackage.cpp
   src/hle/modules/xnetworking.cpp
   src/hle/modules/speech.cpp
+  src/hle/modules/xmem.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xmem_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/d3d12x_win.cpp>
   src/hle/modules/xg.cpp

@@ -22,6 +22,31 @@
 namespace larp::gpu::descriptor::host {
 namespace {
 
+// D3D12_FEATURE_D3D12_OPTIONS19 and its data, which the MinGW headers lack.
+constexpr D3D12_FEATURE kFeatureOptions19 = static_cast<D3D12_FEATURE>(48);
+struct Options19 {
+  BOOL mismatching_output_dimensions;
+  UINT sample_counts_with_no_outputs;
+  BOOL point_sampling_never_rounds_up;
+  BOOL rasterizer_desc2;
+  BOOL narrow_quadrilateral_lines;
+  BOOL aniso_filter_with_point_mip;
+  UINT max_sampler_heap_size;
+  UINT max_sampler_heap_size_with_static_samplers;
+  UINT max_view_heap_size;
+  BOOL compute_only_custom_heap;
+};
+
+// Whether the host filters anisotropically with point mips, asked once of the
+// host device. Older runtimes do not know the query, which means no.
+bool aniso_point_mip(ID3D12Device* dev) {
+  static const bool supported = [dev] {
+    Options19 o{};
+    return SUCCEEDED(dev->CheckFeatureSupport(kFeatureOptions19, &o, sizeof o)) && o.aniso_filter_with_point_mip != FALSE;
+  }();
+  return supported;
+}
+
 static_assert(sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC) == 40 && sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC) == 40);
 static_assert(sizeof(D3D12_SAMPLER_DESC) == sizeof(std::array<u32, 13>));
 static_assert(sizeof(D3D12_SAMPLER_DESC) == sizeof(sampler::HostDesc));
@@ -1367,7 +1392,7 @@ std::optional<MadeView> make(const View& v, usize at, BufferCopy* owner) {
     return MadeView{};
   }
   if (const auto* const s = std::get_if<ConsoleSampler>(&v)) {
-    const sampler::HostDesc console = sampler::console(s->desc);
+    const sampler::HostDesc console = sampler::console(s->desc, aniso_point_mip(dev));
     D3D12_SAMPLER_DESC desc;
     std::memcpy(&desc, &console, sizeof desc);
     // A slot of our sampler heap.

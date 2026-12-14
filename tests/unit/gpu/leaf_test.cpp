@@ -52,12 +52,12 @@ TEST(gpu_sampler_from_console_words) {
   w[9] = std::bit_cast<u32>(0.0f);
   w[10] = std::bit_cast<u32>(13.0f);
   w[16] = 4;  // less-equal: a comparison sampler
-  const auto d = gpu::sampler::console(w);
+  const auto d = gpu::sampler::console(w, false);
   CHECK(d.filter == (1 << 7 | 0x15));  // comparison min/mag/mip linear
   CHECK(d.address_u == 3 && d.max_anisotropy == 1 && d.comparison_func == 4 && d.max_lod == 13.0f);
   w[3] = 0;  // no mip filter: mip 0 only
   w[2] = 3;  // anisotropic
   w[13] = 64;
-  const auto a = gpu::sampler::console(w);
+  const auto a = gpu::sampler::console(w, false);
   CHECK(a.filter == (1 << 7 | 0x55) && a.max_anisotropy == 16 && a.max_lod == 0.0f);
 }

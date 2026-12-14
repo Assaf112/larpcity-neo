@@ -27,7 +27,11 @@ static_assert(sizeof(HostDesc) == 52);
 // The console's sampler description (27 words): flags, magnification,
 // minification, mip and depth filters, filter mode, three address modes,
 // minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias and
-// threshold, comparison, border color, then tuning words.
-[[nodiscard]] HostDesc console(const std::array<u32, 27>& words) noexcept;
+// threshold, comparison, border color, then tuning words. Fields the host
+// would reject (address mode, comparison, LOD and bias bounds, NaN and
+// out-of-range border colour) come out in its bounds. `aniso_point_mip` is
+// whether the host filters anisotropically with point mips
+// (D3D12_OPTIONS19's AnisoFilterWithPointMipSupported).
+[[nodiscard]] HostDesc console(const std::array<u32, 27>& words, bool aniso_point_mip) noexcept;
 
 }  // namespace larp::gpu::sampler

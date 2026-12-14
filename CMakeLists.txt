@@ -748,6 +748,7 @@ if(LARP_TESTS)
     tests/unit/hle/settings_menu_test.cpp
     apps/larp/cli.cpp
     tests/unit/gpu/leaf_test.cpp
+    tests/unit/gpu/sampler_test.cpp
     tests/unit/gpu/frame_test.cpp
     tests/unit/gpu/object_test.cpp
     tests/unit/gpu/dxgi_test.cpp

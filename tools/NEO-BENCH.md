@@ -87,6 +87,16 @@ Compare one queue at a time. Adding the four categories to their total double-co
 - An amber bar marks a window containing a gap over 100 ms. Compare its longest pipeline wait with the gap and check memory against the budget sampled at that window's end. Coincidence alone does not prove the cause.
 - `summary.json` contains the full analysis. `segments.csv`, `groups.csv` and `windows.csv` show individual runs, grouped results and the timeline. Missing measurements stay blank in CSV. Review hardware details, timestamps and route names before sharing reports.
 
+## Compare Neo captures
+
+Neo writes a final image named `frame-N.png` for each captured frame. Select the same frame numbers with `LARP_CAPTURE_FRAMES` and set `LARP_CAPTURE` to a separate folder for each run. Keep the scene, output size, internal resolution and graphics settings identical.
+
+```
+python tools/neo_target_check.py before --presented --compare after --json
+```
+
+Use `--presented` for the final RGB images. Neo samples every other row and column. The reported sizes are the saved image sizes. A match cannot rule out changes between sampled pixels. This mode ignores per-pass dumps and treats magenta and cyan as ordinary colours.
+
 ## Check render-target dumps
 
 Neo's C++ layer does not write target dumps yet (`include/larp/gpu/capture.h` says they were not ported), so today the checker reads captures from larp diagnostics builds. Set `LARP_CAPTURE=<folder>`, `LARP_DUMP_TARGETS=1` and `LARP_CAPTURE_FRAMES=<frames>` (or use the capture key). Each captured frame writes one 8-bit RGB PNG per written 2D target, `frame-<frame>-<index>-<resource>-<w>x<h>-f<format>.png`, plus `frame-<frame>-ops.txt`. Pictures are half size unless `LARP_CAPTURE_FULL` is set. Float and depth targets are scaled to show structure, NaN is saved as magenta and infinity as cyan.

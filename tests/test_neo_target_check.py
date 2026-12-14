@@ -69,6 +69,48 @@ class TargetCheckTests(unittest.TestCase):
         path.mkdir()
         return path
 
+    def test_presented_mode_uses_only_neo_frames(self):
+        a, b = self.sub("a"), self.sub("b")
+        for folder in (a, b):
+            (folder / "frame-3.png").write_bytes(png(8, 8, gradient(8, 8)))
+            put(folder, 3, 0, gradient())
+        (a / "frame-4.png").write_bytes(png(8, 8, [(0, 0, 0)] * 64))
+        (b / "frame-4.png").write_bytes(png(8, 8, [(255, 0, 255)] * 64))
+        # The final RGB image has no float-marker semantics.
+        result = check.check(b, 4, presented=True)
+        self.assertEqual(result["counts"]["error"], 0)
+        self.assertEqual(result["targets"][0]["width"], 8)
+        self.assertEqual(check.check(a, None)["targets"][0]["resource"], "0x1000")
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["check", str(a), "--compare", str(b), "--presented", "--json"]), \
+                contextlib.redirect_stdout(out):
+            check.main()
+        result = json.loads(out.getvalue())
+        self.assertEqual([t["status"] for t in result["targets"]], ["same", "differs"])
+        self.assertEqual(result["first_divergence"], {"frame": 4, "index": 0})
+
+    def test_presented_dimension_difference_is_a_finding(self):
+        a, b = self.sub("a"), self.sub("b")
+        for folder, w in ((a, 8), (b, 4)):
+            (folder / "frame-1.png").write_bytes(png(w, 8, gradient(w, 8)))
+        result = check.compare(a, b, 1, 40, 64, presented=True)
+        self.assertEqual(result["targets"][0]["status"], "mismatch")
+        self.assertIn("8x8 against 4x8", result["findings"][0])
+
+    def test_ambiguous_target_is_reported(self):
+        for resource in ("0x2000", "0x8000"):
+            put(self.dir, 3, 1, gradient(), resource=resource)
+        with self.assertRaisesRegex(ValueError, "ambiguous frame 3 target 1"):
+            check.find_targets(self.dir)
+
+    def test_wrong_header_size_and_excess_pixels(self):
+        image = png(8, 8, gradient(8, 8))
+        for body in (image[16:28], struct.pack(">II", 2, 2) + image[24:29]):
+            header = b"IHDR" + body
+            with self.assertRaises(ValueError):
+                check.read_png(image[:8] + struct.pack(">I", len(body)) + header
+                               + struct.pack(">I", zlib.crc32(header)) + image[33:])
+
     def test_png_reader_handles_filters_and_alpha(self):
         pixels = gradient(8, 8)
         for filt in (0, 1, 2):

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Check per-pass render-target dumps from larp diagnostics builds for corruption.
 
-Capture with LARP_CAPTURE=<folder> and LARP_DUMP_TARGETS=1 plus
+For Neo use --presented to read frame-<frame>.png files from LARP_CAPTURE.
+This compares final RGB output sampled at half width and half height.
+For per-pass dumps from diagnostics builds use LARP_CAPTURE=<folder> and LARP_DUMP_TARGETS=1 plus
 LARP_CAPTURE_FRAMES=<frames> (or the capture key). Each captured frame then has
 frame-<frame>-<index>-<resource>-<w>x<h>-f<format>.png for every 2D render
 target written, in first-use order, and frame-<frame>-ops.txt.
@@ -47,6 +49,7 @@ import struct
 import zlib
 from pathlib import Path
 
+PRESENTED = re.compile(r"frame-(\d+)\.png")
 NAME = re.compile(r"frame-(\d+)-(\d+)-(.+)-(\d+)x(\d+)-f(\d+)\.png")
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
 GREY_FLOATS = {19, 20, 21, 22, 39, 40, 41, 53, 54}
@@ -78,6 +81,8 @@ def read_png(data: bytes) -> tuple[int, int, bytes]:
             raise ValueError(f"bad CRC in {kind.decode('latin-1')} chunk")
         pos += 12 + size
         if kind == b"IHDR":
+            if header is not None or size != 13 or idat:
+                raise ValueError("invalid PNG image header")
             header = struct.unpack(">IIBBBBB", body)
         elif kind == b"IDAT":
             idat.append(body)
@@ -92,12 +97,17 @@ def read_png(data: bytes) -> tuple[int, int, bytes]:
     if depth != 8 or color not in (2, 6) or interlace or compression or filtering:
         raise ValueError(f"unsupported PNG (depth {depth}, colour type {color}, interlace {interlace}); "
                          "only 8-bit RGB or RGBA, not interlaced, is read")
+    if width > 16384 or height > 16384:
+        raise ValueError("PNG exceeds the maximum 2D target dimensions")
     if not width or not height:
         raise ValueError("PNG has no pixels")
     n = 3 if color == 2 else 4
     stride = width * n
     try:
-        raw = zlib.decompress(b"".join(idat))
+        decoder = zlib.decompressobj()
+        raw = decoder.decompress(b"".join(idat), (stride + 1) * height + 1)
+        if not decoder.eof or decoder.unused_data:
+            raise ValueError("PNG data is incomplete or exceeds its declared size")
     except zlib.error as error:
         raise ValueError(f"bad PNG data: {error}") from None
     if len(raw) != (stride + 1) * height:
@@ -135,16 +145,23 @@ def read_png(data: bytes) -> tuple[int, int, bytes]:
     return width, height, bytes(out)
 
 
-def find_targets(folder: Path) -> dict[int, dict[int, dict]]:
+def find_targets(folder: Path, presented: bool = False) -> dict[int, dict[int, dict]]:
     frames: dict[int, dict[int, dict]] = {}
     for path in sorted(folder.iterdir()):
-        match = NAME.fullmatch(path.name)
+        match = (PRESENTED if presented else NAME).fullmatch(path.name)
         if not match:
             continue
-        frame, index, resource, w, h, fmt = match.groups()
-        frames.setdefault(int(frame), {})[int(index)] = {
-            "path": path, "frame": int(frame), "index": int(index), "resource": resource,
-            "width": int(w), "height": int(h), "format": int(fmt)}
+        if presented:
+            frame, index, resource = int(match[1]), 0, "presented"
+            width = height = fmt = None
+        else:
+            frame, index, resource = int(match[1]), int(match[2]), match[3]
+            width, height, fmt = map(int, match.groups()[3:])
+        items = frames.setdefault(frame, {})
+        if index in items:
+            raise ValueError(f"ambiguous frame {frame} target {index}: {items[index]['path'].name} and {path.name}")
+        items[index] = {"path": path, "frame": frame, "index": index, "resource": resource,
+                        "width": width, "height": height, "format": fmt}
     return frames
 
 
@@ -203,6 +220,8 @@ def analyze_target(info: dict, lines: list[str]) -> dict:
     except (OSError, ValueError) as error:
         raise ValueError(f"{info['path'].name}: {error}") from None
     result["png_size"] = [w, h]
+    if info["format"] is None:
+        result.update(width=w, height=h)
     pixels = w * h
     first = rgb[:3]
     solid = rgb == first * pixels
@@ -232,8 +251,8 @@ def analyze_target(info: dict, lines: list[str]) -> dict:
     return result
 
 
-def check(folder: Path, only: int | None) -> dict:
-    frames = find_targets(folder)
+def check(folder: Path, only: int | None, presented: bool = False) -> dict:
+    frames = find_targets(folder, presented)
     if only is not None:
         frames = {only: frames[only]} if only in frames else {}
     if not frames:
@@ -241,7 +260,7 @@ def check(folder: Path, only: int | None) -> dict:
                          + f" in {folder}")
     targets = []
     for frame, items in sorted(frames.items()):
-        lines = op_lines(folder, frame)
+        lines = [] if presented else op_lines(folder, frame)
         for index in sorted(items):
             targets.append(analyze_target(items[index], lines))
     counts = {s: sum(1 for t in targets for f in t["flags"] if f["severity"] == s) for s in RANK}
@@ -262,8 +281,9 @@ def pair_stats(a: bytes, b: bytes) -> dict:
             "psnr": None if not mse else 10 * math.log10(255 * 255 / mse)}
 
 
-def compare(first: Path, second: Path, only: int | None, psnr: float, max_diff: int) -> dict:
-    frames = [find_targets(f) for f in (first, second)]
+def compare(first: Path, second: Path, only: int | None, psnr: float, max_diff: int,
+            presented: bool = False) -> dict:
+    frames = [find_targets(f, presented) for f in (first, second)]
     shared = sorted(set(frames[0]) & set(frames[1]))
     if only is not None:
         shared = [f for f in shared if f == only]
@@ -289,6 +309,13 @@ def compare(first: Path, second: Path, only: int | None, psnr: float, max_diff: 
             except (OSError, ValueError) as error:
                 raise ValueError(str(error)) from None
             row["png_size"] = [[wa, ha], [wb, hb]]
+            if presented:
+                row.update(width=[wa, wb], height=[ha, hb], resource="presented")
+                if (wa, ha) != (wb, hb):
+                    row["status"] = "mismatch"
+                    result["findings"].append(f"frame {frame}: presented PNG {wa}x{ha} against {wb}x{hb}")
+                    result["targets"].append(row)
+                    continue
             if ta["format"] != tb["format"] or (wa, ha) != (wb, hb) or (ta["width"], ta["height"]) != (tb["width"], tb["height"]):
                 row["status"] = "mismatch"
                 result["findings"].append(
@@ -315,6 +342,7 @@ def main() -> None:
     ap.add_argument("--compare", type=Path, metavar="FOLDER", help="a second capture of the same frame")
     ap.add_argument("--psnr", type=float, default=40.0, help="compare: PSNR in dB below which a target differs")
     ap.add_argument("--max-diff", type=int, default=64, help="compare: max channel difference above which a target differs")
+    ap.add_argument("--presented", action="store_true", help="read Neo's final frame-N.png captures only")
     ap.add_argument("--all", action="store_true", help="list unflagged targets too")
     ap.add_argument("--json", action="store_true", help="include every target")
     args = ap.parse_args()
@@ -322,8 +350,8 @@ def main() -> None:
         if folder is not None and not folder.is_dir():
             ap.error(f"not a folder: {folder}")
     try:
-        result = (compare(args.folder, args.compare, args.frame, args.psnr, args.max_diff)
-                  if args.compare else check(args.folder, args.frame))
+        result = (compare(args.folder, args.compare, args.frame, args.psnr, args.max_diff, args.presented)
+                  if args.compare else check(args.folder, args.frame, args.presented))
     except (OSError, ValueError) as error:
         ap.error(str(error))
     if args.json:
@@ -334,13 +362,13 @@ def main() -> None:
             print(f"finding: {text}")
         first = result["first_divergence"]
         print("first divergence: " + (f"frame {first['frame']} target {first['index']:02}" if first else "none"))
-        print(" index   max   mean    psnr   status")
+        print(" frame  index   max   mean    psnr   status")
         for row in result["targets"]:
             if "max_diff" not in row:
-                print(f"{row['index']:6}                        {row['status']}")
+                print(f"{row['frame']:6} {row['index']:6}                        {row['status']}")
                 continue
             psnr = "inf" if row["psnr"] is None else f"{row['psnr']:.1f}"
-            print(f"{row['index']:6} {row['max_diff']:5} {row['mean_diff']:6.2f} {psnr:>7}   {row['status']}")
+            print(f"{row['frame']:6} {row['index']:6} {row['max_diff']:5} {row['mean_diff']:6.2f} {psnr:>7}   {row['status']}")
         return
     counts = result["counts"]
     print(f"{len(result['targets'])} targets   {counts['error']} errors   {counts['warn']} warnings   {counts['info']} info")
@@ -350,6 +378,8 @@ def main() -> None:
         if not t["flags"] and not args.all:
             continue
         name = f"frame {t['frame']} target {t['index']:02} {t['width']}x{t['height']} f{t['format']}"
+        if args.presented:
+            name = f"frame {t['frame']} presented {t['width']}x{t['height']}"
         op = f"   [{t['label']['first_op']}]" if t["label"] else ""
         if not t["flags"]:
             print(f"ok     {name}{op}")

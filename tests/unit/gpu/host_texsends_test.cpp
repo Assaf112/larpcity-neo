@@ -225,6 +225,39 @@ void with_stand_ins(F&& body) {
 
 }  // namespace
 
+TEST(gpu_host_texsends_large_mip_copy_round_trip) {
+  g_no_list = false;
+  for (const usize count : {2u, 32u, 33u, 65u, 513u}) {
+    with_stand_ins([count](ho::Host& host) {
+      std::vector<std::string> names(count);
+      std::vector<FakeHosted> items(count);
+      std::vector<std::string> expected{"graphics_send 2"};
+      for (usize i = 0; i < count; ++i) {
+        names[i] = std::to_string(i);
+        items[i] = {&names[i], true, 0xc0};
+      }
+      for (usize i = 0; i < count; ++i) {
+        const usize j = (i + 1) % count;
+        mips::Op copy;
+        copy.kind = mips::Op::Kind::Copy;
+        copy.from = hosted(items[i]);
+        copy.into = hosted(items[j]);
+        copy.subresources = {{0, 1}};
+        g_ops.push_back(std::move(copy));
+        expected.push_back(std::format("barriers L1 {}:{}>800 {}:{}>400", i, i == 0 ? "c0" : "400", j,
+                                       j == 0 ? "800" : "c0"));
+        expected.push_back(std::format("copy L1 {}[1] <- {}[0]", j, i));
+      }
+      std::string rest = "barriers L1 0:400>c0";
+      for (usize i = 1; i < count; ++i) rest += std::format(" {}:800>c0", i);
+      expected.push_back(std::move(rest));
+      expected.push_back("execute G L1");
+      ho::mips_send(host, 4);
+      CK(g_said == expected);
+    });
+  }
+}
+
 TEST(gpu_host_texsends_mips_one_list) {
   g_no_list = false;
   g_h1.ready = false;

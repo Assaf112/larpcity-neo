@@ -1,6 +1,7 @@
 // host.rs's texture sends ahead of a submission (gpu-host-15b2; host.rs 8530-8900, 8925-8940). See host_texsends.h.
 #include "larp/gpu/host_texsends.h"
 
+#include <algorithm>
 #include <format>
 #include <mutex>
 #include <set>
@@ -253,15 +254,28 @@ void mips_send(Host& host, u64 number) {
     u32 state;
   };
   std::vector<Seen> seen;
+  // Keep first-use order for the final barriers and drained callbacks. Large
+  // submissions otherwise rescan every prior texture for each end of a copy.
+  constexpr usize kLinearLimit = 32;
+  FlatMap<const texevents::Hosted*, usize> positions;
   // (A texture the host had no memory for has no copy and no state.)
-  auto find = [&seen](const HostedRef& hosted) -> std::optional<usize> {
+  auto find = [&](const HostedRef& hosted) -> std::optional<usize> {
     if (!hosted) return std::nullopt;
-    for (usize i = 0; i < seen.size(); ++i) {
-      if (seen[i].hosted.get() == hosted.get()) return i;
+    if (positions.empty()) {
+      for (usize i = 0; i < seen.size(); ++i) {
+        if (seen[i].hosted.get() == hosted.get()) return i;
+      }
+    } else if (const auto* index = positions.find(hosted.get())) {
+      return *index;
     }
     ID3D12Resource* const texture = t().hosted_texture(hosted);
     if (texture == nullptr) return std::nullopt;
     const u32 state = t().hosted_ready(hosted) ? t().hosted_rest(hosted) : kCopyDest;
+    if (seen.size() == kLinearLimit) {
+      positions.reserve(std::clamp<usize>(ops.size(), kLinearLimit + 1, 512));
+      for (usize i = 0; i < seen.size(); ++i) positions.try_emplace(seen[i].hosted.get(), i);
+    }
+    if (!positions.empty()) positions.try_emplace(hosted.get(), seen.size());
     seen.push_back(Seen{hosted, texture, state});
     return seen.size() - 1;
   };
@@ -285,7 +299,9 @@ void mips_send(Host& host, u64 number) {
   auto sent = [&]() -> std::expected<void, WinError> {
     std::vector<Transition> barriers;
     auto flush = [&] {
-      if (!barriers.empty()) t().transitions(list.get(), std::exchange(barriers, {}));
+      if (barriers.empty()) return;
+      t().transitions(list.get(), barriers);
+      barriers.clear();
     };
     for (const mips::Op& op : ops) {
       switch (op.kind) {

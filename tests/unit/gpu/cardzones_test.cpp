@@ -221,6 +221,58 @@ TEST(gpu_cardzones_detailed_gap_report_separates_waits_from_work) {
                       "send time unknown 0.2000");
 }
 
+TEST(gpu_cardzones_landing_while_reporting_keeps_samples_together) {
+  static std::string log;
+  static bool inject;
+  cz::CardzonesCalls c;
+  c.env = [](const char*) -> std::optional<std::string> { return "passes"; };
+  c.queue_clock = [](usize) -> std::optional<std::pair<u64, u64>> {
+    return std::pair<u64, u64>{0, 1000000};
+  };
+  c.info = [](std::string_view line) {
+    log.append(line).append("\n");
+    if (inject && line.starts_with("GPU totals graphics")) {
+      // Place the next landing precisely after the snapshot. Logging must run
+      // without the producer lock and the new probe belongs to the next report.
+      inject = false;
+      const std::array<cz::Mark, 1> next{{{nullptr, "compute next"}}};
+      const std::array<u64, 3> ticks{500, 600, 700};
+      cz::landed_sums(0, next, ticks, 2, true, {2, 400, 0});
+    }
+  };
+  cz::set_cardzones_calls(c);
+  cz::detail::forget_env();
+  inject = false;
+  cz::report();
+  cz::detail::reset_spans(0);
+  log.clear();
+  const std::array<cz::Mark, 1> first{{{nullptr, "compute first"}}};
+  const std::array<u64, 2> ticks{100, 200};
+  cz::landed_sums(0, first, ticks, 2, false, {1, 50, 0});
+  cz::frame();
+  inject = true;
+  cz::report();
+  const auto before = log;
+  log.clear();
+  cz::frame();
+  cz::report();
+  const auto after = log;
+  log.clear();
+  cz::report();
+  cz::detail::reset_spans(0);
+  cz::set_cardzones_calls({});
+  cz::detail::forget_env();
+  CK(before.find("compute first") != std::string::npos);
+  CK(before.find("read-backs") == std::string::npos);
+  CK(before.find("compute next") == std::string::npos);
+  CK(after.find("compute next") != std::string::npos);
+  CK(after.find("read-backs") != std::string::npos);
+  CK(after.find("between lists 0.3000; same submission 0.0000; not yet sent 0.2000; sent but not begun 0.1000") !=
+     std::string::npos);
+  CK(log.find("GPU gaps ") == std::string::npos);
+  CK(log.find("read-backs") == std::string::npos);
+}
+
 TEST(gpu_cardzones_passes_keep_all_rows_including_delimiters_and_split_chunks) {
   static std::vector<std::string> lines;
   cz::CardzonesCalls c;

@@ -33,6 +33,20 @@ TEST(hier_bitset_set_range_rejects_out_of_bounds_ranges) {
   CHECK(b.count() == 0);
 }
 
+TEST(hier_bitset_cross_level_ranges_and_empty_resize) {
+  HierBitset b(4097);
+  b.set_range(63, 4034);
+  CHECK(b.count() == 4034);
+  CHECK(b.next(0) == 63 && b.next(4096) == 4096);
+  b.set_range(0, std::numeric_limits<usize>::max());
+  CHECK(!b.test(0) && b.count() == 4034);
+  b.resize(0);
+  b.set_range(0, 0);
+  CHECK(!b.any() && b.count() == 0);
+  b.resize(65);
+  CHECK(!b.any() && b.next(0) == 65);
+}
+
 TEST(hier_bitset_matches_std_set) {
   for (usize size : {1u, 63u, 64u, 65u, 4096u, 262144u, 300001u}) {
     HierBitset b(size);

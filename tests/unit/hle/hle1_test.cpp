@@ -340,7 +340,7 @@ TEST(hle1_runtime_main_image_and_title) {
   CHECK(t.store_id == "9ABC&D");
   CHECK(t.storage_bytes == (larp::u64{64} << 20));
   CHECK(t.storage.empty());
-  CHECK(runtime::Title::from_manifest("<Game><TitleId>0x12</TitleId></Game>").id == 0);
+  CHECK(runtime::Title::from_manifest("<Game><TitleId>not hex</TitleId></Game>").id == 0);
   CHECK(runtime::Title::from_manifest("not xml") == runtime::Title{});
 
   runtime::Title placed;
@@ -791,4 +791,36 @@ TEST(hle1_perf_switch_values) {
   CHECK(!hle::perfsw::sound_threads.by_default());
   CHECK(!hle::perfsw::dstorage_store_zlib.by_default());
   CHECK(!hle::perfsw::residency_by_card.by_default());
+}
+
+// larp-hle runtime.rs `title_id_tests` (upstream #4222): a TitleId spelled with
+// a 0x prefix or with spaces inside it is the id it names, not 0.
+TEST(hle1_a_prefixed_or_spaced_title_id_is_the_id_it_names) {
+  namespace runtime = hle::runtime;
+  const auto id = [](std::string_view body) {
+    return runtime::Title::from_manifest("<Game><TitleId>" + std::string(body) + "</TitleId></Game>").id;
+  };
+  CHECK(id("0x00001234") == 0x1234);
+  CHECK(id("0x0000 1234") == 0x1234);
+  CHECK(id("0X00001234") == 0x1234);
+  CHECK(id("00001234") == 0x1234);
+  CHECK(id("not hex") == 0);
+}
+
+// larp-hle runtime.rs `tests` (upstream #3327): SizeMB times 1 MiB saturates
+// to the largest MiB-aligned u64 instead of wrapping.
+TEST(hle1_manifest_storage_mb_saturates_instead_of_wrapping) {
+  namespace runtime = hle::runtime;
+  constexpr larp::u64 kMaxAligned = 18'446'744'073'708'503'040ull;
+  const auto bytes = [](std::string_view mb) {
+    return runtime::Title::from_manifest("<Game><PersistentLocalStorage><SizeMB>" + std::string(mb) +
+                                         "</SizeMB></PersistentLocalStorage></Game>")
+        .storage_bytes;
+  };
+  CHECK(bytes("2048") == larp::u64{2048} * (larp::u64{1} << 20));
+  CHECK(runtime::Title::from_manifest("<Game></Game>").storage_bytes == 0);
+  CHECK(bytes("17592186044415") == kMaxAligned);
+  CHECK(bytes("17592186044416") == kMaxAligned);
+  CHECK(bytes("17592186044417") == kMaxAligned);
+  CHECK(bytes("18446744073709551615") == kMaxAligned);
 }

@@ -936,6 +936,8 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/app/hooks_test.cpp apps/larp/hooks.cpp apps/larp/pieces.cpp apps/larp/copyback.cpp)
   # `larp inspect` on made images.
   target_sources(larp_unit PRIVATE tests/unit/apps/inspect_test.cpp apps/larp/inspect.cpp)
+  # neo_shader_dump fails when a native program's GFX10 code does not decode.
+  target_sources(larp_unit PRIVATE tests/unit/apps/neo_shader_dump_test.cpp)
   # apps/larp mips, subrender and heap_events (a stand-in layer in the tests).
   target_sources(larp_unit PRIVATE tests/unit/apps/title_hooks_test.cpp tests/unit/apps/heap_events_test.cpp
     apps/larp/mips.cpp apps/larp/subrender.cpp apps/larp/subrender_thunks.asm apps/larp/heap_events.cpp)
@@ -991,6 +993,9 @@ if(LARP_TESTS)
 
   add_executable(pe_inspect tools/pe_inspect.cpp)
   target_link_libraries(pe_inspect PRIVATE larp_pe)
+
+  add_executable(neo_shader_dump tools/neo_shader_dump.cpp)
+  target_link_libraries(neo_shader_dump PRIVATE larp_shader)
 
   # The refdiff tests below run cmake/RefdiffGolden.cmake, which splits ARGS at spaces as a command line: a
   # path of the source tree in ARGS is written in quotes, so a checkout at a path with a space in it is one

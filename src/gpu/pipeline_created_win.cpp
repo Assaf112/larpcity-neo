@@ -475,12 +475,21 @@ std::string format_hot_entries(std::span<const HotEntry> entries) {
 
 // Merges pending hot-wait deltas with the existing hot-pipelines.txt on disk,
 // bounds to kHotMaxEntries by total wait, and rewrites the file atomically.
-std::expected<void, std::string> save_hot(const Path& dir, std::span<const HotEntry> delta) {
+// With `age` (the run's first hot save) the stored totals are halved first, so
+// a hot list ages once a run however many times the run saves it.
+std::expected<void, std::string> save_hot(const Path& dir, std::span<const HotEntry> delta, bool age) {
   const Path path = dir / kHotFile;
   const auto existing = read_or_empty(path);
   if (!existing) return std::unexpected(existing.error());
   std::vector<HotEntry> merged =
       parse_hot_text({reinterpret_cast<const char*>(existing->data()), existing->size()}, kHotMaxEntries);
+  if (age) {
+    for (HotEntry& e : merged) {
+      e.total_wait_ms /= 2;
+      e.count /= 2;
+    }
+  }
+  std::erase_if(merged, [](const HotEntry& e) { return e.total_wait_ms == 0 && e.count == 0; });
   std::unordered_map<std::string, std::pair<u64, u64>> combined;
   combined.reserve(merged.size() + delta.size());
   for (const HotEntry& e : merged) {
@@ -659,6 +668,8 @@ struct Catalog {
   // Held over the writes: one save at a time.
   std::mutex disk_mu;
   std::optional<Disk> disk;
+  // Under disk_mu: whether this run's saves have aged the hot list yet.
+  bool hot_aged = false;
 };
 }  // namespace detail
 
@@ -777,10 +788,11 @@ std::optional<std::expected<Saved, std::string>> save_to(const Path& dir, detail
     for (auto& key : fresh_drawn) disk.drawn.insert(std::move(key));
   }
   if (!fresh_hot.empty()) {
-    if (auto written = save_hot(dir, fresh_hot); !written) {
+    if (auto written = save_hot(dir, fresh_hot, !s.hot_aged); !written) {
       put_back({}, {}, {}, {}, std::move(fresh_hot));
       return std::unexpected(std::move(written.error()));
     }
+    s.hot_aged = true;
   }
   return Saved{count, disk.keys.size()};
 }

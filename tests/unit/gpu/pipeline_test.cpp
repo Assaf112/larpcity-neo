@@ -2842,7 +2842,7 @@ TEST(gpu_pipeline_hot_list_save_load_round_trip_and_malformed_lines) {
   CHECK((loaded[0] == cr::HotEntry{b, 2100, 1}));
   CHECK((loaded[1] == cr::HotEntry{a, 2000, 2}));
 
-  // A second save from a fresh catalog merges with the existing disk file.
+  // A second save from a fresh catalog ages the stored totals and merges the deltas.
   const auto next = cr::detail::make_catalog();
   cr::detail::note_hot_in(*next, a, 500);
   cr::detail::note_hot_in(*next, c, 900);
@@ -2850,8 +2850,8 @@ TEST(gpu_pipeline_hot_list_save_load_round_trip_and_malformed_lines) {
   REQUIRE(merged.has_value() && merged->has_value());
   const auto reloaded = cr::detail::read_hot(dir);
   REQUIRE(reloaded.size() == 3);
-  CHECK((reloaded[0] == cr::HotEntry{a, 2500, 3}));
-  CHECK((reloaded[1] == cr::HotEntry{b, 2100, 1}));
+  CHECK((reloaded[0] == cr::HotEntry{a, 1500, 2}));
+  CHECK((reloaded[1] == cr::HotEntry{b, 1050, 0}));
   CHECK((reloaded[2] == cr::HotEntry{c, 900, 1}));
 
   // Malformed lines are skipped individually without dropping valid entries.
@@ -2874,6 +2874,47 @@ TEST(gpu_pipeline_hot_list_save_load_round_trip_and_malformed_lines) {
   CHECK((parsed[1] == cr::HotEntry{c, 700, 1}));
   CHECK((parsed[2] == cr::HotEntry{d, 0, 1}));
   CHECK(cr::detail::parse_hot(cr::detail::format_hot(parsed)) == parsed);
+  drop_scratch();
+}
+
+TEST(gpu_pipeline_hot_list_ages_and_drops_zero_entries) {
+  const std::string a(32, 'a'), b(32, 'b'), c(32, 'c');
+  const Path dir = scratch("hot-aging");
+  const auto first = cr::detail::make_catalog();
+  cr::detail::note_hot_in(*first, a, 1000, 2);
+  cr::detail::note_hot_in(*first, b, 3, 1);
+  const auto saved = cr::detail::save_in(*first, dir);
+  REQUIRE(saved.has_value() && saved->has_value());
+  REQUIRE(cr::detail::read_hot(dir).size() == 2);
+
+  // Halving is integer division and new waits are added after the aging.
+  const auto second = cr::detail::make_catalog();
+  cr::detail::note_hot_in(*second, a, 100, 1);
+  const auto aged = cr::detail::save_in(*second, dir);
+  REQUIRE(aged.has_value() && aged->has_value());
+  const auto after_second = cr::detail::read_hot(dir);
+  REQUIRE(after_second.size() == 2);
+  CHECK((after_second[0] == cr::HotEntry{a, 600, 2}));
+  CHECK((after_second[1] == cr::HotEntry{b, 1, 0}));
+
+  // Totals that reach zero are dropped, leaving room for a new entry.
+  const auto third = cr::detail::make_catalog();
+  cr::detail::note_hot_in(*third, c, 500, 1);
+  const auto dropped = cr::detail::save_in(*third, dir);
+  REQUIRE(dropped.has_value() && dropped->has_value());
+  const auto after_third = cr::detail::read_hot(dir);
+  REQUIRE(after_third.size() == 2);
+  CHECK((after_third[0] == cr::HotEntry{c, 500, 1}));
+  CHECK((after_third[1] == cr::HotEntry{a, 300, 1}));
+
+  // A run's later saves add to the list without aging it again.
+  cr::detail::note_hot_in(*third, c, 10, 1);
+  const auto again = cr::detail::save_in(*third, dir);
+  REQUIRE(again.has_value() && again->has_value());
+  const auto after_again = cr::detail::read_hot(dir);
+  REQUIRE(after_again.size() == 2);
+  CHECK((after_again[0] == cr::HotEntry{c, 510, 2}));
+  CHECK((after_again[1] == cr::HotEntry{a, 300, 1}));
   drop_scratch();
 }
 
@@ -2907,8 +2948,9 @@ TEST(gpu_pipeline_hot_list_queue_priority_and_switch) {
   CHECK(queue.pop(0) == g2);
   CHECK(queue.pop(0) == nullptr);
 
-  // LARP_PIPELINE_HOT switch: unset/1 on, 0/off/false/no off.
-  CHECK(d::parse_hot_pipelines(std::nullopt));
-  for (const std::string_view on : {"", "1", " 1 ", "on", "true", "yes"}) CHECK(d::parse_hot_pipelines(on));
-  for (const std::string_view off : {"0", " 0 ", "off", "FALSE", " no "}) CHECK(!d::parse_hot_pipelines(off));
+  // LARP_PIPELINE_HOT switch: off by default, on only for 1 or on.
+  CHECK(!d::parse_hot_pipelines(std::nullopt));
+  for (const std::string_view on : {"1", " 1 ", "on", " ON "}) CHECK(d::parse_hot_pipelines(on));
+  for (const std::string_view off : {"", "0", " 0 ", "off", "FALSE", " no ", "true", "yes", "2"})
+    CHECK(!d::parse_hot_pipelines(off));
 }

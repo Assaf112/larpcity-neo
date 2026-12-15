@@ -745,12 +745,10 @@ struct Noted {
 };
 
 // Records a wait of `waited` for `p` on the hot list when it was long in play.
-void note_long_wait(const Pending& p, Duration waited) {
-  if (detail::long_in_play(waited, holding_input())) {
-    if (hot_pipelines_enabled()) {
-      if (hot_keys().contains(p.key())) g_hot_waits.fetch_add(1, kRelaxed);
-      created::note_hot(p.key(), millis(waited));
-    }
+void record_long_wait(const Pending& p, Duration waited) {
+  if (detail::long_in_play(waited, holding_input()) && hot_pipelines_enabled()) {
+    if (hot_keys().contains(p.key())) g_hot_waits.fetch_add(1, kRelaxed);
+    created::note_hot(p.key(), millis(waited));
   }
 }
 
@@ -805,7 +803,6 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
   const Duration waited = since(started);
   g_blocked_us.fetch_add(static_cast<u64>(waited.count() / 1000), kRelaxed);
   if (detail::long_in_play(waited, holding_input())) {
-    note_long_wait(*p, waited);
     // A transition can spend many seconds making cached pipelines without
     // another submission sweep. Queue pending draw history on the existing
     // writer, after releasing the completion lock. Never write it inline.
@@ -931,7 +928,6 @@ void wait_lasting(const std::shared_ptr<Pending>& p, u64 frame) {
     if (s.lasting_frame == frame) s.lasting_spent = less(s.lasting_spent, left - waited);
     if (s.bank) s.bank->first = std::min(s.bank->first + (left - waited), bank_most);
   }
-  note_long_wait(*p, whole);
   const bool kept = p->made.get() != nullptr;
   static std::once_flag once;
   std::call_once(once, [&] {
@@ -950,7 +946,7 @@ void wait_lasting(const std::shared_ptr<Pending>& p, u64 frame) {
 // five recording threads began its first wait of a frame with nothing counted
 // yet and waited the whole half second.
 template <class F>
-Duration run_with_frame_budget(std::mutex& mu, std::pair<u64, Duration>& spent, Duration budget, u64 frame, F&& f) {
+void run_with_frame_budget(std::mutex& mu, std::pair<u64, Duration>& spent, Duration budget, u64 frame, F&& f) {
   Duration left;
   {
     std::lock_guard lock(mu);
@@ -958,7 +954,7 @@ Duration run_with_frame_budget(std::mutex& mu, std::pair<u64, Duration>& spent, 
     left = less(budget, spent.second);
     spent.second += left;
   }
-  if (left == Duration::zero()) return Duration::zero();
+  if (left == Duration::zero()) return;
   const auto started = Clock::now();
   f(left);
   const Duration whole = since(started);
@@ -967,23 +963,20 @@ Duration run_with_frame_budget(std::mutex& mu, std::pair<u64, Duration>& spent, 
   std::lock_guard lock(mu);
   // A frame that began meanwhile has its own budget.
   if (spent.first == frame) spent.second = less(spent.second, left - waited);
-  return whole;
 }
 
 // Waits for `p` while frame `frame` has budget left (kWaitBudgetMs).
 void wait(Pending& p, u64 frame) {
   LARP_ZONE("pipeline: wait in the frame's budget");
   State& s = state();
-  const auto block = [&](Duration left) {
+  run_with_frame_budget(s.spent_mu, s.spent, milliseconds(kWaitBudgetMs), frame, [&](Duration left) {
     // (A graphics pipeline takes a driver well under the budget mostly; one
     // made here can take longer, and the frame's budget is spent then.)
     if (!p.computes() && claim(p))
       make_here(p);
     else
       until_made(p, left);
-  };
-  const Duration waited = run_with_frame_budget(s.spent_mu, s.spent, milliseconds(kWaitBudgetMs), frame, block);
-  note_long_wait(p, waited);
+  });
 }
 
 // Waits up to `budget` per title frame (shared across all threads) for a
@@ -991,9 +984,7 @@ void wait(Pending& p, u64 frame) {
 void wait_budgeted(const Pending& p, u64 frame, Duration budget) {
   LARP_ZONE("pipeline: budgeted worker wait");
   State& s = state();
-  const Duration waited =
-      run_with_frame_budget(s.budgeted_mu, s.budgeted, budget, frame, [&](Duration left) { until_made(p, left); });
-  note_long_wait(p, waited);
+  run_with_frame_budget(s.budgeted_mu, s.budgeted, budget, frame, [&](Duration left) { until_made(p, left); });
 }
 
 std::shared_ptr<Pending> next(usize worker, usize rank) {
@@ -1459,6 +1450,8 @@ struct ReadyCalls {
   void note_drawn(const std::string& key) const { created::note_drawn(key); }
   void first_ask(const std::string& key, bool made) const { ahead::first_ask(key, made); }
   void start(const std::shared_ptr<Pending>& p) const { make::start(p, kRequested); }
+  Clock::time_point now() const { return Clock::now(); }
+  void note_long_wait(const std::shared_ptr<Pending>& p, Duration waited) const { record_long_wait(*p, waited); }
   std::optional<milliseconds> wait_budget() const { return pipeline_wait_budget(); }
   bool quad_variant_waits() const { return make::quad_variant_waits(); }
   detail::MissPolicy miss_policy() const { return detail::native_miss_policy(make::async_pipelines_opt_in()); }
@@ -2154,9 +2147,9 @@ bool parse_keep_drawn_pipelines(std::optional<std::string_view> value) {
 }
 
 bool parse_hot_pipelines(std::optional<std::string_view> value) {
-  if (!value) return true;
+  if (!value) return false;
   const std::string v = lower(trim(*value));
-  return !(v == "0" || v == "off" || v == "false" || v == "no");
+  return v == "1" || v == "on";
 }
 
 bool mark_world_load(Pending& p, std::atomic<u64>& marked, const std::atomic<bool>& commit_low, void (*refresh)()) {

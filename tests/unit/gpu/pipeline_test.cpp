@@ -2781,3 +2781,134 @@ TEST(gpu_pipeline_store_access) {
   CHECK((classify({buffer, malformed}) == Access{true, true, true}));
   CHECK((classify({}) == Access{true, true, true}));
 }
+
+TEST(gpu_pipeline_hot_list_recording_and_bounding) {
+  const auto key = [](usize i) {
+    const std::string digits = std::to_string(i);
+    return std::string(32 - digits.size(), '0') + digits;
+  };
+  std::vector<cr::HotEntry> entries;
+  CHECK(!cr::detail::record_hot(entries, "too-short", 500));
+  CHECK(!cr::detail::record_hot(entries, std::string(32, 'g'), 500));
+  CHECK(entries.empty());
+
+  // Accumulates wait time and count, normalizing upper-case hex keys.
+  const std::string upper_a(32, 'A');
+  const std::string lower_a(32, 'a');
+  const std::string lower_b(32, 'b');
+  CHECK(cr::detail::record_hot(entries, upper_a, 400));
+  CHECK(cr::detail::record_hot(entries, lower_a, 600));
+  CHECK(cr::detail::record_hot(entries, lower_b, 1500));
+  REQUIRE(entries.size() == 2);
+  CHECK((entries[0] == cr::HotEntry{lower_b, 1500, 1}));
+  CHECK((entries[1] == cr::HotEntry{lower_a, 1000, 2}));
+
+  // Bounded to the top N entries by total wait time; tie-breaks by count then key.
+  entries.clear();
+  for (usize i = 0; i < 600; ++i) CHECK(cr::detail::record_hot(entries, key(i), 300 + i));
+  REQUIRE(entries.size() == cr::kHotMaxEntries);
+  CHECK((entries.front() == cr::HotEntry{key(599), 899, 1}));
+  CHECK((entries.back() == cr::HotEntry{key(600 - cr::kHotMaxEntries), 300 + (600 - cr::kHotMaxEntries), 1}));
+
+  // A small cap drops lower-wait entries and promotes an existing entry when it waits again.
+  std::vector<cr::HotEntry> capped;
+  for (usize i = 1; i <= 4; ++i) CHECK(cr::detail::record_hot(capped, key(i), i * 500, 1, 3));
+  REQUIRE(capped.size() == 3);
+  CHECK(capped[0].key == key(4) && capped[1].key == key(3) && capped[2].key == key(2));
+  CHECK(cr::detail::record_hot(capped, key(2), 1500, 1, 3));
+  CHECK((capped[0] == cr::HotEntry{key(2), 2500, 2}));
+  // A lower-wait newcomer does not displace the current top 3.
+  CHECK(cr::detail::record_hot(capped, key(9), 100, 1, 3));
+  REQUIRE(capped.size() == 3);
+  CHECK(capped[0].key == key(2) && capped[1].key == key(4) && capped[2].key == key(3));
+}
+
+TEST(gpu_pipeline_hot_list_save_load_round_trip_and_malformed_lines) {
+  const std::string a(32, 'a'), b(32, 'b'), c(32, 'c'), d(32, 'd');
+  const Path dir = scratch("hot-list");
+  const auto catalog = cr::detail::make_catalog();
+  cr::detail::note_hot_in(*catalog, a, 1200);
+  cr::detail::note_hot_in(*catalog, b, 2100);
+  cr::detail::note_hot_in(*catalog, a, 800);
+  const auto saved = cr::detail::save_in(*catalog, dir);
+  REQUIRE(saved.has_value() && saved->has_value());
+  // Atomic save leaves only hot-pipelines.txt with no stray temp files.
+  CHECK(std::distance(fs::directory_iterator(dir), fs::directory_iterator()) == 1);
+  CHECK(read_text(dir / cr::kHotFile) == b + " 2100 1\n" + a + " 2000 2\n");
+  CHECK(!cr::detail::save_in(*catalog, dir).has_value());
+
+  const auto loaded = cr::detail::read_hot(dir);
+  REQUIRE(loaded.size() == 2);
+  CHECK((loaded[0] == cr::HotEntry{b, 2100, 1}));
+  CHECK((loaded[1] == cr::HotEntry{a, 2000, 2}));
+
+  // A second save from a fresh catalog merges with the existing disk file.
+  const auto next = cr::detail::make_catalog();
+  cr::detail::note_hot_in(*next, a, 500);
+  cr::detail::note_hot_in(*next, c, 900);
+  const auto merged = cr::detail::save_in(*next, dir);
+  REQUIRE(merged.has_value() && merged->has_value());
+  const auto reloaded = cr::detail::read_hot(dir);
+  REQUIRE(reloaded.size() == 3);
+  CHECK((reloaded[0] == cr::HotEntry{a, 2500, 3}));
+  CHECK((reloaded[1] == cr::HotEntry{b, 2100, 1}));
+  CHECK((reloaded[2] == cr::HotEntry{c, 900, 1}));
+
+  // Malformed lines are skipped individually without dropping valid entries.
+  const std::string mixed =
+      "\xEF\xBB\xBF# shared hot list\r\n"
+      "\r\n" +
+      a + " 1800 2\r\n"
+      "not-a-valid-key 999 1\n" +
+      b + " bad-wait 1\n" +
+      b + " 500\n" +
+      b + " 500 1 extra\n" +
+      b + " -10 1\n" +
+      std::string(32, 'C') + " 700 1 # inline comment\n" +
+      d + "\n" +
+      a + " 200 1\n";
+  write_text(dir / cr::kHotFile, mixed);
+  const auto parsed = cr::detail::read_hot(dir);
+  REQUIRE(parsed.size() == 3);
+  CHECK((parsed[0] == cr::HotEntry{a, 2000, 3}));
+  CHECK((parsed[1] == cr::HotEntry{c, 700, 1}));
+  CHECK((parsed[2] == cr::HotEntry{d, 0, 1}));
+  CHECK(cr::detail::parse_hot(cr::detail::format_hot(parsed)) == parsed);
+  drop_scratch();
+}
+
+TEST(gpu_pipeline_hot_list_queue_priority_and_switch) {
+  using namespace pl::make;
+  namespace d = pl::make::detail;
+  // Listed hot pipelines pop ahead of ordinary compute and graphics pipelines,
+  // while active draw/dispatch requests still go first.
+  d::Queue queue;
+  const auto g1 = pending("vertex", "hot-test-g1"), c1 = pending("compute", "hot-test-c1"),
+             h1 = pending("vertex", "hot-test-h1"), h2 = pending("pixel", "hot-test-h2"),
+             g2 = pending("vertex", "hot-test-g2"), r1 = pending("pixel", "hot-test-r1");
+  CHECK(queue.push(g1, kQueued) == std::optional(true));
+  CHECK(queue.push(c1, kQueued) == std::optional(true));
+  CHECK(queue.push(h1, kQueued, true) == std::optional(true));
+  CHECK(queue.push(g2, kQueued) == std::optional(true));
+  CHECK(queue.push(h2, kQueued, true) == std::optional(true));
+  CHECK(queue.push(r1, kRequested) == std::optional(true));
+  // Duplicate push is ignored.
+  CHECK(queue.push(h1, kQueued, true) == std::nullopt);
+  // Under AMD low-commit warmup throttling, requested_only workers leave hot_queued alone.
+  CHECK(queue.pop(0, true) == r1);
+  CHECK(queue.pop(1, true) == nullptr);
+  // Promoting a hot-queued entry to kRequested drains it before other hot entries,
+  // and its stale slot in hot_queued is skipped.
+  CHECK(queue.push(h2, kRequested) == std::optional(false));
+  CHECK(queue.pop(0) == h2);
+  CHECK(queue.pop(0) == h1);
+  CHECK(queue.pop(0) == c1);
+  CHECK(queue.pop(0) == g1);
+  CHECK(queue.pop(0) == g2);
+  CHECK(queue.pop(0) == nullptr);
+
+  // LARP_PIPELINE_HOT switch: unset/1 on, 0/off/false/no off.
+  CHECK(d::parse_hot_pipelines(std::nullopt));
+  for (const std::string_view on : {"", "1", " 1 ", "on", "true", "yes"}) CHECK(d::parse_hot_pipelines(on));
+  for (const std::string_view off : {"0", " 0 ", "off", "FALSE", " no "}) CHECK(!d::parse_hot_pipelines(off));
+}

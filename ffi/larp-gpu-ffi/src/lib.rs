@@ -300,7 +300,7 @@ mod d3d12x_exports_tests {
 
     #[test]
     fn fills_export_table() {
-        let mut exports = std::mem::MaybeUninit::uninit();
+        let mut exports = std::mem::MaybeUninit::<super::D3d12xExports>::zeroed();
         unsafe { super::larp_rs_d3d12x_exports(exports.as_mut_ptr()) };
         let exports = unsafe { exports.assume_init() };
         assert!(exports.configure_virtual_memory != 0);

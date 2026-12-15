@@ -10,6 +10,7 @@
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/descriptor_stage.h"
 #include "larp/gpu/frame.h"
+#include "larp/gpu/host_list.h"
 #include "larp/gpu/host_report.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/perf_flags.h"
@@ -60,7 +61,7 @@ struct HeapReal {
 
   u64 list_id() const {
     const auto f = draw_hooks().host_list_id;
-    return f != nullptr ? f(list) : 0;
+    return f != nullptr ? list::draw_query<list::draw_id>(f, list) : 0;
   }
   // HostList::first_use (none filled: every use is the first).
   bool first_use(usize key) const {

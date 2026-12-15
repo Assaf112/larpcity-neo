@@ -86,6 +86,44 @@ TEST(gpu_draw_host_words) {
   CK(!s.structure_view_address(true, 0, 0));
 }
 
+// State::host_word_fast answers the kinds every translated shader carries
+// inline and hands the rest to host_word: the same word for every kind.
+TEST(gpu_draw_host_word_fast_matches_host_word) {
+  hooks();
+  dr::State s;
+  s.quad_bits = 0xa5;
+  s.graphics = {dr::RootTable{0x1000}, dr::RootConstants{{1, 2}}};
+  s.compute = {dr::RootTable{0x2000}};
+  const dr::MemoryReady ready{0, 0, 77};
+  int compared = 0;
+  for (u32 kind = 0xfe; kind <= 0x10c; ++kind) {
+    for (const bool cs : {false, true}) {
+      for (const dr::MemoryReady* memory : {static_cast<const dr::MemoryReady*>(nullptr), &ready}) {
+        for (u8 slot = 0; slot < 2; ++slot) {
+          for (u32 dword = 0; dword < 3; ++dword) {
+            const u32 fast = s.host_word_fast(cs, kind, slot, dword, memory);
+            const u32 slow = s.host_word(cs, kind, slot, dword, memory);
+            CHECK(fast == slow);
+            ++compared;
+          }
+        }
+      }
+    }
+  }
+  CK(compared == 15 * 2 * 2 * 2 * 3);
+  // The inline answers themselves.
+  CK(s.host_word_fast(false, em::shader::kUserZero, 0, 0, nullptr) == 0);
+  CK(s.host_word_fast(false, em::shader::kUserGroupBase, 0, 0, nullptr) == 0);
+  CK(s.host_word_fast(false, em::sites::kUserRtas, 0, 0, nullptr) == 0);
+  CK(s.host_word_fast(false, em::sites::kUserRtas + em::sites::kRtasViews - 1, 0, 0, nullptr) == 0);
+  CK(s.host_word_fast(false, em::shader::kUserQuadMask, 0, 0, nullptr) == 0xa5);
+  CK(s.host_word_fast(false, em::shader::kUserMemoryBase, 0, 0, &ready) == 77);
+  CK(s.host_word_fast(false, em::shader::kUserMemoryBase, 0, 0, nullptr) == 0);
+  // Kinds it does not answer inline still reach host_word (a view's address).
+  CK(s.host_word_fast(false, em::shader::kUserViewAddress, 0, 2, nullptr) == 0x5678u + 0x1008);
+  CK(s.host_word_fast(false, em::shader::kUserViewAddress + 1, 0, 2, nullptr) == 0x1234u);
+}
+
 TEST(gpu_draw_memory_ready_and_targets_name) {
   hooks();
   dr::State s;

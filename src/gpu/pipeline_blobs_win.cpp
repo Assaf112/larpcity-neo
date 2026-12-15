@@ -789,6 +789,9 @@ std::optional<Path> dir() {
   return s.dir;
 }
 
+// Everything this name depends on must come from a file in LARP_PIPELINE_DESC_SOURCES (CMakeLists.txt): the warm
+// manifest's identity hashes those files, and one missing from the list only leaves a stale manifest (pipelines
+// compiled in play again, never a wrong one).
 std::string name(std::string_view kind, std::span<const u8> root, std::span<const std::span<const u8>> code,
                  std::string_view state_text) {
   Blake3 h;

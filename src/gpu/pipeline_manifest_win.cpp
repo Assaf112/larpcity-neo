@@ -349,6 +349,8 @@ std::expected<void, std::string> write_whole_file(const Path& path, std::span<co
     DeleteFileW(tmp.c_str());
     return std::unexpected(os_error(why));
   }
+  // The version 1 file beside it is never read again; a failed delete leaves it for the next save.
+  DeleteFileW((path.parent_path() / "warm-manifest-v1.bin").c_str());
   return {};
 }
 

@@ -447,7 +447,7 @@ void* CreateThread(const void* attributes, usize stack, const void* start_routin
         [&] { return create(attributes, stack, start_routine, parameter, create_flags, id); },
         [] { return static_cast<u32>(::GetLastError()); }, [](u32 ms) { ::Sleep(ms); },
         [stack](u32 error, u32 attempt) {
-          LARP_LOG(Error, "hle.placement", "CreateThread: the title's thread could not be started",
+          LARP_LOG_RATE(Error, 2, 0xFF, "hle.placement", "CreateThread: the title's thread could not be started",
                    log_arg("error", error), log_arg("stack", stack), log_arg("attempt", attempt));
           // Keep the final host error visible to the title after logging.
           ::SetLastError(error);

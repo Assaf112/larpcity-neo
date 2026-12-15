@@ -157,7 +157,7 @@ std::optional<T> parse_whole(std::string_view text, int base) noexcept {
 
 // A manifest's TitleId as hex: whitespace anywhere in it dropped and an
 // optional `0x` prefix stripped (`0x0000 1234`), then the digits as a u32.
-std::optional<u32> parse_title_id(std::string_view text) noexcept {
+std::optional<u32> parse_title_id(std::string_view text) {
   std::string digits;
   for (const char c : text) {
     if (c != ' ' && (c < '\t' || c > '\r')) digits += c;

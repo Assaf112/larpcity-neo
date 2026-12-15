@@ -48,9 +48,10 @@ if(MSVC)
   endforeach()
 endif()
 
-# D3D12 Memory Allocator 3.3.0 (MIT, third_party/d3d12ma, as the release's larp-gpu builds it): the heaps of
-# gpu/texheap.h. Added before our warning flags, as Zydis; its namespace is renamed so that it links beside the
-# Rust layer's own copy of it.
+# D3D12 Memory Allocator 3.3.0 (MIT, third_party/d3d12ma): the heaps of gpu/texheap.h. As released but for one
+# change, marked `larp:`, in BlockMetadata_TLSF::CreateAllocationRequest, as upstream larp-gpu builds it since
+# larp#3700. Added before our warning flags, as Zydis; its namespace is renamed so that it links beside the Rust
+# layer's own copy of it.
 if(WIN32)
   add_library(larp_d3d12ma STATIC third_party/d3d12ma/D3D12MemAlloc.cpp)
   target_include_directories(larp_d3d12ma SYSTEM PUBLIC third_party/d3d12ma)
@@ -890,6 +891,11 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_record_test.cpp)
   # larp-gpu's memory-management cluster.
   target_sources(larp_unit PRIVATE tests/unit/gpu/cardmem_test.cpp)
+  # texheap's allocator: D3D12 Memory Allocator's search of one heap, on virtual blocks (upstream larp#3700).
+  if(WIN32)
+    target_sources(larp_unit PRIVATE tests/unit/gpu/texheap_search_test.cpp)
+    target_link_libraries(larp_unit PRIVATE larp_d3d12ma)
+  endif()
   target_sources(larp_unit PRIVATE $<$<PLATFORM_ID:Windows>:tests/unit/gpu/pipeline_ahead_test.cpp>)
   target_sources(larp_unit PRIVATE $<$<PLATFORM_ID:Windows>:tests/unit/gpu/pipeline_async_test.cpp>)
   target_sources(larp_unit PRIVATE tests/unit/gpu/neo_blobs_test.cpp)

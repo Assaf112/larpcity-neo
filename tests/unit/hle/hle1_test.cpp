@@ -764,6 +764,138 @@ TEST(hle1_placement_ccd_pin_switch) {
   CHECK(placement::largest_cache_mask(large, 0xFFFFFFFF, one_domain(Mode::Fast, false)) == 0x0000FFFF);
 }
 
+// CreateThread backoff on transient resource pressure (PengVIn 5e286848):
+// retry ERROR_NOT_ENOUGH_MEMORY twice with a 1 ms sleep; return other errors at once.
+TEST(hle1_placement_create_thread_retry_policy) {
+  namespace placement = hle::placement;
+  using placement::create_thread_retry_delay_ms;
+  using placement::create_thread_with_retry;
+  using placement::kCreateThreadMaxRetries;
+  using placement::kCreateThreadRetryDelayMs;
+  using placement::kErrorNotEnoughMemory;
+
+  static_assert(kErrorNotEnoughMemory == 8);
+  static_assert(kCreateThreadMaxRetries == 2);
+  static_assert(kCreateThreadRetryDelayMs == 1);
+
+  // Pure policy: two 1 ms retries on ERROR_NOT_ENOUGH_MEMORY, then stop.
+  CHECK(create_thread_retry_delay_ms(kErrorNotEnoughMemory, 0) == std::optional<u32>(1));
+  CHECK(create_thread_retry_delay_ms(kErrorNotEnoughMemory, 1) == std::optional<u32>(1));
+  CHECK(!create_thread_retry_delay_ms(kErrorNotEnoughMemory, 2).has_value());
+  CHECK(!create_thread_retry_delay_ms(kErrorNotEnoughMemory, 3).has_value());
+  // Non-resource errors do not retry at any attempt.
+  for (const u32 error : {u32{0}, u32{5}, u32{87}}) {
+    CHECK(!create_thread_retry_delay_ms(error, 0).has_value());
+    CHECK(!create_thread_retry_delay_ms(error, 1).has_value());
+  }
+
+  int marker = 0;
+  void* const fake_handle = &marker;
+
+  // Successful path: one call, no error read, no sleep, no failure report.
+  {
+    u32 calls = 0, error_reads = 0, logs = 0;
+    std::vector<u32> sleeps;
+    void* const got = create_thread_with_retry(
+        [&]() -> void* {
+          ++calls;
+          return fake_handle;
+        },
+        [&]() -> u32 {
+          ++error_reads;
+          return kErrorNotEnoughMemory;
+        },
+        [&](u32 ms) { sleeps.push_back(ms); },
+        [&](u32, u32) { ++logs; });
+    CHECK(got == fake_handle);
+    CHECK(calls == 1 && error_reads == 0 && sleeps.empty() && logs == 0);
+  }
+
+  // Non-resource failure: returns null immediately without sleeping or logging.
+  {
+    u32 calls = 0, logs = 0;
+    std::vector<u32> sleeps;
+    void* const got = create_thread_with_retry(
+        [&]() -> void* {
+          ++calls;
+          return nullptr;
+        },
+        []() -> u32 { return 87; },  // ERROR_INVALID_PARAMETER
+        [&](u32 ms) { sleeps.push_back(ms); },
+        [&](u32, u32) { ++logs; });
+    CHECK(got == nullptr);
+    CHECK(calls == 1 && sleeps.empty() && logs == 0);
+  }
+
+  // Transient resource pressure: succeeds on the first retry (one 1 ms sleep).
+  {
+    u32 calls = 0, logs = 0;
+    std::vector<u32> sleeps;
+    void* const got = create_thread_with_retry(
+        [&]() -> void* { return ++calls == 2 ? fake_handle : nullptr; },
+        []() -> u32 { return kErrorNotEnoughMemory; },
+        [&](u32 ms) { sleeps.push_back(ms); },
+        [&](u32, u32) { ++logs; });
+    CHECK(got == fake_handle);
+    CHECK(calls == 2 && sleeps == std::vector<u32>{1} && logs == 0);
+  }
+
+  // Transient resource pressure: succeeds on the second (final) retry.
+  {
+    u32 calls = 0, logs = 0;
+    std::vector<u32> sleeps;
+    void* const got = create_thread_with_retry(
+        [&]() -> void* { return ++calls == 3 ? fake_handle : nullptr; },
+        []() -> u32 { return kErrorNotEnoughMemory; },
+        [&](u32 ms) { sleeps.push_back(ms); },
+        [&](u32, u32) { ++logs; });
+    CHECK(got == fake_handle);
+    CHECK((calls == 3 && sleeps == std::vector<u32>{1, 1} && logs == 0));
+  }
+
+  // Persistent resource pressure: 3 attempts (initial + 2 retries), two 1 ms sleeps, logged once.
+  {
+    u32 calls = 0, logs = 0, logged_error = 0, logged_attempt = 0;
+    std::vector<u32> sleeps;
+    void* const got = create_thread_with_retry(
+        [&]() -> void* {
+          ++calls;
+          return nullptr;
+        },
+        []() -> u32 { return kErrorNotEnoughMemory; },
+        [&](u32 ms) { sleeps.push_back(ms); },
+        [&](u32 error, u32 attempt) {
+          ++logs;
+          logged_error = error;
+          logged_attempt = attempt;
+        });
+    CHECK(got == nullptr);
+    CHECK((calls == 3 && sleeps == std::vector<u32>{1, 1}));
+    CHECK(logs == 1 && logged_error == kErrorNotEnoughMemory && logged_attempt == 2);
+  }
+
+  // Resource pressure followed by another error: stops after that retry and logs it.
+  {
+    u32 calls = 0, logs = 0, logged_error = 0, logged_attempt = 0;
+    std::vector<u32> sleeps;
+    void* const got = create_thread_with_retry(
+        [&]() -> void* {
+          ++calls;
+          return nullptr;
+        },
+        [&]() -> u32 { return calls == 1 ? kErrorNotEnoughMemory : u32{5}; },  // ERROR_ACCESS_DENIED
+        [&](u32 ms) { sleeps.push_back(ms); },
+        [&](u32 error, u32 attempt) {
+          ++logs;
+          logged_error = error;
+          logged_attempt = attempt;
+        });
+    CHECK(got == nullptr);
+    CHECK(calls == 2 && sleeps == std::vector<u32>{1});
+    CHECK(logs == 1 && logged_error == 5 && logged_attempt == 1);
+  }
+}
+
 // larp/hle/perf_switch.h: the words a switch takes, and that a switch says
 // its default until it is set or forced.
 TEST(hle1_perf_switch_values) {

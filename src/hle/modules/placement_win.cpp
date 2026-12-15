@@ -435,10 +435,26 @@ void title_thread() { bind(current_thread(), Side::Title); }
 
 void* CreateThread(const void* attributes, usize stack, const void* start_routine, void* parameter, u32 flags,
                    u32* id) {
+  static_assert(kErrorNotEnoughMemory == static_cast<u32>(ERROR_NOT_ENOUGH_MEMORY));
   const auto create =
       LARP_HLE_HOST("kernel32.dll", "CreateThread", void*(const void*, usize, const void*, void*, u32, u32*));
-  if (!bound_to()) return create(attributes, stack, start_routine, parameter, flags, id);
-  void* const thread = create(attributes, stack, start_routine, parameter, flags | kCreateSuspended, id);
+  // The title's spawn helper (0x141AD0FD0) loops until CreateThread returns a
+  // non-null handle, so a transient stack, handle-table or thread-resource
+  // failure would otherwise become an unbounded spin. Retry resource-pressure
+  // failures briefly before reporting null; other failures return immediately.
+  const auto create_with_retry = [&](u32 create_flags) {
+    return create_thread_with_retry(
+        [&] { return create(attributes, stack, start_routine, parameter, create_flags, id); },
+        [] { return static_cast<u32>(::GetLastError()); }, [](u32 ms) { ::Sleep(ms); },
+        [stack](u32 error, u32 attempt) {
+          LARP_LOG(Error, "hle.placement", "CreateThread: the title's thread could not be started",
+                   log_arg("error", error), log_arg("stack", stack), log_arg("attempt", attempt));
+          // Keep the final host error visible to the title after logging.
+          ::SetLastError(error);
+        });
+  };
+  if (!bound_to()) return create_with_retry(flags);
+  void* const thread = create_with_retry(flags | kCreateSuspended);
   if (thread == nullptr) return thread;
   bind(thread, Side::Title);
   if ((flags & kCreateSuspended) == 0) LARP_HLE_HOST("kernel32.dll", "ResumeThread", u32(void*))(thread);

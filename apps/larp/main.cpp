@@ -17,8 +17,8 @@
 
 #ifdef LARP_GPU_LAYER
 #include "agility.h"
-#include "console_utf8.h"
 #endif
+#include "console_utf8.h"
 #include "cli.h"
 #include "edition.h"
 #include "graphics_mode.h"

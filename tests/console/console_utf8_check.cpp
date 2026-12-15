@@ -1,7 +1,8 @@
 // larp.exe's text in a console (apps/larp/console_utf8.h), checked where a console shows it: in a pseudoconsole
 // of this test's own (no window), larp.exe is asked to inspect a file whose path has letters outside any OEM
 // code page's reach in one, and the console's screen must show the error line with the path as written. The
-// console's output code page must be the same after larp.exe ended as before.
+// console starts at code page 437, not UTF-8, so a code page larp.exe did not put back shows whatever the machine's
+// default is; it must be 437 again after larp.exe ended.
 //
 //   larp_console_check <larp.exe>
 //
@@ -20,6 +21,9 @@ namespace {
 // A missing file, so larp.exe says it cannot read it: e acute, Cyrillic and the euro sign.
 constexpr std::wstring_view kPath = L"C:\\larp-console-test\\Caf\u00E9 \u0418\u0433\u0440\u044B \u20AC\\missing.exe";
 
+// The console's output code page before larp.exe starts: OEM United States, which every Windows has, and not UTF-8.
+constexpr UINT kStartPage = 437;
+
 std::wstring quoted(std::wstring_view text) { return L"\"" + std::wstring(text) + L"\""; }
 
 std::string utf8(std::wstring_view text) {
@@ -37,7 +41,8 @@ int inside(const wchar_t* larp, const wchar_t* report_path) {
   const HANDLE in = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
                                 OPEN_EXISTING, 0, nullptr);
   if (out == INVALID_HANDLE_VALUE || in == INVALID_HANDLE_VALUE) return 10;
-  const UINT before = GetConsoleOutputCP();
+  if (SetConsoleOutputCP(kStartPage) == 0 || GetConsoleOutputCP() != kStartPage) return 14;
+  const UINT before = kStartPage;
   std::wstring command = quoted(larp) + L" inspect " + quoted(kPath);
   STARTUPINFOW start{};
   start.cb = sizeof start;
@@ -75,7 +80,6 @@ int inside(const wchar_t* larp, const wchar_t* report_path) {
     report += L"the console's output code page was " + std::to_wstring(before) + L" before larp.exe and is " +
               std::to_wstring(after) + L" after it\n";
   const int code = report.empty() ? 0 : 1;
-  if (before == CP_UTF8) report += L"note: this console was at UTF-8 already\n";
   if (FILE* file = _wfopen(report_path, L"wb")) {
     const std::string bytes = utf8(report);
     std::fwrite(bytes.data(), 1, bytes.size(), file);

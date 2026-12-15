@@ -215,6 +215,7 @@ larp_library(larp_gpu
   $<$<PLATFORM_ID:Windows>:src/gpu/resource_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/heaps_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/residency_win.cpp>
+  src/gpu/perf_flags.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/perf_flags_win.cpp>
   # skinstat.rs: the peds' sun-tan textures.
   $<$<PLATFORM_ID:Windows>:src/gpu/skinstat_win.cpp>

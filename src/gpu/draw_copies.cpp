@@ -146,7 +146,7 @@ void State::tables_done() {
   // The lists name the slots given back: built again at their next bind
   // (the tables stay described).
   for (auto& slots : table_slots)
-    for (SlotTable& s : slots) s.built->reuse();
+    for (SlotTable& s : slots) s.reset_built();
   persistent.for_each([&](const u32&, std::unique_ptr<Built>& b) {
     b->reuse();
     if (built_pool.size() < kBuiltPoolMost) built_pool.push_back(std::move(b));

@@ -286,7 +286,9 @@ std::optional<Viewport> aspect_viewport_for(std::array<u32, 2> buf, std::array<u
 Drawn drawn(std::array<u32, 2> size, bool blend, bool hdr, f32 exposure, f32 paper_white, std::optional<Viewport> window,
             bool native_output, u64 source_width, u32 source_height, std::optional<u32> layout_format) noexcept {
   Drawn d;
-  const f32 exposure_mul = blend ? 1.0f : std::exp2(exposure);
+  // exp2 in double, rounded once: the float overload is not correctly rounded on every
+  // C runtime, and refdiff gpu-planes records the result's exact bits.
+  const f32 exposure_mul = blend ? 1.0f : static_cast<f32>(std::exp2(static_cast<f64>(exposure)));
   const u32 flags = hdr && blend ? 2u : hdr ? 1u : 0u;
   d.constants = {std::bit_cast<u32>(exposure_mul), std::bit_cast<u32>(paper_white), flags};
   Viewport vp =

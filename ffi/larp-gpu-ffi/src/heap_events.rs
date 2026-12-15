@@ -38,10 +38,18 @@ pub struct HeapRange {
 /// `heapfeed::cards_own`: `count` ranges at `ranges`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_heapfeed_cards_own(ranges: *const HeapRange, count: usize) {
+    forward_cards_own(ranges, count, heapfeed::cards_own);
+}
+
+fn forward_cards_own(
+    ranges: *const HeapRange,
+    count: usize,
+    set_ranges: impl FnOnce(&[(usize, usize)]),
+) {
     // SAFETY: the caller supplies the readable range when its extent is representable.
     let ranges = unsafe { crate::ffi_slice(ranges, count) }.unwrap_or(&[]);
     let own: Vec<(usize, usize)> = ranges.iter().map(|r| (r.from, r.to)).collect();
-    heapfeed::cards_own(&own);
+    set_ranges(&own);
 }
 
 /// A named part of the heap's title memory (`heapfeed::Region`). The name's
@@ -113,5 +121,12 @@ mod tests {
         let got = unsafe { crate::ffi_slice(valid.as_ptr(), valid.len()) }.unwrap();
         assert_eq!(got[0].from, 4);
         assert_eq!(got[0].to, 8);
+    }
+
+    #[test]
+    fn null_cards_own_ranges_with_nonzero_count_forward_an_empty_set() {
+        let mut forwarded = None;
+        forward_cards_own(std::ptr::null(), 1, |ranges| forwarded = Some(ranges.to_vec()));
+        assert_eq!(forwarded, Some(Vec::new()));
     }
 }

@@ -219,8 +219,12 @@ template <class A, class St, class P>
           continue;
         }
         if (root_other(u.root)) {
-          values.at(u.index) =
-              st.host_word(compute, static_cast<u32>(u.root), u.slot, u.dword, memory ? &*memory : nullptr);
+          const u32 kind = static_cast<u32>(u.root);
+          if constexpr (requires { st.host_word_fast(compute, kind, u.slot, u.dword, memory ? &*memory : nullptr); }) {
+            values.at(u.index) = st.host_word_fast(compute, kind, u.slot, u.dword, memory ? &*memory : nullptr);
+          } else {
+            values.at(u.index) = st.host_word(compute, kind, u.slot, u.dword, memory ? &*memory : nullptr);
+          }
           continue;
         }
         u32 value = 0;

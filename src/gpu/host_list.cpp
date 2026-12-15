@@ -7,6 +7,7 @@
 
 #include "larp/core/hash.h"
 #include "larp/core/log.h"
+#include "larp/core/prof.h"
 #include "larp/gpu/allocators.h"
 #include "larp/gpu/host_device.h"
 #include "larp/gpu/host_pure.h"
@@ -636,6 +637,7 @@ void HostList::clear() const {
 }
 
 ID3D12GraphicsCommandList* HostList::prelude(PreludeNotes& noted) const {
+  LARP_ZONE("list: record prelude");
   const host::HostListCalls& c = calls();
   std::vector<CardFill> fills;
   {
@@ -683,6 +685,7 @@ ID3D12GraphicsCommandList* HostList::prelude(PreludeNotes& noted) const {
 
 ID3D12GraphicsCommandList* HostList::record_behind(
     const std::function<void(ID3D12GraphicsCommandList*)>& record) const {
+  LARP_ZONE("list: record copies behind");
   const host::HostListCalls& c = calls();
   std::call_once(behind_once, [&] { behind_list = c.prelude_list != nullptr ? c.prelude_list() : nullptr; });
   ID3D12GraphicsCommandList* const side = behind_list;

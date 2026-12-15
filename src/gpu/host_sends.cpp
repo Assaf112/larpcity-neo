@@ -9,6 +9,7 @@
 #include <tuple>
 #include <utility>
 
+#include "larp/core/prof.h"
 #include "larp/gpu/allocators.h"
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/host_copies.h"
@@ -42,6 +43,7 @@ usize add(usize a, u64 b) noexcept {
 
 // The submitzones::host closure's end: `list` closed and sent to `queue`.
 std::expected<void, WinError> close_and_execute(void* queue, ID3D12GraphicsCommandList* list) {
+  LARP_ZONE("copy list close and execute");
   if (auto closed = l().close(list); !closed) return std::unexpected(closed.error());
   auto cl = l().cast_command_list(list);
   if (!cl) return std::unexpected(cl.error());
@@ -136,6 +138,7 @@ void set_send_calls(const SendCalls& calls) noexcept {
 }
 
 void small_and_heap_send(Host& host, u64 number) {
+  LARP_ZONE("small and heap send");
   std::vector<pieces::CopyUp> pieces = c().pieces_take();
   std::vector<shadow::OwnedSend> owned_all;
   if (c().owned_sends_waiting()) owned_all = c().owned_sends(number);
@@ -226,6 +229,7 @@ void small_and_heap_send(Host& host, u64 number) {
 }
 
 void small_send(Host& host, u64 number) {
+  LARP_ZONE("small send");
   std::vector<shadow::OwnedSend> all;
   if (c().owned_sends_waiting()) all = c().owned_sends(number);
   if (all.empty()) return;
@@ -339,6 +343,7 @@ void copy_send_refs(Host& host, u64 number, std::span<const CopyRef> copies) {
 }
 
 static void copy_batch(Host& host, u64 number, std::span<const CopyRef> copies, std::span<const CopyRef> tail) {
+  LARP_ZONE("copy batch");
   const bool opt = c().opt_copy_batch();
   auto info = [copies](usize i) {
     const CopyRef& x = copies[i];
@@ -485,6 +490,7 @@ static void copy_batch(Host& host, u64 number, std::span<const CopyRef> copies, 
 }
 
 void signal_copies(Host& host) {
+  LARP_ZONE("signal copy fence");
   ListPools& p = list_pools();
   if (!p.copies_unsignalled.exchange(false, RX)) return;
   const u64 value = host.copy_sent.load(std::memory_order_acquire) + 1;
@@ -497,6 +503,7 @@ void signal_copies(Host& host) {
 }
 
 void behind_copies(Host& host, usize queue) {
+  LARP_ZONE("behind copies");
   signal_copies(host);
   const u64 value = host.copy_sent.load(std::memory_order_acquire);
   std::lock_guard lock(host.copy_waited.lock);
@@ -530,6 +537,7 @@ void behind_copies(Host& host, usize queue) {
 }
 
 usize feed_copies(Host& host, usize most) {
+  LARP_ZONE("copy feeder");
   if (!c().heap_queued()) return 0;
   // A submission being prepared holds it, and sends them itself (small_and_heap_send).
   std::unique_lock lock(host.submitted.lock, std::try_to_lock);
@@ -566,6 +574,7 @@ usize feed_copies(Host& host, usize most) {
 }
 
 void pieces_send(Host& host, u64 number) {
+  LARP_ZONE("pieces send");
   std::vector<pieces::CopyUp> copies = c().pieces_take();
   if (copies.empty()) return;
   c().sparse_send();

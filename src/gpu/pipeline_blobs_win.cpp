@@ -910,7 +910,11 @@ Hresult detail::pipeline_in(const Store* run, std::string_view entry, std::strin
       } else {
         // Route followers through the normal load path, including the crash
         // scope, driver refusal handling and per-frame timing counters.
-        const Blob shared_blob = pso_pack::SingleFlight::wait(sf_ticket.slot);
+        Blob shared_blob;
+        {
+          LARP_ZONE("pipeline: wait for shared creation");
+          shared_blob = pso_pack::SingleFlight::wait(sf_ticket.slot);
+        }
         if (shared_blob != nullptr && !shared_blob->empty()) on_file = {Found::Memory, shared_blob};
       }
     }

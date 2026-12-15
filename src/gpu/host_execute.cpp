@@ -12,6 +12,7 @@
 #include <new>
 #include <tuple>
 
+#include "larp/core/prof.h"
 #include "larp/gpu/host_cardwork.h"
 #include "larp/gpu/host_plan.h"
 #include "larp/gpu/host_pure.h"
@@ -115,6 +116,7 @@ std::optional<SweepGuard> try_enter_sweep(std::atomic<bool>& flag) noexcept {
 }
 
 void execute(Host& host, std::span<const list::HostList* const> runs) {
+  LARP_ZONE("host execute");
   (void)table().submit(host, runs, false, false, queues::kGraphics, {});
 }
 

@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(LARP_TESTS "Build unit tests" ON)
+option(LARP_TRACY "Build with the Tracy profiler client (zones in include/larp/core/prof.h)" OFF)
 
 # Inlining (neo): CMake's RelWithDebInfo default, which the step build also passes, is /O2 /Ob1, so the
 # compiler inlines only functions declared inline: small accessors (a lock's constructor, an atomic load, a
@@ -60,6 +61,30 @@ if(WIN32)
   endif()
 endif()
 
+# Tracy 0.11.1 client (third_party/tracy): the profiler's client source only, not its GUI.
+# Added before our warning flags so they do not apply to it.
+if(LARP_TRACY)
+  if(NOT EXISTS ${PROJECT_SOURCE_DIR}/third_party/tracy/public/TracyClient.cpp)
+    message(FATAL_ERROR "LARP_TRACY needs the Tracy submodule: git submodule update --init third_party/tracy")
+  endif()
+  add_library(larp_tracy STATIC third_party/tracy/public/TracyClient.cpp)
+  target_include_directories(larp_tracy SYSTEM PUBLIC third_party/tracy/public)
+  target_compile_definitions(larp_tracy PUBLIC
+    LARP_TRACY
+    TRACY_ENABLE
+    TRACY_NO_CALLSTACK
+    TRACY_NO_SYSTEM_TRACING
+    TRACY_ON_DEMAND)
+  if(WIN32)
+    target_link_libraries(larp_tracy PUBLIC ws2_32 dbghelp)
+  endif()
+  if(MSVC)
+    target_compile_options(larp_tracy PRIVATE /w /EHsc /utf-8 "/d1trimfile:${PROJECT_SOURCE_DIR}/")
+  else()
+    target_compile_options(larp_tracy PRIVATE -w)
+  endif()
+endif()
+
 if(MSVC)
   # C++ only: MASM (loader/replay_thunk.asm) takes none of these.
   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/WX;/permissive-;/Zc:__cplusplus;/Zc:preprocessor;/utf-8;/EHsc;/GR-;/wd4324>")
@@ -89,6 +114,11 @@ larp_library(larp_core
   src/core/config.cpp
   src/core/i18n.cpp
   $<IF:$<PLATFORM_ID:Windows>,src/core/platform_win.cpp,src/core/platform_posix.cpp>)
+if(LARP_TRACY)
+  # Every library, test and tool links larp_core, so the client's headers and compile definitions reach every target
+  # that includes include/larp/core/prof.h.
+  target_link_libraries(larp_core PUBLIC larp_tracy)
+endif()
 
 # The BCPack table file becomes a C array (larp_bcpack_tables).
 set(LARP_BCPACK_BIN ${PROJECT_SOURCE_DIR}/src/formats/bcpack_tables.bin)

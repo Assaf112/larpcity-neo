@@ -9,6 +9,7 @@
 #include <tuple>
 #include <utility>
 
+#include "larp/core/prof.h"
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/host_report.h"
 #include "larp/gpu/host_retire.h"
@@ -74,16 +75,19 @@ SendCalls real_send_calls() noexcept {
     list->Barrier(1, &group);
   };
   c.execute = [](void* queue, ID3D12CommandList* list) {
+    LARP_ZONE("send queue ExecuteCommandLists");
     ID3D12CommandList* const lists[] = {list};
     const auto guard = lock_if_graphics(queue);
     static_cast<ID3D12CommandQueue*>(queue)->ExecuteCommandLists(1, lists);
   };
   c.signal = [](void* queue, void* fence, u64 value) {
+    LARP_ZONE("send queue signal");
     auto* const q = static_cast<ID3D12CommandQueue*>(queue);
     auto* const f = static_cast<ID3D12Fence*>(fence);
     return checked_queue_call(queue, [&] { return q->Signal(f, value); }, checked);
   };
   c.wait = [](void* queue, void* fence, u64 value) {
+    LARP_ZONE("queue wait for fence");
     auto* const q = static_cast<ID3D12CommandQueue*>(queue);
     auto* const f = static_cast<ID3D12Fence*>(fence);
     return checked_queue_call(queue, [&] { return q->Wait(f, value); }, checked);

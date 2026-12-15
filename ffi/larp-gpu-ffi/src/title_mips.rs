@@ -130,9 +130,6 @@ pub extern "C" fn larp_rs_mips_field_names(handle: u64, names: bool) {
 /// description (16 dwords), and the title's descriptor slot.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_mips_view(resource: *const u32, desc: *const u32, slot: u64) {
-    if resource.is_null() || desc.is_null() {
-        return;
-    }
     // SAFETY: by the caller, as `mips::view`.
     unsafe { mips::view(resource.cast(), desc.cast(), slot) };
 }
@@ -181,12 +178,18 @@ unsafe fn give_image(image: Option<mips::CpuImage>, out: *mut MipBytes) -> bool 
 /// `mips::cpu_image`: false for none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_mips_cpu_image(handle: u64, out: *mut MipBytes) -> bool {
+    if out.is_null() {
+        return false;
+    }
     unsafe { give_image(mips::cpu_image(handle), out) }
 }
 
 /// `mips::level_image`: false for none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_mips_level_image(handle: u64, level: u32, out: *mut MipBytes) -> bool {
+    if out.is_null() {
+        return false;
+    }
     unsafe { give_image(mips::level_image(handle, level), out) }
 }
 

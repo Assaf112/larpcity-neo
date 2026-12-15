@@ -781,7 +781,9 @@ pub unsafe extern "C" fn larp_rs_pager_free_map(map: *mut u8) {
 #[cfg(test)]
 mod pager_map_tests {
     #[test]
-    fn null_map_is_refused_and_free_is_ignored() {
+    fn null_map_is_refused_before_the_pager_is_entered() {
+        // The lower-level Rust pager requires installation, so this checks
+        // that the FFI boundary rejects null before entering that state.
         assert!(!unsafe { super::larp_rs_pager_alloc_map(std::ptr::null_mut()) });
         unsafe { super::larp_rs_pager_free_map(std::ptr::null_mut()) };
     }

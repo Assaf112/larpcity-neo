@@ -275,7 +275,7 @@ target_sources(larp_gpu PRIVATE $<$<PLATFORM_ID:Windows>:src/gpu/pieces_install.
 target_sources(larp_gpu PRIVATE src/gpu/draw.cpp src/gpu/draw_copies.cpp src/gpu/draw_set.cpp src/gpu/draw_prep.cpp src/gpu/draw_ready.cpp $<$<PLATFORM_ID:Windows>:src/gpu/draw_lists.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_tables.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_entries.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_heap.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_roots.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_bind.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_dispatch.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_draw.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_rects.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_indirect.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_install.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_win.cpp>)
 
 # larp-gpu's host.rs (design/PROGRESS.md, the gpu-host rows), in steps.
-target_sources(larp_gpu PRIVATE src/gpu/host_copies.cpp)
+target_sources(larp_gpu PRIVATE src/gpu/host_copies.cpp src/gpu/copy_same.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_pure.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_clock.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_retire.cpp $<$<PLATFORM_ID:Windows>:src/gpu/host_retire_win.cpp>)
@@ -815,6 +815,7 @@ if(LARP_TESTS)
     tests/unit/gpu/shadow_copy_test.cpp tests/unit/gpu/shadow_lookup_test.cpp)
   # larp-gpu: host.rs.
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_copies_test.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/gpu/copy_same_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_pure_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_clock_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_retire_test.cpp)

@@ -39,6 +39,8 @@ TEST(gpu_manifest_reuses_driver_work_across_placement_and_scheduling_changes) {
   changed.emplace_back("larp_compact_texheaps", "shared");
   changed.emplace_back("LARP_COLD_SCRATCH", "1");
   changed.emplace_back("LARP_BUFFER_HEAP_MB", "32");
+  changed.emplace_back("LARP_COPY_SAME", "1");
+  changed.emplace_back("LARP_COPY_SAME_EVERY", "8");
   CHECK(mf::detail::blob_env(changed) == baseline);
   changed.front().second = "other";
   CHECK(mf::detail::blob_env(changed) != baseline);

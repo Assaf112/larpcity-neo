@@ -28,6 +28,7 @@ HostRef held_ref(descriptor::host::Kept kept) {
 
 // The asks of the entries, on the state's slots in `host`.
 struct EntriesReal {
+  static constexpr bool kProductionAdapter = true;
   State* state = nullptr;
   const HostList* list = nullptr;
   const descriptor::host::HostHeap* host = nullptr;

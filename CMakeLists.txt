@@ -145,6 +145,7 @@ target_link_libraries(larp_pipeline PUBLIC larp_core)
 
 larp_library(larp_loader
   src/loader/image/prepare.cpp
+  src/loader/image/address.cpp
   src/loader/console_insn.cpp
   src/loader/relocate.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/relocate_win.cpp>

@@ -292,11 +292,32 @@ void shutdown();
 
 /// The input object; one per hub. Title code sees its vtable only.
 struct Object;
+struct Hub;
 
 /// The DLL's only export (ordinal 1): the input object, static and shared.
 Hresult GameInputCreate(const Object** out);
 
 [[nodiscard]] HleModule module();
+
+namespace detail {
+
+/// A hub over a caller-provided source without background poll or rumble
+/// threads, so unit tests can exercise the COM reading tables directly.
+class TestHub {
+ public:
+  explicit TestHub(std::unique_ptr<Source> source);
+  ~TestHub();
+  TestHub(const TestHub&) = delete;
+  TestHub& operator=(const TestHub&) = delete;
+
+  void poll();
+  [[nodiscard]] const Object* object() const noexcept;
+
+ private:
+  Hub* hub_;
+};
+
+}  // namespace detail
 
 /// Host input: XInput pads, the keyboard while our process has focus.
 namespace host {

@@ -1090,7 +1090,12 @@ u32 key_state(const Reading* self, u32 count, KeyState* out) {
 }
 
 bool gamepad_state(const Reading* self, PadState* out) {
-  if (!self->value.is_pad || out == nullptr) return false;
+  if (out == nullptr) return false;
+  if (!self->value.is_pad) {
+    // Clear stale buttons and axes so callers querying a non-gamepad reading do not keep old state.
+    *out = PadState{};
+    return false;
+  }
   *out = self->value.pad;
   return true;
 }
@@ -1211,5 +1216,17 @@ HleModule module() {
   m.exports.push_back(HleExport{"#1", reinterpret_cast<uptr>(&GameInputCreate)});
   return m;
 }
+
+namespace detail {
+
+TestHub::TestHub(std::unique_ptr<Source> source) : hub_(new_hub(std::move(source))) {}
+
+TestHub::~TestHub() { delete hub_; }
+
+void TestHub::poll() { hub_->poll(); }
+
+const Object* TestHub::object() const noexcept { return &hub_->object; }
+
+}  // namespace detail
 
 }  // namespace larp::hle::gameinput

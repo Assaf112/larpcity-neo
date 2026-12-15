@@ -52,13 +52,12 @@ fn band_of(band: u8) -> Band {
 pub unsafe extern "C" fn larp_rs_overlay_show(columns: u16, rows: *const OverlayRow, count: usize) {
     // SAFETY: the caller gave `count` rows at `rows`, each with its spans
     // and each span with its text, all readable for the call.
-    let rows = if rows.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(rows, count) } };
+    let rows = unsafe { crate::ffi_slice(rows, count) }.unwrap_or(&[]);
     let rows = rows
         .iter()
         .map(|row| {
             // SAFETY: as above.
-            let spans =
-                if row.spans.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(row.spans, row.count) } };
+            let spans = unsafe { crate::ffi_slice(row.spans, row.count) }.unwrap_or(&[]);
             Row {
                 band: band_of(row.band),
                 spans: spans
@@ -68,8 +67,10 @@ pub unsafe extern "C" fn larp_rs_overlay_show(columns: u16, rows: *const Overlay
                             String::new()
                         } else {
                             // SAFETY: as above.
-                            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(span.text, span.len) })
-                                .into_owned()
+                            String::from_utf8_lossy(
+                                unsafe { crate::ffi_slice(span.text, span.len) }.unwrap_or(&[]),
+                            )
+                            .into_owned()
                         };
                         Span { column: span.column, text, tone: tone_of(span.tone) }
                     })

@@ -600,10 +600,10 @@ TEST(launcher_releases_from_a_saved_answer) {
   CHECK(t3.title == "LarpCity Neo \xE2\x80\x94 Test 3 (Windows NVIDIA) \xE2\x80\x94 EXPERIMENTAL C++ edition");
   CHECK(t3.notes.starts_with("## Not the regular build\r\n\r\nQuotes \"like this\", a tab\there, a backslash \\ and "));
   CHECK(t3.notes.find("\xF0\x9F\x99\x82") != std::string::npos);  // a pair of \u escapes
-  CHECK(t3.page == "https://github.com/larpcity/larpcity-neo/releases/tag/neo-t3");
+  CHECK(t3.page == "https://git.larpcity.xyz/larpcity/larpcity-neo/releases/tag/neo-t3");
   // A page that is not the Neo repository's is not kept: the list of releases is opened instead.
   CHECK((*list)[2].tag == "neo-t10-amd" && (*list)[2].page.empty());
-  CHECK(page_of((*list)[2]) == "https://github.com/larpcity/larpcity-neo/releases");
+  CHECK(page_of((*list)[2]) == "https://git.larpcity.xyz/larpcity/larpcity-neo/releases");
   // The newest is the highest test number, wherever it is in the list.
   const std::optional<Release> newest = newest_release(*list);
   REQUIRE(newest.has_value());
@@ -619,9 +619,9 @@ TEST(launcher_releases_refuse_what_is_no_list) {
   CHECK(!parse_releases("[{\"tag_name\": \"neo-t3\"}").has_value());
   CHECK(!parse_releases("[] trailing").has_value());
   const Result<std::vector<Release>> limited =
-      parse_releases("{\"message\": \"API rate limit exceeded\", \"documentation_url\": \"https://docs.github.com\"}");
+      parse_releases("{\"message\": \"API rate limit exceeded\", \"documentation_url\": \"https://git.larpcity.xyz/\"}");
   REQUIRE(!limited.has_value());
-  CHECK(limited.error() == "GitHub says: API rate limit exceeded");
+  CHECK(limited.error() == "Forgejo says: API rate limit exceeded");
   const Result<std::vector<Release>> empty = parse_releases(" [ ] ");
   REQUIRE(empty.has_value());
   CHECK(empty->empty() && !newest_release(*empty));

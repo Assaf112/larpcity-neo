@@ -117,7 +117,7 @@ if(LARP_RUST_GPU)
   set(LARP_FFI_DIR ${PROJECT_SOURCE_DIR}/ffi/larp-gpu-ffi)
   get_filename_component(LARP_FFI_ROOT "${CMAKE_BINARY_DIR}/.." ABSOLUTE)
   # Where the released source is: -DLARP_RUST_RELEASE_DIR=<checkout>, else the tree's own third_party/larp
-  # (the submodule of the public repository, github.com/larpcity/larp at 06c7b857) when it is checked out,
+  # (the submodule of the public repository, git.larpcity.xyz/larpcity/larp at 06c7b857) when it is checked out,
   # else <build root>/rel-src.
   if(EXISTS "${PROJECT_SOURCE_DIR}/third_party/larp/crates/larp-gpu/Cargo.toml")
     set(larp_rust_release_default "${PROJECT_SOURCE_DIR}/third_party/larp")

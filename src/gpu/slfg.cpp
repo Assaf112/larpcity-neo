@@ -583,7 +583,8 @@ void switch_to(const Functions& functions, State& state, bool on_asked, u32 want
     if (on && !was_on) try_unlock();
     state.on = on;
     state.generated = generated;
-    if (on && !gate_patched()) {
+    // A step-down stays: the provider-load unlock must not raise the limit back up.
+    if (on && !state.stepped_down && !gate_patched()) {
       try_unlock();
       const u32 unlocked = std::clamp(effective_max(std::max(state.native_most, 1u)), 1u, 5u);
       if (unlocked > state.most) {

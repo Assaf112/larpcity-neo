@@ -13,6 +13,8 @@
 #include <string_view>
 
 #include "larp/core/log.h"
+#include "larp/gpu/copy_same.h"
+#include "larp/gpu/host_lists.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/perf_flags.h"
 #include "larp/gpu/queue.h"
@@ -79,7 +81,8 @@ struct Feed {
   std::vector<Range> cards_own;
 
   void push_queued(Kept buffer, u64 offset, std::optional<usize> arena, u64 at, u64 len);
-  std::expected<void, Want> queue(usize start, usize from, usize to, std::optional<Made>& made);
+  std::expected<void, Want> queue(usize start, usize from, usize to, std::optional<Made>& made,
+                                  ID3D12Resource* dst);
 };
 
 // Never destroyed, as the release's statics: nothing of the host's is let go
@@ -111,6 +114,8 @@ void count(usize at, u64 n) noexcept { g_counts[at].fetch_add(n, std::memory_ord
 struct Fed {
   Shadow shadow;
   Kept buffer;
+  u64 width = 0;
+  u64 gpu = 0;
 };
 std::atomic<const Fed*> g_fed{nullptr};
 
@@ -155,11 +160,29 @@ void Feed::push_queued(Kept buffer, u64 offset, std::optional<usize> arena, u64 
 // used stays there for the caller to drop with the lock let go. The error:
 // the range needs upload memory not yet made, and nothing was taken or
 // queued.
-std::expected<void, Want> Feed::queue(usize start, usize from, usize to, std::optional<Made>& made) {
+std::expected<void, Want> Feed::queue(usize start, usize from, usize to, std::optional<Made>& made,
+                                      ID3D12Resource* dst) {
   const u64 len = to - from;
   auto piece = staging.cut_from(len, made);
   if (!piece) return std::unexpected(piece.error());
-  take(from, piece->data, to - from);
+  if (!perf_flags::copy_same()) {
+    take(from, piece->data, to - from);
+  } else {
+    const usize destination = reinterpret_cast<usize>(dst);
+    const u64 at = static_cast<u64>(from - start);
+    const usize cls = static_cast<usize>(host::CopyClass::Heap);
+    copy_same::count(cls, len);
+    if (copy_same::watched(destination, at)) {
+      // Read and hash in cached memory, then copy into the upload piece (see copy_same::scratch).
+      const std::span<u8> bytes = copy_same::scratch(static_cast<usize>(len));
+      take(from, bytes.data(), bytes.size());
+      const u64 hash = copy_same::hash_bytes(bytes);
+      std::memcpy(piece->data, bytes.data(), bytes.size());
+      copy_same::record(destination, at, len, cls, hash);
+    } else {
+      take(from, piece->data, to - from);
+    }
+  }
   push_queued(std::move(piece->buffer), piece->offset, piece->arena, from - start, len);
   return {};
 }
@@ -300,7 +323,7 @@ bool fill(const Shadow& shadow, u64 start64, u64 len, ID3D12Resource* buffer) {
       upload.reset();
       return false;
     }
-    if (const auto queued_all = feed.queue(start, start, end, upload); !queued_all) {
+    if (const auto queued_all = feed.queue(start, start, end, upload, buffer); !queued_all) {
       guard.unlock();
       upload.reset();
       upload = queued_all.error().make();
@@ -310,7 +333,11 @@ bool fill(const Shadow& shadow, u64 start64, u64 len, ID3D12Resource* buffer) {
     }
     feed.heap = Heap{start, end, shadow, Kept(buffer)};
     // (Before the range: a caller that finds the range finds the copy.)
-    if (g_fed.load(std::memory_order_acquire) == nullptr) g_fed.store(new Fed{shadow, Kept(buffer)}, std::memory_order_release);
+    if (g_fed.load(std::memory_order_acquire) == nullptr) {
+      const u64 width = buffer != nullptr ? buffer->GetDesc().Width : 0;
+      const u64 gpu = buffer != nullptr ? buffer->GetGPUVirtualAddress() : 0;
+      g_fed.store(new Fed{shadow, Kept(buffer), width, gpu}, std::memory_order_release);
+    }
     g_range[0].store(start, std::memory_order_release);
     g_range[1].store(end, std::memory_order_release);
     guard.unlock();
@@ -351,6 +378,15 @@ std::optional<CardBuffer> card_buffer() {
   return CardBuffer{fed->buffer, start, end - start};
 }
 
+std::optional<CardBufferView> card_buffer_view() noexcept {
+  const u64 end = g_range[1].load(std::memory_order_acquire);
+  if (end == 0) return std::nullopt;
+  const u64 start = g_range[0].load(std::memory_order_acquire);
+  const Fed* const fed = g_fed.load(std::memory_order_acquire);
+  if (fed == nullptr || fed->buffer.get() == nullptr) return std::nullopt;
+  return CardBufferView{fed->buffer.get(), fed->gpu, fed->width, end - start};
+}
+
 void written(usize address, usize len, Event event) {
   if (len == 0 || !on()) return;
   const usize end = address > ~usize{0} - len ? ~usize{0} : address + len;
@@ -370,7 +406,9 @@ void written(usize address, usize len, Event event) {
   for (;;) {
     std::unique_lock guard(g_feed_mu);
     Feed& feed = g_feed;
-    const auto held = std::chrono::steady_clock::now();
+    // Only the debug log reports lock duration. Avoid two clock reads and a counter update per upload.
+    const bool time_lock = log_cap() >= Level::Debug;
+    const auto held = time_lock ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (!feed.heap) {
       guard.unlock();
       upload.reset();
@@ -388,7 +426,7 @@ void written(usize address, usize len, Event event) {
       usize kept = 0;
       for (usize i = 0; i < pieces.size(); ++i) {
         const auto [a, b] = pieces[i];
-        if (const auto queued_one = feed.queue(start, a, b, upload)) {
+        if (const auto queued_one = feed.queue(start, a, b, upload, feed.heap->buffer.get())) {
           kept += b - a;
           count(2 * e, 1);
           count(2 * e + 1, b - a);
@@ -408,8 +446,10 @@ void written(usize address, usize len, Event event) {
       }
     }
     guard.unlock();
-    count(kHeldUs, static_cast<u64>(
-                       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - held).count()));
+    if (time_lock) {
+      const auto dt = std::chrono::steady_clock::now() - held;
+      count(kHeldUs, static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(dt).count()));
+    }
     // Made for a range that came out otherwise: dropped unlocked.
     upload.reset();
     if (!wanted) return;

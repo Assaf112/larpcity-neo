@@ -49,7 +49,7 @@ struct Mix {
 using HostList = gp::list::HostList;
 using Runs = ho::SubmitCalls::Runs;
 
-// What a list of the case holds; the HostList is its number, 1 up.
+// What a list of the case holds; its HostList is stand_lists() at the same place, numbered 1 up.
 struct OneList {
   gp::list::Repeat repeat{};
   bool title = false;
@@ -82,12 +82,24 @@ void say(const std::string& line) {
 u32 ans(u32 n) { return g_ans.below(n); }
 usize new_id() { return g_next++; }
 usize id(const void* p) { return reinterpret_cast<usize>(p); }
+// A case's lists: three real, default-constructed HostLists, numbered 1, 2, 3 by their place (list_id). submit binds
+// references to them, so they must be objects; never destroyed, so no list's end runs after the cases.
+std::array<HostList, 3>& stand_lists() {
+  static auto* const lists = new std::array<HostList, 3>();
+  return *lists;
+}
+usize list_id(const HostList& l) {
+  const auto& all = stand_lists();
+  for (usize i = 0; i < all.size(); ++i)
+    if (&all[i] == &l) return i + 1;
+  return 0;
+}
 ID3D12CommandList* command_list(usize v) { return reinterpret_cast<ID3D12CommandList*>(v); }
 // The host copy of the pool at `i`.
 sh::ShadowRef pool(u32 i) {
   return sh::ShadowRef(std::shared_ptr<void>(), reinterpret_cast<sh::Shadow*>(usize{i} + 1));
 }
-OneList& at(const HostList& l) { return g_lists[id(&l) - 1]; }
+OneList& at(const HostList& l) { return g_lists[list_id(l) - 1]; }
 ho::WinError err() {
   const std::array<u32, 3> codes{0x8007'0057, 0x887a'0005, 0x8007'000e};
   return ho::error_from_hresult(static_cast<i32>(codes[ans(3)]));
@@ -100,7 +112,7 @@ bool flag(const std::string& what, u32 n) {
 }
 std::string host_ids(Runs runs) {
   std::string out;
-  for (const HostList* h : runs) out += std::format(" h{}", id(h));
+  for (const HostList* h : runs) out += std::format(" h{}", list_id(*h));
   return out;
 }
 std::string list_ids(std::span<ID3D12CommandList* const> lists) {
@@ -263,7 +275,7 @@ ho::SubmitCalls stand_calls() {
     return out;
   };
   k.hand_back = [](std::span<const ho::Declared> back) { say("hand_back" + say_back(back)); };
-  k.read_backs = [](const HostList& l) { say(std::format("read_backs h{}", id(&l))); };
+  k.read_backs = [](const HostList& l) { say(std::format("read_backs h{}", list_id(l))); };
   k.touch_of = [](Runs runs, const ho::CardPlan* card, const gp::list::PreludeNotes& noted, u64 from) {
     say(std::format("touch{} {} {} {} from {}", host_ids(runs), card != nullptr ? say_plan(*card) : std::string("none"),
                     say_list(noted.moves), say_list(noted.read), from));
@@ -282,18 +294,18 @@ ho::SubmitCalls stand_calls() {
     say("last_notes" + host_ids(runs));
     return std::format("; notes {}", v);
   };
-  k.list_of = [](const HostList& l) { return command_list(id(&l) + 100); };
+  k.list_of = [](const HostList& l) { return command_list(list_id(l) + 100); };
   k.repeat = [](const HostList& l) { return at(l).repeat; };
   k.is_title = [](const HostList& l) { return at(l).title; };
   k.released = [](const HostList& l) { return at(l).released; };
-  k.skippable = [](const HostList& l) { return flag(std::format("skippable h{}", id(&l)), 2); };
+  k.skippable = [](const HostList& l) { return flag(std::format("skippable h{}", list_id(l)), 2); };
   k.ends_at_write = [](const HostList& l) { return at(l).ends; };
-  k.layouts_submitted = [](const HostList& l) { say(std::format("layouts_submitted h{}", id(&l))); };
+  k.layouts_submitted = [](const HostList& l) { say(std::format("layouts_submitted h{}", list_id(l))); };
   k.take_hudless = [](const HostList& l) {
-    say(std::format("take_hudless h{}", id(&l)));
+    say(std::format("take_hudless h{}", list_id(l)));
     return at(l).hudless;
   };
-  k.run_deferred = [](const HostList& l, ho::Batch&) { return flag(std::format("run_deferred h{}", id(&l)), 2); };
+  k.run_deferred = [](const HostList& l, ho::Batch&) { return flag(std::format("run_deferred h{}", list_id(l)), 2); };
   k.flush = [](ho::Batch&) { say("flush"); };
   k.prelude = [](const HostList& l, gp::list::PreludeNotes& noted) {
     const bool some = ans(3) == 0;
@@ -302,7 +314,7 @@ ho::SubmitCalls stand_calls() {
       noted.read.push_back(v);
       noted.moves.push_back(v + 1);
     }
-    say(std::format("prelude h{} -> {}", id(&l), some ? v : 0));
+    say(std::format("prelude h{} -> {}", list_id(l), some ? v : 0));
     return command_list(some ? v : 0);
   };
   k.refreshes = [](const HostList& l, const std::function<void(const sh::Shadow&, usize, usize)>& f) {
@@ -314,7 +326,7 @@ ho::SubmitCalls stand_calls() {
   k.writes = [](const HostList& l) { return at(l).writes; };
   k.card_closed = [](const HostList& l) { return at(l).closed; };
   k.take_open_uses = [](const HostList& l) {
-    say(std::format("take_open_uses h{}", id(&l)));
+    say(std::format("take_open_uses h{}", list_id(l)));
     return at(l).open;
   };
   k.pipelines = [](const HostList& l) { return at(l).pipelines; };
@@ -342,7 +354,7 @@ ho::SubmitCalls stand_calls() {
   k.heapfeed_queued = [] { return flag("heapfeed::queued", 2); };
   k.heapfeed_send = [](u64 n) { say(std::format("heapfeed::send {}", n)); };
   k.layers_before = [](usize run, usize queue) { say(std::format("layers_before {} {}", run, queue)); };
-  k.discard = [](const HostList& l) { say(std::format("discard h{}", id(&l))); };
+  k.discard = [](const HostList& l) { say(std::format("discard h{}", list_id(l))); };
   k.layers_sent = [](usize runs, usize queue) {
     std::vector<gp::cardzones::Layer> out;
     std::string line = std::format("layers_sent {} {} ->", runs, queue);
@@ -569,7 +581,7 @@ std::string one_case(Mix& m, u64 c) {
   ho::Host host;
   host.submitted.value = {s0, s1};
   std::vector<const HostList*> runs;
-  for (u32 i = 0; i < n; ++i) runs.push_back(reinterpret_cast<const HostList*>(usize{i} + 1));
+  for (u32 i = 0; i < n; ++i) runs.push_back(&stand_lists()[i]);
   std::string out =
       std::format("c{}: n{} late {} own {} q{} {} {}\n", c, n, late ? 1 : 0, own ? 1 : 0, queue, a0, a1);
   std::string r;

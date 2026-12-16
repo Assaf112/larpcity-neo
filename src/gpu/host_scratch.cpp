@@ -335,12 +335,18 @@ std::optional<std::pair<u64, u8*>> HostList::scratch(u64 len) const {
 
 std::optional<ScratchPlace> HostList::scratch_view(u64 len) const { return scratch_at(len, true); }
 
-std::optional<ScratchPlace> HostList::scratch_at(u64 len, bool place) const {
+std::optional<ScratchPlace> HostList::scratch_table(u64 len) const {
+  return scratch_at(len, true, ScratchUse::Table);
+}
+
+std::optional<ScratchPlace> HostList::scratch_at(u64 len, bool place, ScratchUse use) const {
   const host::ScratchCalls& c = scratch_calls();
   if (!c.host_present()) return std::nullopt;
-  std::lock_guard lock(scratch_mu);
+  const u64 mask = use == ScratchUse::Table ? 15 : 255;
+  if (len > ~mask) return std::nullopt;
+  len = ((len == 0 ? 1 : len) + mask) & ~mask;
+  OwnerLock lock(scratch_mu);
   host::Scratch& s = scratch_;
-  len = next_multiple_of(len > 1 ? len : 1, 256);
   if (len > host::kScratchChunk) {
     const std::optional<host::ScratchBuffer> b = host::scratch_buffer(len);
     if (!b) return std::nullopt;
@@ -355,9 +361,15 @@ std::optional<ScratchPlace> HostList::scratch_at(u64 len, bool place) const {
   }
   // The chunk in use while `len` fits in what is left of it, else the next one (a list's first chunk may be a
   // small one).
-  while (s.current < s.chunks.size() && s.used + len > s.chunks[s.current].second) {
+  // A general allocation after a table needs its starting offset realigned.
+  if (s.used > ~mask) return std::nullopt;
+  u64 at = (s.used + mask) & ~mask;
+  while (s.current < s.chunks.size()) {
+    const u64 capacity = s.chunks[s.current].second;
+    if (at <= capacity && len <= capacity - at) break;
     s.current += 1;
     s.used = 0;
+    at = 0;
   }
   if (s.current == s.chunks.size()) {
     const u64 size = s.chunks.empty() && len <= host::kScratchFirst ? host::kScratchFirst : host::kScratchChunk;
@@ -365,10 +377,10 @@ std::optional<ScratchPlace> HostList::scratch_at(u64 len, bool place) const {
     if (!chunk) return std::nullopt;
     s.chunks.emplace_back(std::move(*chunk), size);
     s.used = 0;
+    at = 0;
   }
   const host::Chunk& chunk = s.chunks[s.current].first;
-  const u64 at = s.used;
-  s.used += len;
+  s.used = at + len;
   return ScratchPlace{place ? chunk.buffer : nullptr, at, chunk.gpu + at,
                       reinterpret_cast<u8*>(chunk.data + static_cast<usize>(at))};
 }

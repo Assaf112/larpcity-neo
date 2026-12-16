@@ -1004,6 +1004,26 @@ V Lower::fetched_index(resource::Site load, u8 first, bool sampler) {
   return heap_slot(root, at, sampler);
 }
 
+// Index fixed raw buffer uses once per lowering attempt. All references to
+// a given descriptor must agree on the root word layout, including reads
+// encountered before the instruction that needs its shift.
+void Lower::index_packed_words() {
+  std::set<std::pair<u8, u32>> raw;
+  for (const auto& d : x_.res.descriptors) {
+    if (d.role != resource::Role::Resource || d.site.first >= x_.p.blocks.size()) continue;
+    const auto& block = x_.p.blocks[d.site.first];
+    if (d.site.second >= block.insts.size()) continue;
+    const auto name = block.insts[d.site.second].name();
+    if (name.starts_with("image_") || name.find("_format_") != std::string_view::npos) continue;
+    if (const auto place = table_place(d.source)) raw.insert(*place);
+  }
+  for (const auto& u : x_.native.used) {
+    if (u.root == RootType::Table && u.dwords == 4 &&
+        (u.kind == ResourceType::Srv || u.kind == ResourceType::Uav) && raw.contains({u.slot, u.table_offset_dwords}))
+      packed_words_.emplace(u.slot, u.user_data, u.table_offset_dwords);
+  }
+}
+
 // The heap index of the descriptor at dword `first` of what the scalar
 // load at `load` reads, computed in the current block.
 V Lower::heap_index(resource::Site load, u8 first, bool sampler, std::optional<V>* packed) {
@@ -1027,7 +1047,9 @@ V Lower::heap_index(resource::Site load, u8 first, bool sampler, std::optional<V
           return u.root == RootType::Table && u.slot == rp.slot && u.user_data == rp.user_data &&
                  u.table_offset_dwords == word;
         })) {
-      const bool pack = (emit::shader_opt() & kOptPackedBias) != 0;
+      const auto options = emit::shader_opt();
+      const bool pack = (options & kOptPackedBias) != 0 ||
+                        ((options & kOptSelectiveBias) && packed_words_.contains({rp.slot, rp.user_data, word}));
       const u32 request = pack ? word | resource::kRequestBias : word;
       const auto decode = [&](V v) {
         if (!pack) return v;

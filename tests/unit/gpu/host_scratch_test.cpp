@@ -5,7 +5,10 @@
 // slots follow each other and a grown buffer keeps the old one. On stand-ins; every table is put back.
 #include "larp/gpu/host_scratch.h"
 
+#include <array>
+#include <barrier>
 #include <format>
+#include <thread>
 #include <functional>
 #include <string>
 #include <vector>
@@ -180,6 +183,89 @@ TEST(gpu_host_scratch_placement) {
   // No stand-in chunk stays kept.
   ho::detail::clear_spare();
   CK(ho::detail::spare_state().first == 0);
+  put_back();
+}
+
+TEST(gpu_host_scratch_tables_and_constants) {
+  install();
+  ho::detail::clear_spare();
+  g_card = false;
+  {
+    ls::HostList l;
+    CK(!l.scratch_table(~u64{0}) && !l.scratch_view(~u64{0}) && !l.scratch(~u64{0}));
+    CK(l.scratch_kept() == 0 && l.deferred.uploads.empty());
+    const auto a = l.scratch_table(0);
+    const auto b = l.scratch_table(17);
+    const auto c = l.scratch_view(1);
+    const auto d = l.scratch_table(4);
+    const auto e = l.scratch(4);
+    REQUIRE(a && b && c && d && e);
+    CK(a->offset == 0 && b->offset == 16 && c->offset == 256 && d->offset == 512);
+    CK(b->data == a->data + 16 && e->first == a->gpu + 768 && l.scratch_.used == 1024);
+    CK(a->buffer == d->buffer && box(a->buffer)->refs == 1);
+    // Leave 240 bytes. A 224-byte request fits by size, but misses after alignment.
+    const auto tail = l.scratch_table(ho::kScratchFirst - 1024 - 240);
+    REQUIRE(tail);
+    CK(tail->offset == 1024 && l.scratch_.used == ho::kScratchFirst - 240);
+    const auto next = l.scratch_view(224);
+    REQUIRE(next);
+    CK(next->offset == 0 && next->buffer != a->buffer);
+    const auto exact = l.scratch_table(ho::kScratchChunk - 256);
+    REQUIRE(exact);
+    CK(exact->offset == 256 && exact->buffer == next->buffer && l.scratch_.used == ho::kScratchChunk);
+    const auto large = l.scratch_table(ho::kScratchChunk + 1);
+    REQUIRE(large);
+    CK(large->offset == 0 && large->buffer != next->buffer && l.deferred.uploads.size() == 1);
+    CK(l.deferred.upload_bytes == ho::kScratchChunk + 16 && l.scratch_.used == ho::kScratchChunk);
+    l.release();
+    CK(l.scratch_kept() == 0 && l.deferred.uploads.empty());
+    const auto again = l.scratch_table(4);
+    CK(again && again->offset == 0 && again->buffer == a->buffer);
+  }
+  ho::detail::clear_spare();
+  put_back();
+}
+
+TEST(gpu_host_scratch_recorders_and_inspector) {
+  install();
+  ho::detail::clear_spare();
+  g_card = false;
+  {
+    ls::HostList l;
+    REQUIRE(l.scratch_table(4));
+    constexpr usize count = 64;
+    std::array<std::optional<ls::ScratchPlace>, count> tables{}, constants{};
+    std::barrier start(3);
+    std::thread a([&] {
+      start.arrive_and_wait();
+      for (auto& slot : tables) slot = l.scratch_table(4);
+    });
+    std::thread b([&] {
+      start.arrive_and_wait();
+      for (auto& slot : constants) slot = l.scratch_view(4);
+    });
+    start.arrive_and_wait();
+    bool stayed = true;
+    for (usize i = 0; i < count; ++i)
+      if (l.scratch_kept() != ho::kScratchFirst) stayed = false;
+    a.join();
+    b.join();
+    CK(stayed);
+    for (usize i = 0; i < count; ++i) {
+      REQUIRE(tables[i] && constants[i]);
+      CK(tables[i]->offset % 16 == 0 && constants[i]->offset % 256 == 0);
+      if (i != 0) {
+        CK(tables[i]->offset >= tables[i - 1]->offset + 16);
+        CK(constants[i]->offset >= constants[i - 1]->offset + 256);
+      }
+    }
+    bool disjoint = true;
+    for (const auto& x : tables)
+      for (const auto& y : constants)
+        if (x->offset + 16 > y->offset && y->offset + 256 > x->offset) disjoint = false;
+    CK(disjoint);
+  }
+  ho::detail::clear_spare();
   put_back();
 }
 

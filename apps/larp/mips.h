@@ -109,6 +109,10 @@ struct Replacements {
 // kept prefix first, else its rebuilt memory's start).
 [[nodiscard]] std::vector<u8> rows_memory_for_test(u64 handle, usize len);
 
+// The readback reader's test of the calling thread's TLS block of the title
+// (its byte +8 zero: the title's `tls_init` is called).
+void tls_ready_for_test() noexcept;
+
 }  // namespace detail
 
 }  // namespace larp::app::mips

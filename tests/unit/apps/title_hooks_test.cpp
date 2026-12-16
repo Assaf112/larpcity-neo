@@ -4,6 +4,8 @@
 // streaming's replacements (the swap-in and the release of a whole range) on
 // structures of the test's own, with title functions and a layer that record
 // what they are called with.
+#include <windows.h>
+
 #include <atomic>
 #include <bit>
 #include <cstring>
@@ -14,6 +16,8 @@
 #include "../../../apps/larp/mips.h"
 #include "../../../apps/larp/subrender.h"
 #include "check.h"
+#include "larp/loader/tls.h"
+#include "larp/pe/image.h"
 
 using namespace larp;
 namespace sr = larp::app::subrender::detail;
@@ -385,4 +389,69 @@ TEST(mips_rows_from_the_placed_prefix) {
   layer.placed_row_prefix = nullptr;
   CHECK(mp::detail::rows_memory_for_test(0x78, 16).size() == 32);
   mp::detail::set_for_test(nullptr, 0, nullptr);
+}
+
+namespace {
+int g_tls_inits = 0;
+void test_tls_init() { ++g_tls_inits; }
+}  // namespace
+
+TEST(mips_readback_tls_uses_the_title_index) {
+  // The loader maps the title as a library: it saves the TLS index the OS
+  // gave the image and zeroes the title's `_tls_index` global. The readback's
+  // test must use the saved index (`title_tls_block()`), not the global,
+  // which can name another module's already-initialized block.
+  DWORD spare = TLS_OUT_OF_INDEXES;
+  DWORD title_index = TlsAlloc();
+  REQUIRE(title_index != TLS_OUT_OF_INDEXES);
+  if (title_index == 0) {
+    spare = title_index;  // hold slot 0 so the next index is another slot
+    title_index = TlsAlloc();
+    REQUIRE(title_index != TLS_OUT_OF_INDEXES && title_index != 0);
+  }
+  const DWORD host_index = TlsAlloc();
+  REQUIRE(host_index != TLS_OUT_OF_INDEXES && host_index != title_index);
+
+  u32 title_index_value = static_cast<u32>(title_index);
+  alignas(8) u8 image[0x200] = {};
+  const u32 dir_rva = 0x100;
+  const u32* index_pointer = &title_index_value;
+  std::memcpy(image + dir_rva + 16, &index_pointer, sizeof index_pointer);
+  pe::ImageInfo info{};
+  info.size_of_image = sizeof image;
+  info.tls = pe::Tls{.directory_rva = dir_rva, .callback_vas = {}};
+  const auto redirected = tls::redirect(reinterpret_cast<uptr>(image), info);
+  REQUIRE(redirected.has_value());
+  REQUIRE(tls::title_tls_index().value_or(~u32{0}) == static_cast<u32>(title_index));
+  REQUIRE(title_index_value == 0);  // the title's index global is zeroed
+
+  alignas(8) u8 title_block[16] = {};  // byte +8 zero: not initialized
+  alignas(8) u8 host_block[16] = {};
+  host_block[8] = 1;  // another slot's block, already initialized
+  REQUIRE(TlsSetValue(title_index, title_block) != 0);
+  REQUIRE(TlsSetValue(host_index, host_block) != 0);
+
+  // A reader taking its slot from the title's global looks at host_block and
+  // skips the title's initializer.
+  u32 title_global = static_cast<u32>(host_index);
+  game::mips::Mips m{};
+  g_tls_inits = 0;
+  m.calls.tls_init = rva(&test_tls_init);
+  m.globals.tls_index = reinterpret_cast<usize>(&title_global);
+  mp::detail::set_for_test(&m, 0, nullptr);
+
+  mp::detail::tls_ready_for_test();
+  CHECK(g_tls_inits == 1);
+
+  title_block[8] = 1;  // initialized: the test leaves it alone
+  g_tls_inits = 0;
+  mp::detail::tls_ready_for_test();
+  CHECK(g_tls_inits == 0);
+
+  mp::detail::set_for_test(nullptr, 0, nullptr);
+  TlsSetValue(title_index, nullptr);
+  TlsSetValue(host_index, nullptr);
+  TlsFree(title_index);
+  TlsFree(host_index);
+  if (spare != TLS_OUT_OF_INDEXES) TlsFree(spare);
 }

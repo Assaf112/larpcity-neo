@@ -76,6 +76,31 @@ std::optional<Mode> mode_from_raw(u32 mode) noexcept {
   return static_cast<Mode>(mode);
 }
 
+// One call in flight, until its result is taken or it fails.
+struct Call {
+  Provider* provider = nullptr;
+  void* context = nullptr;
+  const void* identity = nullptr;
+  AsyncBlock* block = nullptr;
+  // Under `lock`: `active` counts provider callbacks in flight, `completing`
+  // once a result was accepted (the first one wins), `finalizing` once
+  // cleanup and publication have been claimed, and `done` once published.
+  std::mutex lock;
+  u32 active = 0;
+  bool completing = false;
+  bool finalizing = false;
+  bool canceling = false;
+  bool done = false;
+  Hresult result = 0;
+  usize required_size = 0;
+  std::condition_variable finished;
+
+  Hresult invoke(u32 op, AsyncBlock* block, usize size, void* buffer) const {
+    const ProviderData data{block, size, buffer, context};
+    return provider(op, &data);
+  }
+};
+
 // A title callback and its context: a task queue callback, or an async
 // block's completion routine read before its status was published (the
 // block is passed back to it, never read again here).
@@ -83,6 +108,8 @@ struct Task {
   void* context;
   Callback* callback;
   CompletionRoutine* completion = nullptr;
+  // Keeps an async call alive for a queued work task.
+  std::shared_ptr<Call> call;
 
   void run(bool canceled) const {
     if (completion != nullptr) {
@@ -519,24 +546,6 @@ Ref<Queue> open_queue(Queue* handle) {
   return Ref<Queue>::share(handle);
 }
 
-// One call in flight, until its result is taken or it fails.
-struct Call {
-  Provider* provider = nullptr;
-  void* context = nullptr;
-  const void* identity = nullptr;
-  // Under `lock`: `completing` once a result was accepted (the first one
-  // wins), `done` once it is published.
-  std::mutex lock;
-  bool completing = false;
-  bool done = false;
-  std::condition_variable finished;
-
-  Hresult invoke(u32 op, AsyncBlock* block, usize size, void* buffer) const {
-    const ProviderData data{block, size, buffer, context};
-    return provider(op, &data);
-  }
-};
-
 // Calls by block address.
 struct Calls {
   std::mutex lock;
@@ -566,12 +575,25 @@ Hresult status(AsyncBlock* block) noexcept {
   return static_cast<Hresult>(static_cast<u32>(status_word(block).load(std::memory_order_acquire)));
 }
 
-void complete_call(const std::shared_ptr<Call>& call, AsyncBlock* block, Hresult result, usize required_size) {
-  if (result == kPending) return;
+// With `call.lock` held: true when no provider callback is in flight and this
+// caller claims cleanup and publication.
+bool claim_finalize_locked(Call& call) {
+  if (!call.completing || call.active != 0 || call.finalizing) return false;
+  call.finalizing = true;
+  return true;
+}
+
+// Runs once per call after its result was accepted and every provider
+// callback has returned: cleanup first, then publication, so neither runs
+// while a provider still uses its context.
+void finish_call(Call& call) {
+  AsyncBlock* const block = call.block;
+  Hresult result = 0;
+  usize required_size = 0;
   {
-    const std::lock_guard state(call->lock);
-    if (call->completing) return;
-    call->completing = true;
+    const std::lock_guard state(call.lock);
+    result = call.result;
+    required_size = call.required_size;
   }
   // Read and hold before publishing (upstream #5490): once the status is set,
   // or the cleanup below has run, the title may free or reuse the block and
@@ -585,7 +607,7 @@ void complete_call(const std::shared_ptr<Call>& call, AsyncBlock* block, Hresult
     // Cleanup runs before the block leaves the calls and its status is
     // published: neither lock is held meanwhile, the block stays valid, and
     // a waiting XAsyncGetStatus keeps waiting until the result is published.
-    call->invoke(kOpCleanup, block, 0, nullptr);
+    call.invoke(kOpCleanup, block, 0, nullptr);
   }
   {
     // The calls stay locked across removal and the status store, so that no
@@ -594,20 +616,46 @@ void complete_call(const std::shared_ptr<Call>& call, AsyncBlock* block, Hresult
     // sees the final status can use the block again at once.
     Calls& all = calls();
     const std::lock_guard calls_guard(all.lock);
-    const std::lock_guard state(call->lock);
+    const std::lock_guard state(call.lock);
     if (release_now) {
       const auto it = all.map.find(block);
-      if (it != all.map.end() && it->second == call) all.map.erase(it);
+      if (it != all.map.end() && it->second.get() == &call) all.map.erase(it);
     }
     size_word(block).store(required_size, std::memory_order_release);
     status_word(block).store(status_bits(result), std::memory_order_release);
-    call->done = true;
-    call->finished.notify_all();
+    call.done = true;
+    call.finished.notify_all();
   }
   if (routine != nullptr) {
     const Task task{block, nullptr, routine};
     if (!completion_queue || submit(completion_queue, kCompletion, 0, task) != kOk) task.run(true);
   }
+}
+
+// Ends one provider callback; the last one publishes a result accepted
+// while it was in flight.
+void end_provider_call(Call& call) {
+  bool finalize = false;
+  {
+    const std::lock_guard state(call.lock);
+    --call.active;
+    finalize = claim_finalize_locked(call);
+  }
+  if (finalize) finish_call(call);
+}
+
+void complete_call(Call& call, Hresult result, usize required_size) {
+  if (result == kPending) return;
+  bool finalize = false;
+  {
+    const std::lock_guard state(call.lock);
+    if (call.completing) return;
+    call.completing = true;
+    call.result = result;
+    call.required_size = required_size;
+    finalize = claim_finalize_locked(call);
+  }
+  if (finalize) finish_call(call);
 }
 
 // As XAsyncComplete, but only while `block` still carries the call with
@@ -616,15 +664,25 @@ void complete_call(const std::shared_ptr<Call>& call, AsyncBlock* block, Hresult
 void complete_with_context(AsyncBlock* block, const void* expected_context, Hresult result, usize required_size) {
   const std::shared_ptr<Call> call = find_call(block);
   if (!call || call->context != expected_context) return;
-  complete_call(call, block, result, required_size);
+  complete_call(*call, result, required_size);
 }
 
 void scheduled_work(void* context, bool canceled) {
-  AsyncBlock* block = static_cast<AsyncBlock*>(context);
-  const std::shared_ptr<Call> call = find_call(block);
-  if (!call) return;
-  const Hresult hr = canceled ? kAbort : call->invoke(kOpDoWork, block, 0, nullptr);
-  if (hr != kPending) XAsyncComplete(block, hr, 0);
+  Call& call = *static_cast<Call*>(context);
+  if (canceled) {
+    complete_call(call, kAbort, 0);
+    return;
+  }
+  AsyncBlock* block = nullptr;
+  {
+    const std::lock_guard state(call.lock);
+    if (call.completing) return;
+    ++call.active;
+    block = call.block;
+  }
+  const Hresult hr = call.invoke(kOpDoWork, block, 0, nullptr);
+  end_provider_call(call);
+  if (hr != kPending) complete_call(call, hr, 0);
 }
 
 }  // namespace
@@ -781,6 +839,7 @@ Hresult XAsyncBegin(AsyncBlock* block, void* context, const void* identity, cons
   call->provider = provider;
   call->context = context;
   call->identity = identity;
+  call->block = block;
   {
     Calls& all = calls();
     const std::lock_guard guard(all.lock);
@@ -789,24 +848,31 @@ Hresult XAsyncBegin(AsyncBlock* block, void* context, const void* identity, cons
     size_word(block).store(0, std::memory_order_release);
     all.map.emplace(block, call);
   }
+  {
+    const std::lock_guard state(call->lock);
+    ++call->active;
+  }
   // A failed begin fails the call, so the completion routine still runs.
   const Hresult hr = call->invoke(kOpBegin, block, 0, nullptr);
-  if (hr < 0) XAsyncComplete(block, hr, 0);
+  end_provider_call(*call);
+  if (hr < 0) complete_call(*call, hr, 0);
   return kOk;
 }
 
 Hresult XAsyncSchedule(AsyncBlock* block, u32 delay_ms) {
-  if (block == nullptr || !find_call(block)) return kInvalidArg;
+  if (block == nullptr) return kInvalidArg;
+  const std::shared_ptr<Call> call = find_call(block);
+  if (!call) return kInvalidArg;
   // A block in flight is valid.
   const Ref<Queue> queue = open_queue(block->queue);
   if (!queue) return kInvalidArg;
-  return submit(queue, kWork, delay_ms, Task{block, &scheduled_work});
+  return submit(queue, kWork, delay_ms, Task{call.get(), &scheduled_work, nullptr, call});
 }
 
 void XAsyncComplete(AsyncBlock* block, Hresult result, usize required_size) {
   const std::shared_ptr<Call> call = find_call(block);
   if (!call) return;
-  complete_call(call, block, result, required_size);
+  complete_call(*call, result, required_size);
 }
 
 Hresult XAsyncGetStatus(AsyncBlock* block, bool wait) {
@@ -830,14 +896,19 @@ Hresult XAsyncGetResultSize(AsyncBlock* block, usize* out) {
 }
 
 void XAsyncCancel(AsyncBlock* block) {
-  if (const std::shared_ptr<Call> call = find_call(block)) {
-    {
-      const std::lock_guard state(call->lock);
-      if (call->completing) return;
-    }
-    call->invoke(kOpCancel, block, 0, nullptr);
-    complete_call(call, block, kAbort, 0);
+  const std::shared_ptr<Call> call = find_call(block);
+  if (!call) return;
+  AsyncBlock* in_flight_block = nullptr;
+  {
+    const std::lock_guard state(call->lock);
+    if (call->completing || call->canceling) return;
+    call->canceling = true;
+    ++call->active;
+    in_flight_block = call->block;
   }
+  call->invoke(kOpCancel, in_flight_block, 0, nullptr);
+  end_provider_call(*call);
+  complete_call(*call, kAbort, 0);
 }
 
 Hresult XAsyncGetResult(AsyncBlock* block, const void* identity, usize buffer_size, void* buffer, usize* used) {

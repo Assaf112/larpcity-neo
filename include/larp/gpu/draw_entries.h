@@ -157,14 +157,25 @@ template <class A, class S>
         const std::optional<usize> n = a.numbered(index);
         if (n && !seen.named.test(*n)) seen.named.set(*n);
         const bool texture = a.is_texture_view(taken.view());
-        const bool ready_now = n && seen.ready(list, *n, kind, texture).has_value();
-        if (!ready_now && read) {
-          if (const std::optional<Steady> steady = a.readable_taken(kind, taken); steady && n) {
-            seen.made_ready(list, *n, *steady);
-          }
-        }
         std::optional<Lasts> ready;
-        if (n) ready = seen.ready(list, *n, kind, texture);
+        if constexpr (requires { A::kProductionAdapter; }) {
+          // One Seen query unless readable_taken changed its epoch.
+          if (n) ready = seen.ready(list, *n, kind, texture);
+          if (!ready && read) {
+            if (const std::optional<Steady> steady = a.readable_taken(kind, taken); steady && n) {
+              seen.made_ready(list, *n, *steady);
+              ready = seen.ready(list, *n, kind, texture);
+            }
+          }
+        } else {
+          const bool ready_now = n && seen.ready(list, *n, kind, texture).has_value();
+          if (!ready_now && read) {
+            if (const std::optional<Steady> steady = a.readable_taken(kind, taken); steady && n) {
+              seen.made_ready(list, *n, *steady);
+            }
+          }
+          if (n) ready = seen.ready(list, *n, kind, texture);
+        }
         return Entry{index, !ready.has_value(), ready.value_or(Lasts::Counts), Own::None};
       }
       case Kind::Direct:
@@ -243,6 +254,11 @@ template <class A, class S>
                                               const descriptor::host::HostHeap& host, usize heap_key,
                                               bool staged_here, u64 handle, ViewKind kind, bool read,
                                               std::optional<std::pair<Own, u32>> kept);
+[[nodiscard]] std::optional<Entry> list_entry_with_record(State& state, const HostList* list, std::optional<u32> title,
+                                                          const descriptor::host::HostHeap& host, usize heap_key,
+                                                          bool staged_here, u64 handle,
+                                                          const std::array<u64, 4>* pre_record, ViewKind kind,
+                                                          bool read, std::optional<std::pair<Own, u32>> kept);
 // Fills ListsHooks' list_entry, single, view_entry and twin_entry with the
 // above (the table's other entries stay).
 void install_entries() noexcept;

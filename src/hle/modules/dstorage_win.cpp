@@ -73,6 +73,12 @@ std::expected<usize, u32> read_at(void* file, u64 offset, std::span<u8> out) {
   return n;
 }
 
+std::expected<u64, u32> size(void* file) {
+  LARGE_INTEGER n{};
+  if (!GetFileSizeEx(file, &n)) return std::unexpected(static_cast<u32>(GetLastError()));
+  return static_cast<u64>(n.QuadPart);
+}
+
 std::optional<bool> seek_penalty(void* file) {
   // `\\?\Volume{...}\the\path`: the volume is the part before the 4th `\`.
   std::wstring path(512, L'\0');

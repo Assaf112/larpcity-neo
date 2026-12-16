@@ -244,6 +244,8 @@ struct HostList {
   [[nodiscard]] std::optional<std::pair<u64, u8*>> scratch(u64 len) const;
   // As scratch, with the buffer they are in (lent) and their offset there.
   [[nodiscard]] std::optional<ScratchPlace> scratch_view(u64 len) const;
+  // Raw table words only. Other views and constant buffers keep 256-byte alignment.
+  [[nodiscard]] std::optional<ScratchPlace> scratch_table(u64 len) const;
   // The bytes of scratch chunks the list holds now (after a reset: none).
   [[nodiscard]] u64 scratch_kept() const;
   // Clear's part: the scratch emptied, its chunks given back (HostListCalls::scratch_reset's real one).
@@ -276,6 +278,10 @@ struct HostList {
   [[nodiscard]] std::vector<std::shared_ptr<bufobj::Object>> take_open_uses() const;
   // Holds host copy `copy` until the reset, once: whether this was the list's first hold of it.
   bool hold_copy(const std::shared_ptr<shadow::Shadow>& copy) const;
+  [[nodiscard]] bool holds_copy_lately(const shadow::Shadow* copy) const noexcept {
+    const usize at = reinterpret_cast<usize>(copy);
+    return at != 0 && held_lately[(at >> 6) % kHeldLately].load(std::memory_order_relaxed) == at;
+  }
   // Keeps `object` alive until the reset, once per list (a reference of the list's own).
   void keep(IUnknown* object) const;
   void keep_resource(ID3D12Resource* object) const;
@@ -378,7 +384,7 @@ struct HostList {
   // What the list does on the CPU when it is submitted (behind deferred_mu; host_defer.h).
   mutable host::Deferred deferred;
   // Upload memory for data the list's draws make, reused after a reset.
-  mutable std::mutex scratch_mu;
+  mutable OwnerMutex scratch_mu;
   mutable host::Scratch scratch_;
   // Opened for recording and not cleared since.
   mutable std::atomic<bool> dirty{false};
@@ -438,7 +444,8 @@ struct HostList {
   // What the list kept for its last recording goes.
   void clear() const;
   // scratch and scratch_view: with `place`, the buffer too.
-  std::optional<ScratchPlace> scratch_at(u64 len, bool place) const;
+  enum class ScratchUse { General, Table };
+  std::optional<ScratchPlace> scratch_at(u64 len, bool place, ScratchUse use = ScratchUse::General) const;
   // The budget's words in the card's own memory, if the list can zero them itself (WriteBufferImmediate).
   ID3D12Resource* make_card_budget() const;
   // Records the zeroing of the card's copy: common, written as a copy, then left for unordered access.

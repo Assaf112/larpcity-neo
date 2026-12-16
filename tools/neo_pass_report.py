@@ -10,6 +10,8 @@ programs or interpret them as a speedup.
 
 The filters apply to each queue's own reporting windows. Timings use each
 window's clock and are weighted by its frame count. Queues can overlap.
+One stretch spans consecutive GPU marks. It can cover several dispatches,
+binding work and barriers. Per-stretch means use the total stretch count.
 A program ID in a shader_index CSV identifies source work only. It does
 not prove that a particular translation, replacement or driver blob ran.
 """
@@ -134,7 +136,9 @@ def analyze(lines: Iterable[bytes], min_kinds: int = 0, min_ms: float = 0,
             ids = [key.lower() for _, key in programs]
             group = "+".join(stage for stage, _ in programs) or ("layer" if name.startswith("layer:") else "other")
             groups[group] += total / n
-            row = {"pass": name, "ms_per_frame": total / n, "stretches_per_frame": slot["count"][name] / n,
+            count = slot["count"][name]
+            row = {"pass": name, "ms_per_frame": total / n, "stretches_per_frame": count / n,
+                   "stretches": count, "mean_ms_per_stretch": total / count,
                    "peak_ms": slot["peak"][name], "programs": ids}
             if index is not None:
                 row["missing_programs"] = [key for key in ids if key not in index]
@@ -163,23 +167,31 @@ def compare(reports: list[dict]) -> dict:
             if any(frames):
                 result["warnings"].append(f"{queue}: no selected frames in one or more captures")
             continue
-        costs = []
+        costs, counts, peaks = [], [], []
         missing = set()
         indexed = all("missing_programs" in q["passes"][0] for q in samples)
         for sample in samples:
-            times = Counter()
+            times, frequency, longest = Counter(), Counter(), Counter()
             for row in sample["passes"]:
                 missing.update(row.get("missing_programs", []))
                 roles = {(stage, key.lower()) for stage, key in PROGRAM.findall(row["pass"])
                          if stage in ("pixel", "compute")}
                 for role in roles:
                     times[role] += row["ms_per_frame"]
+                    frequency[role] += row["stretches"]
+                    longest[role] = max(longest[role], row["peak_ms"])
             costs.append(times)
+            counts.append(frequency)
+            peaks.append(longest)
         common = set.intersection(*(set(times) for times in costs))
         rows = []
         for stage, key in common:
             values = [times[stage, key] for times in costs]
+            stretches = [count[stage, key] for count in counts]
             row = {"stage": stage, "program": key, "associated_ms_per_frame": values,
+                   "stretches_per_frame": [s / n for s, n in zip(stretches, frames)],
+                   "mean_ms_per_stretch": [v * n / s for v, n, s in zip(values, frames, stretches)],
+                   "peak_ms": [peak[stage, key] for peak in peaks],
                    "minimum_ms_per_frame": min(values)}
             if indexed:
                 row["missing_from_index"] = key in missing
@@ -223,9 +235,11 @@ def main() -> None:
     for queue, q in result["queues"].items():
         if args.compare:
             print(f"{queue} queue   frames in input order: {q['frames']}")
-            print(" min ms/frame   program and stage   associated ms/frame in input order")
+            print(" min ms/frame   program and stage   [ms/frame, stretches/frame, mean ms/stretch, peak ms] per capture")
             for row in q["programs"][:args.top]:
-                times = " ".join(f"{v:.4f}" for v in row["associated_ms_per_frame"])
+                times = " ".join(f"[{v:.4f}, {s:.3f}, {m:.6f}, {p:.4f}]" for v, s, m, p in zip(
+                    row["associated_ms_per_frame"], row["stretches_per_frame"],
+                    row["mean_ms_per_stretch"], row["peak_ms"]))
                 note = " [missing index entry]" if row.get("missing_from_index") else ""
                 print(f"{row['minimum_ms_per_frame']:13.4f}   {row['program']} {row['stage']:7}   {times}{note}")
             continue
@@ -233,10 +247,11 @@ def main() -> None:
         if not q["frames"]:
             continue
         print(f"Timed work {q['ms_per_frame']:.4f} ms/frame")
-        print(" ms/frame   peak ms   pass")
+        print(" ms/frame  stretches/frame  mean ms/stretch   peak ms   pass")
         for row in q["passes"][:args.top]:
             note = " [missing index entries]" if row.get("missing_programs") else ""
-            print(f"{row['ms_per_frame']:9.4f} {row['peak_ms']:9.4f}   {ascii(row['pass'])}{note}")
+            print(f"{row['ms_per_frame']:9.4f} {row['stretches_per_frame']:16.3f} "
+                  f"{row['mean_ms_per_stretch']:16.6f} {row['peak_ms']:9.4f}   {ascii(row['pass'])}{note}")
 
 
 if __name__ == "__main__":

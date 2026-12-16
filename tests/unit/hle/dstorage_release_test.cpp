@@ -835,6 +835,16 @@ TEST(dstorage_worker_reuses_only_complete_reads_and_bounds_retention) {
   REQUIRE(written == sizeof src);
   void* file = dd::open_file_for_tests(path, false);
   REQUIRE(file != nullptr);
+  // Past 1 MiB, so its scratch is not retained; the read must fit the file
+  // to reach the scratch at all.
+  const auto large_path = check::work_dir() / "larp-worker-reads-large.bin";
+  REQUIRE(_wfopen_s(&f, large_path.c_str(), L"wb") == 0);
+  const std::vector<u8> large_src((1u << 20) + 1, 9);
+  const auto large_written = std::fwrite(large_src.data(), 1, large_src.size(), f);
+  std::fclose(f);
+  REQUIRE(large_written == large_src.size());
+  void* large_file = dd::open_file_for_tests(large_path, false);
+  REQUIRE(large_file != nullptr);
   for (const bool transient : {false, true}) {
     ds::Request reads[4]{};
     u8 out[3][8]{};
@@ -843,7 +853,7 @@ TEST(dstorage_worker_reuses_only_complete_reads_and_bounds_retention) {
     usize retained[4]{};
     for (usize i = 0; i < 4; ++i) {
       auto& r = reads[i];
-      r.source = file;
+      r.source = i == 3 ? large_file : file;
       r.destination = i == 3 ? large.data() : out[i];
       r.source_size = i == 3 ? static_cast<u32>(large.size()) : i == 1 ? 2u : 8u;
       r.destination_size = r.source_size;
@@ -851,7 +861,8 @@ TEST(dstorage_worker_reuses_only_complete_reads_and_bounds_retention) {
     }
     dd::run_reads_for_tests(reads, transient, results, retained);
     CHECK(results[0] == 0 && results[1] == 0);
-    CHECK(results[2] == ds::kEndOfFile && results[3] == ds::kEndOfFile);
+    CHECK(results[2] == ds::kEndOfFile && results[3] == 0);
+    CHECK(large[0] == 9 && large.back() == 9);
     CHECK(std::memcmp(src, out[0], sizeof src) == 0);
     CHECK(out[1][0] == 5 && out[1][1] == 6 && out[1][2] == 0);
     if (!transient) CHECK(out[2][0] == 0 && out[2][1] == 0);
@@ -859,9 +870,70 @@ TEST(dstorage_worker_reuses_only_complete_reads_and_bounds_retention) {
     CHECK(retained[1] == retained[0] && retained[2] == retained[0]);
     CHECK(retained[3] == 0);
   }
+  dd::release_file_for_tests(large_file);
   dd::release_file_for_tests(file);
   std::error_code ec;
   std::filesystem::remove(path, ec);
+  std::filesystem::remove(large_path, ec);
+}
+
+// dstorage.rs `a_past_eof_file_read_fails_without_allocating_source_size`
+// (upstream #5914): a file read whose range runs past the file's end fails
+// with kEndOfFile before the request's size is acquired, for the plain and the
+// compressed source alike; a range that fits is still read.
+TEST(dstorage_past_eof_file_read_fails_without_acquiring_source_size) {
+  const auto path = check::work_dir() / "larp-past-eof.bin";
+  FILE* f = nullptr;
+  REQUIRE(_wfopen_s(&f, path.c_str(), L"wb") == 0);
+  const u8 src[] = {'h', 'e', 'l', 'l', 'o'};
+  const auto written = std::fwrite(src, 1, sizeof src, f);
+  std::fclose(f);
+  REQUIRE(written == sizeof src);
+  void* file = dd::open_file_for_tests(path, false);
+  REQUIRE(file != nullptr);
+  u8 out[8]{};
+  ds::Request reads[3]{};
+  for (auto& r : reads) {
+    r.source = file;
+    r.destination = out;
+    r.destination_size = 0xFFFF'FFFFu;
+    r.source_size = 0xFFFF'FFFFu;
+    r.offset = 2;
+  }
+  reads[1].options = ds::kZlib;
+  reads[2].destination_size = 4;
+  reads[2].source_size = 4;
+  reads[2].offset = 1;
+  Hresult results[3]{};
+  usize retained[3]{};
+  dd::run_reads_for_tests(reads, false, results, retained);
+  CHECK(results[0] == ds::kEndOfFile);
+  CHECK(results[1] == ds::kEndOfFile);
+  CHECK(results[2] == 0);
+  CHECK(std::memcmp(out, "ello", 4) == 0);
+  dd::release_file_for_tests(file);
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+}
+
+// dstorage.rs `staging_mb_is_clamped_to_the_documented_range` and
+// `a_staging_size_past_u64_clamps_like_a_valid_huge_one` (upstream #5863).
+TEST(dstorage_staging_mb_is_clamped_to_the_documented_range) {
+  CHECK(dd::staging_mb("16") == 16u);
+  CHECK(dd::staging_mb("512") == 512u);
+  CHECK(dd::staging_mb("15") == 16u);
+  CHECK(dd::staging_mb("513") == 512u);
+  CHECK(dd::staging_mb(" 100 ") == 100u);
+}
+
+TEST(dstorage_a_staging_size_past_u64_clamps_like_a_valid_huge_one) {
+  CHECK(dd::staging_mb("18446744073709551615") == 512u);
+  CHECK(dd::staging_mb("18446744073709551616") == 512u);
+  CHECK(dd::staging_mb("340282366920938463463374607431768211455") == 512u);
+  CHECK(!dd::staging_mb("abc").has_value());
+  CHECK(!dd::staging_mb("-5").has_value());
+  CHECK(!dd::staging_mb("").has_value());
+  CHECK(!dd::staging_mb(std::nullopt).has_value());
 }
 
 TEST(dstorage_store_leaves_its_drive_keep_free) {

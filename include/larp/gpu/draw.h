@@ -388,6 +388,9 @@ struct DrawHooks {
 };
 void set_draw_hooks(const DrawHooks& hooks) noexcept;
 [[nodiscard]] const DrawHooks& draw_hooks() noexcept;
+// Tables may pack their words more tightly only for the standard host allocator.
+// Respect a custom scratch hook even when the caller copied the defaults.
+[[nodiscard]] std::optional<ScratchView> table_scratch_view(const HostList* list, u64 len);
 // The commands as D3D12 calls, bufobj's count; the rest left as it is.
 void install_defaults() noexcept;
 // draw.rs in the tables of the modules that ask it (draw_install.cpp):
@@ -1088,6 +1091,15 @@ struct State {
   // kUserGroupBase, kUserQuadMask, kUserMemoryBase, kUserViewBias,
   // sites::kUserRtas.., kUserViewAddress and + 1).
   [[nodiscard]] u32 host_word(bool compute, u32 kind, u8 slot, u32 dword, const MemoryReady* memory) const;
+  // Inline fast path for the host-only user-data kinds every translated shader
+  // carries: kUserMemoryBase 0x100, kUserGroupBase 0x104, kUserRtas 0x105..0x108,
+  // kUserQuadMask 0x109, kUserZero 0x10a.
+  [[nodiscard]] u32 host_word_fast(bool cs, u32 kind, u8 slot, u32 dword, const MemoryReady* memory) const {
+    if (kind == 0x10a || kind == 0x104 || (kind >= 0x105 && kind < 0x109)) return 0;
+    if (kind == 0x109) return quad_bits;
+    if (kind == 0x100) return memory != nullptr ? memory->base : 0;
+    return host_word(cs, kind, slot, dword, memory);
+  }
   // For a shader that reads title memory by address: memory::ready with
   // the root views' addresses and the root constants (none with no view
   // heap bound, or where memory.rs gives none).

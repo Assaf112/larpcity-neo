@@ -2,36 +2,60 @@
 
 LarpCity Neo is an experimental C++ compatibility layer for Windows. Both editions include the Direct3D 12 renderer, shader translator, launcher and configuration tools.
 
-## Test 12
+## Test 13
 
-[**Download the Windows FULL packages**](https://github.com/larpcity/larpcity-neo/releases/tag/neo-t12) · [**Controls**](CONTROLS.md) · [**Features and settings**](FEATURES.md)
+[**Download Test 13**](https://github.com/larpcity/larpcity-neo/releases/tag/neo-t13) · [**Controls**](CONTROLS.md) · [**Features and settings**](FEATURES.md) · [**Printable guide**](https://github.com/larpcity/larpcity-neo/releases/download/neo-t13/LarpCity-Neo-Test-13-Guide.pdf)
 
-Choose the edition for your adapter. Check the ZIP against its matching SHA-256 file, then extract it into a new folder. Keep a backup of your settings and data. Open `LarpNeo.exe`, choose an input mode and select **Play**. Updated shader metadata can add preparation time on the first run.
+Test 13 adds optional cache, audio and memory settings to the launcher. Both Windows editions include the C++ renderer and shader translator. The default key bindings stay the same.
 
-| What changed | What to expect |
-| --- | --- |
-| NVIDIA memory | Cards with up to 8 GiB of dedicated memory use smaller buffer blocks. Tier 2 devices in this group share compact texture heaps. Neither setting lowers image quality. |
-| NVIDIA shader compatibility | Adapters with a maximum wave size of 32 now use SDK-compatible metadata. The 64-lane compatibility path remains available. |
-| AMD shader compatibility | Neo reads uniform pixel shader descriptor indices from the first active lane. On identified RDNA 2 adapters one compute shader keeps distinct indices for different lanes. |
-| AMD preparation | When available Windows commit falls below 4 GiB, at most two workers start speculative pipelines. Other workers can still serve immediate requests. Normal preparation resumes at 6 GiB of headroom. |
-| Both editions | Neo submits the final buffer comparison separately so preceding copies can finish their state transitions. The buffer allocator rechecks free space before keeping a new block. |
+Choose the edition for your adapter. Verify the ZIP with its matching SHA-256 file and extract it into a new folder. Back up your settings and data. Open **LarpNeo.exe** and keep **pipeline_misses = wait** for the first comparison. Allow time for initial shader preparation.
 
-**Verification still needed.** Device removal, driver hangs and visual artifacts remain under investigation. If the problem returns, follow the [diagnostics guide](FEATURES.md#troubleshooting-and-private-diagnostics) and add the build, adapter, driver and steps to [the matching issue](https://github.com/larpcity/larpcity-neo/issues). Review reports for personal information before sharing.
+### What changed
 
-Thanks to [iceboerg00 and the larp-amd contributors](https://github.com/iceboerg00/larp-amd) for the [pixel shader investigation](https://github.com/iceboerg00/larp-amd/commit/9fc9808c00c3ed28ab7eeccb53e10101b77e18b3) and [RDNA 2, preparation and queue-ordering work](https://github.com/iceboerg00/larp-amd/commit/3b762b79156dc5cef91aef785ef18b902bef998b). Neo adapts those findings to its C++ implementation. Thanks to everyone who shared crash reports and comparison runs.
+- **Launcher**. Open **Settings → Advanced settings** to try one change at a time. The experimental packed pipeline cache groups new entries into fewer files and keeps existing loose entries readable. Audio decode workers move decoding and reverb to worker threads.
+- **Memory**. Whole geometry buffers are optional and require at least 14 GiB of dedicated video memory and enough available budget. On supported NVIDIA adapters, ray-tracing counters can use mapped video memory automatically. Shared memory remains the fallback.
+- **NVIDIA**. The optional Streamline backend requires a separate compatible runtime. Enable frame generation separately if you use it.
+- **AMD**. Shader translation distinguishes shared texture indices from per-lane selections. Native AMD builds can simplify empty branches. Devices that support it can combine anisotropic filtering with point mip selection.
+- **Recording and uploads**. Neo reuses descriptor records, avoids redundant lookups, skips unused upload timing work and retains resources across split submissions. The thread that queues previously listed pipelines now requests below-normal priority.
+- **Diagnostics**. Reports separate GPU queue gaps, pipeline creation, memory pressure and device removal. Optional per-thread timing helps identify when recording and submission occur. Capture comparisons can flag differences between consecutive frames.
 
-## Development after Test 12
+The advanced launcher choices start at **default**. Explicit settings in `bin/neo-switches.txt` take priority. Select **default** and remove any corresponding override to return to the standard behavior.
 
-The changes below are on `main`. The Test 12 downloads above are unchanged.
+### Known issues
+
+**Switching upscaling modes can cause a severe slowdown on an 8 GiB adapter.** A drop occurred after switching from Performance back to Balanced while video memory use exceeded the Windows budget. The cause is under investigation. If performance stays low, close Neo and restart with the preferred mode already selected.
+
+First-use pipeline stalls can still occur with cached entries. Stale buffer reads, rendering artifacts, device removal and driver hangs remain under investigation. Both editions receive offline checks. Physical AMD verification is still needed.
+
+For a repeatable issue, include the adapter, driver, profile, cache state and any settings changed just before the problem. Review diagnostics for personal information and keep memory dumps private. [Report an issue](https://github.com/larpcity/larpcity-neo/issues).
+
+## Test 13 contributors
 
 | Area | Change | Contributors |
 | --- | --- | --- |
 | Command recording | Claim list state and resource records per operation. Readers and competing recorders wait for exclusive access. | [leixner](https://github.com/leixner) [#385](https://github.com/larpcity/larpcity-neo/pull/385) |
+| Command recording | Pack small descriptor tables more tightly, reuse command list interfaces and allow concurrent view and texture lookups. | [leixner](https://github.com/leixner) [#413](https://github.com/larpcity/larpcity-neo/pull/413) |
+| Descriptor tables | Skip scanning byte entries when a shader needs no slot-only views. | [leixner](https://github.com/leixner) [#434](https://github.com/larpcity/larpcity-neo/pull/434) |
+| Descriptor tables | Reuse a descriptor record during table assembly and deferred reads while checking that its view is still current. | [leixner](https://github.com/leixner) [#412](https://github.com/larpcity/larpcity-neo/pull/412) |
+| Buffer bindings | Reuse a recording list’s existing buffer hold for repeated bindings and keep a reference when the binding outlives its lookup. | [leixner](https://github.com/leixner) [#411](https://github.com/larpcity/larpcity-neo/pull/411) |
 | Memory reports | Count refusals separately for the streaming budget and arena space, and calculate per-minute rates only for timed reports. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#402](https://github.com/larpcity/larpcity-neo/pull/402) |
 | Startup timing | Measure pipeline startup across midnight and UTC offsets, and flag unusable timestamps as unknown. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#404](https://github.com/larpcity/larpcity-neo/pull/404) |
+| Startup scheduling | Request below-normal priority for the thread that queues previously listed pipelines. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#439](https://github.com/larpcity/larpcity-neo/pull/439) |
+| Kernel services | Separate shared module behavior from Windows calls for paths, thread diagnostics and exception handling. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#435](https://github.com/larpcity/larpcity-neo/pull/435) |
+| Platform services | Share the networking, store, system and user modules across host implementations. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#436](https://github.com/larpcity/larpcity-neo/pull/436) |
+| Text input | Keep the Windows dialog separate from shared text-entry and runtime logic. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#437](https://github.com/larpcity/larpcity-neo/pull/437) |
+| Audio | Separate decoder, DSP and audio memory logic from Windows worker and allocation calls. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#438](https://github.com/larpcity/larpcity-neo/pull/438) |
+| Loader | Separate shared loader logic from Windows-specific services and stack collection. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#440](https://github.com/larpcity/larpcity-neo/pull/440) |
+| Save data and networking | Separate shared save and networking logic from Windows file and socket operations. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#427](https://github.com/larpcity/larpcity-neo/pull/427) |
+| Shared modules | Build the speech, async, package and graphics layout modules from shared sources. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#428](https://github.com/larpcity/larpcity-neo/pull/428) |
+| Loader | Separate shared loader code from Windows memory and platform services. | [xXCrusaderXx](https://github.com/xXCrusaderXx) [#429](https://github.com/larpcity/larpcity-neo/pull/429) |
+| Pipeline diagnostics | Include eligible worker creations in pipeline totals and show their share separately from the waiting thread’s own work. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#431](https://github.com/larpcity/larpcity-neo/pull/431) |
 | GPU diagnostics | Report device loss, removal codes, diagnostic availability and subsequent pipeline errors. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#403](https://github.com/larpcity/larpcity-neo/pull/403) |
 | Build diagnostics | Read current build names and identify adapters when DXGI and Windows report different vendors. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#406](https://github.com/larpcity/larpcity-neo/pull/406) |
 | Capture comparison | Compare render targets by frame and pass, locate the first difference above a threshold and flag unusual pixel patterns. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#409](https://github.com/larpcity/larpcity-neo/pull/409) |
+| Capture sequences | Check consecutive frames for flicker and avoid treating cleared 16-bit depth as a NaN marker. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#423](https://github.com/larpcity/larpcity-neo/pull/423) |
+| Command validation | Check copy regions, depth and stencil clears, indirect arguments and query destinations before recording. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#408](https://github.com/larpcity/larpcity-neo/pull/408) |
+| Sampler compatibility | Check sampler settings and use point mip selection with anisotropic filtering on supported devices. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#410](https://github.com/larpcity/larpcity-neo/pull/410) |
 | GPU timing | Show per-queue gaps in benchmark reports with separate window medians and frame-weighted averages. | [starmrgamer123-hub](https://github.com/starmrgamer123-hub) [#405](https://github.com/larpcity/larpcity-neo/pull/405) |
 | Descriptor staging | Let readers share cached views and avoid updating the range index for views without tracked memory ranges. | [leixner](https://github.com/leixner) [#399](https://github.com/larpcity/larpcity-neo/pull/399) |
 | Draw bindings | Avoid copying resource references when a constant buffer only needs a GPU address. Use the installed callback for each command list query. | [leixner](https://github.com/leixner) [#400](https://github.com/larpcity/larpcity-neo/pull/400) |
@@ -57,6 +81,24 @@ The changes below are on `main`. The Test 12 downloads above are unchanged.
 | Build options | Opt into link-time GPU optimization and AVX2 on supported x64 MSVC builds. Both options default to off. | [leixner](https://github.com/leixner) [#387](https://github.com/larpcity/larpcity-neo/pull/387) |
 
 The [launcher’s advanced settings](FEATURES.md#advanced-launcher-settings) now offer packed caching, audio workers, whole geometry buffers and NVIDIA Streamline. All four start at **default**. Test one change at a time.
+
+## Test 12 archive
+
+[**Download the Windows FULL packages**](https://github.com/larpcity/larpcity-neo/releases/tag/neo-t12) · [**Controls**](CONTROLS.md) · [**Features and settings**](FEATURES.md)
+
+Choose the edition for your adapter. Check the ZIP against its matching SHA-256 file, then extract it into a new folder. Keep a backup of your settings and data. Open `LarpNeo.exe`, choose an input mode and select **Play**. Updated shader metadata can add preparation time on the first run.
+
+| What changed | What to expect |
+| --- | --- |
+| NVIDIA memory | Cards with up to 8 GiB of dedicated memory use smaller buffer blocks. Tier 2 devices in this group share compact texture heaps. Neither setting lowers image quality. |
+| NVIDIA shader compatibility | Adapters with a maximum wave size of 32 now use SDK-compatible metadata. The 64-lane compatibility path remains available. |
+| AMD shader compatibility | Neo reads uniform pixel shader descriptor indices from the first active lane. On identified RDNA 2 adapters one compute shader keeps distinct indices for different lanes. |
+| AMD preparation | When available Windows commit falls below 4 GiB, at most two workers start speculative pipelines. Other workers can still serve immediate requests. Normal preparation resumes at 6 GiB of headroom. |
+| Both editions | Neo submits the final buffer comparison separately so preceding copies can finish their state transitions. The buffer allocator rechecks free space before keeping a new block. |
+
+**Verification still needed.** Device removal, driver hangs and visual artifacts remain under investigation. If the problem returns, follow the [diagnostics guide](FEATURES.md#troubleshooting-and-private-diagnostics) and add the build, adapter, driver and steps to [the matching issue](https://github.com/larpcity/larpcity-neo/issues). Review reports for personal information before sharing.
+
+Thanks to [iceboerg00 and the larp-amd contributors](https://github.com/iceboerg00/larp-amd) for the [pixel shader investigation](https://github.com/iceboerg00/larp-amd/commit/9fc9808c00c3ed28ab7eeccb53e10101b77e18b3) and [RDNA 2, preparation and queue-ordering work](https://github.com/iceboerg00/larp-amd/commit/3b762b79156dc5cef91aef785ef18b902bef998b). Neo adapts those findings to its C++ implementation. Thanks to everyone who shared crash reports and comparison runs.
 
 ## Test 11 archive
 

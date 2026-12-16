@@ -54,6 +54,10 @@ std::atomic<bool> g_keyboard_driving{false};
 std::atomic<u32> g_drag_range_bits{0};
 /// `flight_mouse`.
 std::atomic<bool> g_flight_mouse{false};
+namespace {
+/// The window and poll threads invalidate pending shortcuts without sharing their state.
+std::atomic<u64> g_action_epoch{0};
+}  // namespace
 
 /// `first`, else `second` (the variable's older name).
 std::optional<std::string> env_either(const wchar_t* first, const wchar_t* second) {
@@ -82,6 +86,7 @@ void sync_atomics(const LiveStore& s) {
   g_lmb_melee.store(c.lmb_melee, std::memory_order_relaxed);
   g_ads_sens_bits.store(std::bit_cast<u32>(c.ads_sensitivity), std::memory_order_relaxed);
   g_walk_scale_bits.store(std::bit_cast<u32>(c.walk_scale), std::memory_order_relaxed);
+  g_action_epoch.fetch_add(1, std::memory_order_relaxed);
   g_config_rev.fetch_add(1, std::memory_order_release);
   g_store_init.store(true, std::memory_order_release);
 }
@@ -245,8 +250,6 @@ std::atomic<u8> g_rebind_mouse_vk{0};
 /// Aiming a weapon on foot now (set by mnk_pad).
 std::atomic<bool> g_armed_aiming{false};
 /// The capture was let go because the world map opened; taken back when it
-/// The window and poll threads invalidate pending shortcuts without sharing their state.
-std::atomic<u64> g_action_epoch{0};
 /// closes.
 std::atomic<bool> g_map_released{false};
 /// Wait for F10 to open the menu or come up before restoring mouse capture.
@@ -299,7 +302,6 @@ namespace {
 bool is_captured() noexcept { return g_captured.load(std::memory_order_acquire); }
 uptr capture_hwnd() noexcept { return g_capture_hwnd.load(std::memory_order_acquire); }
 uptr raw_input_hwnd() {
-  g_action_epoch.fetch_add(1, std::memory_order_relaxed);
   const std::lock_guard lock(g_raw_input_mutex);
   return g_raw_input_hwnd;
 }

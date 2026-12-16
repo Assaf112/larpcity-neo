@@ -105,6 +105,18 @@ struct Saved {
 
 }  // namespace
 
+TEST(gpu_host_answers_anisotropic_point_mips_are_device_local) {
+  ho::Host::Answers older, newer;
+  int queries = 0;
+  const auto unavailable = [&] { ++queries; return false; };
+  const auto available = [&] { ++queries; return true; };
+  CK(!older.aniso_point_mip(unavailable));
+  CK(newer.aniso_point_mip(available));
+  CK(!older.aniso_point_mip(available));
+  CK(newer.aniso_point_mip(unavailable));
+  CK(queries == 2);
+}
+
 TEST(gpu_host_answers_are_asked_once_and_let_go_last) {
   const Saved saved;
   stand_in();

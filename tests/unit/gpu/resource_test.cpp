@@ -8,7 +8,9 @@
 #include <malloc.h>
 
 #include <array>
+#include <barrier>
 #include <bit>
+#include <thread>
 #include <cstring>
 #include <vector>
 
@@ -837,7 +839,19 @@ TEST(gpu_resource_host_copies_through_host_d3d12) {
   const u32 clear[5] = {40, 0x3f800000, 0, 0, 0};
   ob::This d = nullptr;
   CHECK(at<CreateCommitted>(dev, 27)(dev, &kDefault, 0, &depth, 0x10, clear, &rs::kResourceIids[0], &d) == ob::kOk);
+  // Both makers may miss the shared read. Exactly one creates the host
+  // resource, and the title holds it until the two callers have finished.
+  const u64 before_depth = rs::g_copies_made.load();
+  std::barrier depth_start(2);
+  ID3D12Resource* other_depth = nullptr;
+  std::thread second_maker([&] {
+    depth_start.arrive_and_wait();
+    other_depth = rs::host_resource(d);
+  });
+  depth_start.arrive_and_wait();
   ID3D12Resource* const depth_host = rs::host_resource(d);
+  second_maker.join();
+  CHECK(other_depth == depth_host && rs::g_copies_made.load() == before_depth + 1);
   REQUIRE(depth_host != nullptr);
   CHECK(depth_host->GetDesc().Format == DXGI_FORMAT_R32_TYPELESS);
   CHECK(depth_host->GetDesc().Flags == D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);

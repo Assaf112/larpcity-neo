@@ -30,9 +30,12 @@ struct Config {
   Path cache_dir;                // LARP_CACHE_DIR: all derived data; may be deleted at any time
   Path data_dir;                 // LARP_DATA_DIR: what titles write and must keep
 
-  // From the environment; defaults to %LOCALAPPDATA%/larp-neo/{cache,data}
-  // (elsewhere $XDG_CACHE_HOME or ~/.cache). The Rust build's default is
-  // `larp/{cache,data}`: this edition never writes there by default.
+  // From the environment; defaults on Windows to
+  // %LOCALAPPDATA%/larp-neo/{cache,data} and on POSIX (XDG) to
+  // $XDG_CACHE_HOME/larp-neo/cache and $XDG_DATA_HOME/larp-neo/data
+  // (elsewhere ~/.cache/larp-neo/cache and ~/.local/share/larp-neo/data), so
+  // data that titles must keep is never in the cache. The Rust build's
+  // default is `larp/{cache,data}`: this edition never writes there by default.
   [[nodiscard]] static Result<Config> load() noexcept;
 
   // `<root>/<sub>`, policy-checked, then created.

@@ -77,16 +77,30 @@ Result<Path> default_dir(std::string_view name) {
     if (p && !p->is_absolute()) p.reset();
     return p;
   };
+  // Not the Rust build's `larp`: the two editions keep apart what they write
+  // (their caches share the shader and pipeline folders' format, their image
+  // and storage caches do not), unless the environment names one folder for both.
+#if defined(_WIN32)
   std::optional<Path> base = absolute("LOCALAPPDATA");
   if (!base) base = absolute("XDG_CACHE_HOME");
   if (!base) {
     if (auto home = absolute("HOME")) base = *home / ".cache";
   }
   if (!base) return err(Errc::NotFound);  // set LARP_CACHE_DIR and LARP_DATA_DIR
-  // Not the Rust build's `larp`: the two editions keep apart what they write
-  // (their caches share the shader and pipeline folders' format, their image
-  // and storage caches do not), unless the environment names one folder for both.
   return *base / "larp-neo" / Path(name);
+#else
+  // POSIX (XDG): data and cache are separate roots, so what a title must
+  // keep is never in the folder a clean-up may delete. LARP_DATA_DIR and
+  // LARP_CACHE_DIR (in Config::load) still take precedence over these.
+  if (name == "cache") {
+    if (auto xdg = absolute("XDG_CACHE_HOME")) return *xdg / "larp-neo" / "cache";
+    if (auto home = absolute("HOME")) return *home / ".cache" / "larp-neo" / "cache";
+    return err(Errc::NotFound);  // set LARP_CACHE_DIR and LARP_DATA_DIR
+  }
+  if (auto xdg = absolute("XDG_DATA_HOME")) return *xdg / "larp-neo" / "data";
+  if (auto home = absolute("HOME")) return *home / ".local" / "share" / "larp-neo" / "data";
+  return err(Errc::NotFound);  // set LARP_CACHE_DIR and LARP_DATA_DIR
+#endif
 }
 
 Result<Path> subdir(const Path& root, std::string_view sub) {

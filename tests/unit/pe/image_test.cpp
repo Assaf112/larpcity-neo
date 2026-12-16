@@ -25,6 +25,12 @@ const char* kKernel32 = "C:/Windows/System32/kernel32.dll";
 
 TEST(pe_kernel32_exports_imports) {
   const auto file = read_file(kKernel32);
+#if !defined(_WIN32)
+  if (file.empty()) {
+    std::printf("  (no Windows kernel32.dll on this system: not tested)\n");
+    return;
+  }
+#endif
   REQUIRE(!file.empty());
   Arena a;
   auto info = pe::ImageInfo::parse(file, a);
@@ -62,6 +68,12 @@ TEST(pe_rejects_non_pe) {
 // never a crash or an out-of-bounds read (run under ASan in CI).
 TEST(pe_truncation_and_corruption_are_errors) {
   const auto file = read_file(kKernel32);
+#if !defined(_WIN32)
+  if (file.empty()) {
+    std::printf("  (no Windows kernel32.dll on this system: not tested)\n");
+    return;
+  }
+#endif
   REQUIRE(!file.empty());
   Arena a;
   for (usize n = 0; n < 4096 && n < file.size(); n += 7) {

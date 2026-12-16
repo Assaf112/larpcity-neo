@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -6,10 +7,16 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+#if defined(_WIN32)
 #include <process.h>
 #include <windows.h>
 #ifdef _DEBUG
 #include <crtdbg.h>
+#endif
+#else
+#include <signal.h>
+#include <unistd.h>
+#define _getpid getpid
 #endif
 #include "check.h"
 
@@ -28,7 +35,7 @@ void drop_dead_runs(const fs::path& under) {
   std::vector<fs::path> dead;
   std::error_code ec;
   for (fs::directory_iterator it(under, ec), end; !ec && it != end; it.increment(ec)) {
-    const std::wstring name = it->path().filename().native();
+    const std::wstring name = it->path().filename().wstring();
     if (!name.starts_with(kPrefix) || name.size() == kPrefix.size() || name.size() > kPrefix.size() + 9) continue;
     unsigned long pid = 0;
     bool number = true;
@@ -39,6 +46,7 @@ void drop_dead_runs(const fs::path& under) {
     if (!number) continue;
     // Over: no process has the number. (One that cannot be asked counts as running.)
     bool over = false;
+#if defined(_WIN32)
     if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
       DWORD code = 0;
       over = GetExitCodeProcess(process, &code) != 0 && code != STILL_ACTIVE;
@@ -46,6 +54,9 @@ void drop_dead_runs(const fs::path& under) {
     } else {
       over = GetLastError() == ERROR_INVALID_PARAMETER;
     }
+#else
+    over = ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
+#endif
     if (over) dead.push_back(it->path());
   }
   for (const fs::path& dir : dead) fs::remove_all(dir, ec);

@@ -1,0 +1,76 @@
+# The Linux build (the linux-gcc presets) before the loader, the HLE and the GPU layer have their POSIX parts:
+# it builds the libraries that are platform-neutral already, and larp_unit with their tests. Included at the end
+# of CMakeLists.txt; nothing here applies to a Windows build.
+#
+# larp_loader, larp_hle and larp_gpu stay defined, so the lists above need no POSIX branch, but are left out of
+# `all`, and so is every target that links one of them. A later step that ports one of them takes it off
+# kPosixPending and adds its tests to kPosixTestDirs.
+if(WIN32)
+  return()
+endif()
+
+set(kPosixPending larp_loader larp_hle larp_gpu)
+# The test folders (tests/unit/<dir>/) whose library builds on POSIX.
+set(kPosixTestDirs core formats pe game pipeline shader)
+# Tests in those folders whose code under test is still in a Windows-only source (`*_win.cpp`).
+set(kCallsWindowsCode
+  tests/unit/game/prompts_test.cpp)
+# The libraries larp_unit links on POSIX.
+set(kPosixTestLibs larp_core larp_pe larp_formats larp_game larp_pipeline larp_shader Zydis)
+
+set_target_properties(${kPosixPending} PROPERTIES EXCLUDE_FROM_ALL ON)
+
+# Every other target that links a pending library waits with it.
+get_property(_larp_targets DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_target IN LISTS _larp_targets)
+  if(_target STREQUAL "larp_unit" OR _target IN_LIST kPosixPending)
+    continue()
+  endif()
+  get_target_property(_type ${_target} TYPE)
+  if(_type STREQUAL "INTERFACE_LIBRARY" OR _type STREQUAL "UTILITY")
+    continue()
+  endif()
+  get_target_property(_libs ${_target} LINK_LIBRARIES)
+  if(NOT _libs)
+    continue()
+  endif()
+  foreach(_pending IN LISTS kPosixPending)
+    if(_pending IN_LIST _libs)
+      set_target_properties(${_target} PROPERTIES EXCLUDE_FROM_ALL ON)
+      break()
+    endif()
+  endforeach()
+endforeach()
+
+# Tests whose program waits too (refdiff links the loader, the HLE and the GPU layer): ctest shows them as
+# disabled, not failed.
+get_property(_larp_tests DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY TESTS)
+foreach(_test IN LISTS _larp_tests)
+  if(_test MATCHES "^refdiff_")
+    set_tests_properties(${_test} PROPERTIES DISABLED ON)
+  endif()
+endforeach()
+
+if(NOT TARGET larp_unit)
+  return()
+endif()
+
+# larp_unit: tests/unit/main.cpp and the tests of kPosixTestDirs; their helpers in those folders come along.
+get_target_property(_sources larp_unit SOURCES)
+set(_kept)
+foreach(_source IN LISTS _sources)
+  set(_keep OFF)
+  if(_source STREQUAL "tests/unit/main.cpp")
+    set(_keep ON)
+  endif()
+  foreach(_dir IN LISTS kPosixTestDirs)
+    if(_source MATCHES "^tests/unit/${_dir}/")
+      set(_keep ON)
+    endif()
+  endforeach()
+  if(_keep AND NOT _source IN_LIST kCallsWindowsCode)
+    list(APPEND _kept ${_source})
+  endif()
+endforeach()
+set_property(TARGET larp_unit PROPERTY SOURCES ${_kept})
+set_property(TARGET larp_unit PROPERTY LINK_LIBRARIES ${kPosixTestLibs})

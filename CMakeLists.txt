@@ -124,6 +124,9 @@ if(MINGW)
   # The assembler makes every aligned vector move an unaligned one (as fast on an aligned address).
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-Wa,-muse-unaligned-vector-move>")
   include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/include/mingw)
+elseif(UNIX)
+  # The MSVC CRT calls the shared sources make on a path.
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${PROJECT_SOURCE_DIR}/include/larp/core/posix_compat.h>")
 endif()
 
 include(cmake/LarpTarget.cmake)
@@ -555,7 +558,7 @@ larp_library(larp_shader
   src/shader/emit/bitcode.cpp
   src/shader/emit/pairs.cpp
   src/shader/emit/container.cpp
-  src/shader/emit/validator_win.cpp)
+  $<$<PLATFORM_ID:Windows>:src/shader/emit/validator_win.cpp>)
 target_link_libraries(larp_shader PUBLIC larp_core larp_formats)
 # larp-shader emit/wave.rs, counted.rs and threading.rs.
 target_sources(larp_shader PRIVATE src/shader/emit/wave.cpp src/shader/emit/counted.cpp src/shader/emit/threading.cpp)
@@ -2270,3 +2273,6 @@ include(cmake/Launcher.cmake)
 
 # The MinGW-w64 GCC cross-build: GNU counterparts of MASM, #pragma comment(lib) and /DELAYLOAD.
 include(cmake/MinGW.cmake)
+
+# The Linux build: what it builds and tests until the loader, HLE and GPU layer are ported.
+include(cmake/LinuxTests.cmake)

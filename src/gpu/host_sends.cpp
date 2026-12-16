@@ -598,12 +598,23 @@ void card_sent(Host& host, usize queue) {
   if (clock == nullptr) return;
   const auto zone = submitzones::within(submitzones::Kind::Host);
   bool wake_waits = false;
+  std::optional<WinError> failed;
   {
     std::lock_guard lock(clock->lock);
-    const u64 value = card_clock_sent(clock->state, queue, c().now());
-    wake_waits = queue == queues::kGraphics && !clock->state.waits[queue].empty();
-    // Our queue and the clock's fence.
-    (void)c().signal(submission_queue(host, queue), clock->fences[queue], value);
+    const u64 value = clock->state.sent[queue] + 1;
+    // Our queue and the clock's fence. Commit the send only if it is signalled, so the watcher never waits for a
+    // value its fence will not reach.
+    if (auto signalled = c().signal(submission_queue(host, queue), clock->fences[queue], value); !signalled) {
+      failed = signalled.error();
+    } else {
+      (void)card_clock_sent(clock->state, queue, c().now());
+      wake_waits = queue == queues::kGraphics && !clock->state.waits[queue].empty();
+    }
+  }
+  if (failed) {
+    c().fail(std::format("the card's clock fence could not be signalled on the {} queue ({})", queues::name(queue),
+                         error_text(*failed)));
+    return;
   }
   clock->sent[queue].notify_one();
   if (wake_waits) clock->waits[queue].notify_one();

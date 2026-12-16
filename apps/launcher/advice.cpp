@@ -129,6 +129,16 @@ std::vector<Change> plan_apply(const PcReport& report, const Ini& options, const
   const std::vector<OptionKey> keys = option_keys(flavor);
   std::vector<Change> out;
   bool mode_applied = false;
+  bool have_mode_item = false;
+  for (const AdviceItem& item : report.items)
+    if (item.where == Where::OptionsIni && item.key == "graphics_mode") have_mode_item = true;
+  // A report with no mode recommendation was made with the file's own mode already in effect.
+  if (!have_mode_item) {
+    if (const std::optional<std::string> mode = options.get("graphics_mode")) {
+      const std::string current = lower(*mode);
+      mode_applied = current != "default" && option_valid(flavor, "graphics_mode", current);
+    }
+  }
   // options.ini first: whether the mode is applied decides what the mode covers in settings.ini.
   for (const Where where : {Where::OptionsIni, Where::SettingsIni}) {
     for (const AdviceItem& item : report.items) {
@@ -150,7 +160,11 @@ std::vector<Change> plan_apply(const PcReport& report, const Ini& options, const
         }
         const std::optional<std::string> has = options.get(item.key);
         c.from = lower(has.value_or(std::string(known->shipped)));
-        if (c.from == lower(c.to)) continue;
+        if (c.from == lower(c.to)) {
+          // A mode the file already has is as applied as one ticked for this Apply.
+          if (c.key == "graphics_mode" && lower(c.to) != "default") mode_applied = true;
+          continue;
+        }
         if (!option_valid(flavor, item.key, lower(c.to))) {
           c.possible = false;
           c.blocked = "this package's launchers do not take that value";

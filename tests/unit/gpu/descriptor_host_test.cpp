@@ -1037,6 +1037,65 @@ TEST(gpu_descriptor_host_a_released_slot_taken_again_keeps_the_new_takers_resour
   CK(retired.size() <= kRounds);
 }
 
+namespace {
+// A lock whose held state the fake device calls can see.
+struct FakeMutex {
+  bool locked = false;
+  void lock() { locked = true; }
+  void unlock() { locked = false; }
+};
+}  // namespace
+
+// A dynamic slot released with a marked null kind keeps that kind until it is
+// taken again: the device clear runs outside next_mu_, and the slot is taken
+// before the lock lets go, so no other taker is handed it before its clear.
+TEST(gpu_descriptor_host_dynamic_clears_marks_outside_the_lock_before_reuse) {
+  FakeMutex next_mu;
+  constexpr u32 kCount = 4;
+  std::vector<bool> taken(kCount, true);
+  taken[0] = false;
+  std::array<std::atomic<u8>, kCount> kinds{};
+  for (auto& kind : kinds) kind.store(dh::kNullKindOther, std::memory_order_relaxed);
+  kinds[0].store(dh::kNullKindBufSrv, std::memory_order_relaxed);
+  // Slot 0 was given back with a null kind still marked.
+  u32 kept = 7;
+  const std::vector<u32> old = dh::give_back<u32>(
+      next_mu, taken, 1, 0, kCount, 0, 1, [&](usize) { return kept; }, [](u32) {});
+  CK(old == std::vector<u32>{7} && kept == 7 && !taken[0] && kinds[0].load() == dh::kNullKindBufSrv);
+  u32 next = 0;
+  std::atomic<u32> free{kCount - 1}, too_long{~u32{0}};
+  bool clear_under_lock = false;
+  std::vector<u32> cleared;
+  std::optional<u32> inner;
+  const auto clear = [&](u32 local, u8 kind) {
+    clear_under_lock = clear_under_lock || next_mu.locked;
+    cleared.push_back(local);
+    CK(kind == dh::kNullKindBufSrv);
+    // While slot 0 is clearing, another taker may take slot 1 but never 0.
+    inner = dh::take_dynamic(next_mu, taken, next, free, too_long, kinds.data(), 0, 1,
+                             [](u32, u8) { CK(false); });
+  };
+  const std::optional<u32> got =
+      dh::take_dynamic(next_mu, taken, next, free, too_long, kinds.data(), 0, 1, clear);
+  RQ(got.has_value());
+  CK(*got == 0 && cleared == std::vector<u32>{0} && !clear_under_lock);
+  CK(inner.has_value() && *inner == 1);
+  CK(kinds[0].load() == dh::kNullKindOther && !next_mu.locked);
+  CK(free.load() == kCount - 2 && taken[0] && taken[1]);
+
+  // A slot with no marked null kind is taken without a device clear; a run
+  // that cannot be found leaves the pool and its markers alone.
+  std::atomic<u32> none{~u32{0}};
+  u32 next_run = 0;
+  auto no_clear = [](u32, u8) { CK(false); };
+  taken.assign(kCount, false);
+  const auto pair = dh::take_dynamic(next_mu, taken, next_run, none, too_long, kinds.data(), 0, 2, no_clear);
+  RQ(pair.has_value());
+  CK(*pair == 0 && next_run == 2 && none.load() == kCount - 2);
+  const auto too_many = dh::take_dynamic(next_mu, taken, next_run, none, too_long, kinds.data(), 0, kCount, no_clear);
+  CK(!too_many.has_value() && next_run == 2 && none.load() == kCount - 2);
+}
+
 // Only slots that were taken are emptied and counted, and a range past the
 // dynamic slots or one that overflows is cut where they end.
 TEST(gpu_descriptor_host_give_back_counts_and_empties_only_taken_slots) {

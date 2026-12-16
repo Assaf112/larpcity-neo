@@ -222,6 +222,42 @@ TEST(dstorage_reads_files_and_memory_with_zlib_in_queue_order) {
   release(file);
 }
 
+TEST(dstorage_zlib_file_retry_recovers_only_bounded_exact_file_blocks) {
+  void* f = factory();
+  const auto dir = test_dir();
+  const std::vector<u8> data = {'r', 'e', 'c', 'o', 'v', 'e', 'r'};
+  const auto packed = zlib_stored(data);
+  const auto path = dir / L"retry-source.bin";
+  {
+    std::ofstream o(path, std::ios::binary | std::ios::trunc);
+    o.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    o.write(reinterpret_cast<const char*>(packed.data()), static_cast<std::streamsize>(packed.size()));
+  }
+  void* file = open_file(f, path);
+  REQUIRE(file != nullptr);
+  ds::Request request{};
+  request.options = ds::kZlib;
+  request.source = file;
+  request.offset = data.size();
+  request.source_size = static_cast<u32>(packed.size());
+  request.destination_size = static_cast<u32>(data.size());
+  std::vector<u8> out(data.size(), 0xCC);
+  CHECK(ds::detail::retry_zlib_file_block_for_tests(request, out, ds::kInvalidData));
+  CHECK(out == data);
+
+  std::vector<u8> unchanged(data.size(), 0xCC);
+  request.destination_size -= 1;
+  CHECK(!ds::detail::retry_zlib_file_block_for_tests(request, unchanged, ds::kInvalidData));
+  CHECK(unchanged == std::vector<u8>(data.size(), 0xCC));
+  request.destination_size = static_cast<u32>(data.size());
+  request.options |= ds::kMemorySource;
+  CHECK(!ds::detail::retry_zlib_file_block_for_tests(request, unchanged, ds::kInvalidData));
+  request.options = ds::kZlib;
+  CHECK(!ds::detail::retry_zlib_file_block_for_tests(request, unchanged, larp::hle::xgameruntime::kOk));
+  release(file);
+  release(f);
+}
+
 TEST(dstorage_unsupported_requests_fail_and_close_drops_unsubmitted) {
   void* f = factory();
   void* q = make_queue(f, 8, 1);

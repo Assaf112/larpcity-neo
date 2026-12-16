@@ -53,6 +53,12 @@ std::optional<u64> State::structure_view_address(bool cs, u8 slot, u32 dword) co
 
 u32 State::host_word(bool cs, u32 kind, u8 slot, u32 dword, const MemoryReady* memory) const {
   namespace em = larp::shader::emit;
+  // Keep State::host_word_fast's inline literals locked to the emit constants.
+  static_assert(em::shader::kUserMemoryBase == 0x100);
+  static_assert(em::shader::kUserGroupBase == 0x104);
+  static_assert(em::sites::kUserRtas == 0x105 && em::sites::kRtasViews == 4);
+  static_assert(em::shader::kUserQuadMask == 0x109);
+  static_assert(em::shader::kUserZero == 0x10a);
   // Set between the parts of a large dispatch (`group_base`).
   if (kind == em::shader::kUserGroupBase) return 0;
   // Added to the row of every other user-data read (kUserZero).

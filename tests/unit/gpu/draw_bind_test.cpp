@@ -222,6 +222,38 @@ TEST(draw_bind_sets_what_changed_and_sends_user_data) {
   CK(st.scratch.made.size() == 1 && st.scratch.values.size() == 3);
 }
 
+// A state with host_word_fast (the production State) answers the host's own
+// user-data words through it; a state without one still asks host_word.
+TEST(draw_bind_host_words_take_the_fast_path_when_the_state_has_one) {
+  struct StFast : St {
+    mutable int fast_calls = 0;
+    u32 host_word_fast(bool, u32 kind, u8, u32, const dr::MemoryReady*) const {
+      ++fast_calls;
+      return 0x8800 + kind;
+    }
+  };
+  Pipe p;
+  Stage s;
+  s.user_data = std::pair<u32, u32>{4, 2};
+  s.t.host.user_data = {{0, 0, static_cast<RootType>(0x10a), 0}, {1, 0, static_cast<RootType>(0x109), 0}};
+  p.stages.push_back(s);
+  {
+    Fake a;
+    StFast st;
+    CK(dr::bind_by(a, st, nullptr, p, false));
+    CK(st.fast_calls == 2);
+    REQUIRE(st.sent.constants_.size() == 1);
+    CK((st.sent.constants_[0].second == std::vector<u32>{0x890a, 0x8909}));
+  }
+  {
+    Fake a;
+    St st;
+    CK(dr::bind_by(a, st, nullptr, p, false));
+    REQUIRE(st.sent.constants_.size() == 1);
+    CK((st.sent.constants_[0].second == std::vector<u32>{0x77, 0x77}));
+  }
+}
+
 TEST(draw_bind_drops_without_its_tables_lists) {
   Fake a;
   St st;

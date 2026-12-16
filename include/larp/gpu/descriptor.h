@@ -19,6 +19,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <compare>
 #include <optional>
 #include <span>
@@ -305,6 +306,17 @@ struct Record {
 // The record at `handle` (a slot of a view heap), if it names a view that is
 // no constant buffer view: what a staged view is found by.
 [[nodiscard]] std::optional<Record> staged_record(u64 handle);
+[[nodiscard]] inline std::optional<Record> staged_record_from(std::span<const u32, 8> words) noexcept {
+  if (words[0] != kViewTag || kind_of(words[2]) == kConstant) return std::nullopt;
+  return Record{words[1], words[2], {words[3], words[4], words[5], words[6], words[7]}};
+}
+[[nodiscard]] std::array<u64, 4> capture_slot(u64 handle) noexcept;
+[[nodiscard]] std::optional<View> view_from(std::span<const u32, 8> words);
+
+// Draw lists keep each record as four 64-bit words for comparison.
+[[nodiscard]] inline std::array<u32, 8> record_words(const std::array<u64, 4>& record) noexcept {
+  return std::bit_cast<std::array<u32, 8>>(record);
+}
 
 // A write of the record at a handle under way: readers of its stripe read
 // again until the guard goes. Holds no lock; nothing is to be waited for

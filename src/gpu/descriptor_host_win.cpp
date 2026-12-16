@@ -1,4 +1,5 @@
 #include "larp/gpu/descriptor_host.h"
+#include "larp/shader/emit/dense.h"
 #include "larp/shader/emit/emit.h"
 
 #include <windows.h>
@@ -7,6 +8,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <format>
 #include <limits>
@@ -21,6 +23,40 @@
 
 namespace larp::gpu::descriptor::host {
 namespace {
+
+// D3D12_FEATURE_D3D12_OPTIONS19 and its data, which the MinGW headers lack.
+constexpr D3D12_FEATURE kFeatureOptions19 = static_cast<D3D12_FEATURE>(48);
+struct Options19 {
+  BOOL mismatching_output_dimensions;
+  UINT sample_counts_with_no_outputs;
+  BOOL point_sampling_never_rounds_up;
+  BOOL rasterizer_desc2;
+  BOOL narrow_quadrilateral_lines;
+  BOOL aniso_filter_with_point_mip;
+  UINT max_sampler_heap_size;
+  UINT max_sampler_heap_size_with_static_samplers;
+  UINT max_view_heap_size;
+  BOOL compute_only_custom_heap;
+};
+static_assert(sizeof(Options19) == 40 && offsetof(Options19, aniso_filter_with_point_mip) == 20);
+
+// Cache only a query on the owning device. Hooks and standalone heaps can
+// supply other devices, including before the process Host exists.
+bool aniso_point_mip(ID3D12Device* dev) {
+  const auto ask = [dev](bool report) {
+    Options19 o{};
+    const HRESULT hr = dev->CheckFeatureSupport(kFeatureOptions19, &o, sizeof o);
+    const bool supported = SUCCEEDED(hr) && o.aniso_filter_with_point_mip != FALSE;
+    if (report) {
+      LARP_LOG(Info, "gpu", "host sampler anisotropic point mip support",
+               log_arg("options19_hr", static_cast<i32>(hr)), log_arg("supported", supported));
+    }
+    return supported;
+  };
+  auto* const owner = ::larp::gpu::host::host_if_initialized();
+  if (owner && owner->device == dev) return owner->answers.aniso_point_mip([&] { return ask(true); });
+  return ask(false);
+}
 
 static_assert(sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC) == 40 && sizeof(D3D12_UNORDERED_ACCESS_VIEW_DESC) == 40);
 static_assert(sizeof(D3D12_SAMPLER_DESC) == sizeof(std::array<u32, 13>));
@@ -813,6 +849,7 @@ void write_shift(const Shifts* shifts, u32 index, u32 shift) noexcept {
   // (A shift past a byte never equals what is held, and is stored.)
   if (u32{held.load(std::memory_order_relaxed)} == shift) return;
   held.store(static_cast<u8>(shift), std::memory_order_relaxed);
+  if (!shifts->card_) return;
   // Inside the mapping; shaders read it while we write (a dword, written
   // with the slot's descriptor, which they read at the same time likewise).
   *static_cast<volatile u32*>(shifts->card_ + index) = shift;
@@ -1367,7 +1404,7 @@ std::optional<MadeView> make(const View& v, usize at, BufferCopy* owner) {
     return MadeView{};
   }
   if (const auto* const s = std::get_if<ConsoleSampler>(&v)) {
-    const sampler::HostDesc console = sampler::console(s->desc);
+    const sampler::HostDesc console = sampler::for_host(s->desc, aniso_point_mip(dev));
     D3D12_SAMPLER_DESC desc;
     std::memcpy(&desc, &console, sizeof desc);
     // A slot of our sampler heap.
@@ -1632,6 +1669,9 @@ std::unique_ptr<HostHeap> HostHeap::make(bool sampler, u32 count) {
   u8* shifts_data = nullptr;
   if (table("raw view shifts by view heap slot", shifts_buffer, hh.shifts_gpu_, shifts_data))
     hh.shifts_ = std::make_shared<Shifts>(reinterpret_cast<u32*>(shifts_data), std::move(shifts_buffer));
+  else if (!sampler && (shader::emit::shader_opt() & (shader::emit::kOptSelectiveBias | shader::emit::kOptPackedBias)))
+    // A fully packed program still reads the CPU mirror when neither GPU allocation succeeded.
+    hh.shifts_ = std::make_shared<Shifts>(nullptr, Kept{});
   // A view heap: [0, count) the title's, `title_null` null, the single
   // slots, the staged views, null to the end.
   hh.count_ = fitted;
@@ -1850,7 +1890,7 @@ std::optional<u64> HostHeap::strides_gpu() const noexcept {
   return strides_ ? std::optional<u64>(strides_gpu_) : std::nullopt;
 }
 std::optional<u64> HostHeap::shifts_gpu() const noexcept {
-  return shifts_ != nullptr ? std::optional<u64>(shifts_gpu_) : std::nullopt;
+  return shifts_ && shifts_->card_ ? std::optional<u64>(shifts_gpu_) : std::nullopt;
 }
 
 void HostHeap::set_shift(u32 index, u32 shift) const noexcept { write_shift(shifts_.get(), index, shift); }

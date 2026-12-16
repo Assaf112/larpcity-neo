@@ -44,7 +44,7 @@ Launcher edits can create `options.ini.bak` and `settings.ini.bak`. Check the pr
 
 ### Advanced launcher settings
 
-Available on `main` after Test 12. In **Settings → Advanced settings**, change one option at a time. These choices apply next time you select **Play** in the launcher. They leave the command scripts unchanged. Select **default** to stop requesting an option. An explicit entry for one of these four switches in `bin\neo-switches.txt` takes priority, including edits made while the launcher is open.
+In **Settings → Advanced settings**, change one option at a time. These choices apply next time you select **Play** in the launcher. They leave the command scripts unchanged. Select **default** to stop requesting an option. An explicit entry for one of these four switches in `bin\neo-switches.txt` takes priority, including edits made while the launcher is open.
 
 | Option | When to try it | Equivalent switch |
 | --- | --- | --- |
@@ -185,7 +185,7 @@ Leave these unset for normal use. Change one line per comparison and keep the sa
 | Both | `LARP_DXIL_LAYOUT=original` | Neo uses SDK-compatible shader metadata on AMD and on NVIDIA adapters reporting a maximum wave size of 32 or 64. Use `original` to compare. Switching layouts can trigger shader preparation. |
 | NVIDIA | `LARP_BUFFER_HEAP_MB=128` | Cards with up to 8 GiB of dedicated memory use 32 MiB buffer blocks. Other cards use 128 MiB. Choose `32`, `64` or `128` to compare. |
 | NVIDIA | `LARP_COMPACT_TEXHEAPS=0` | On cards with up to 8 GiB and Tier 2 support, Neo shares compact texture heaps by default. Use `0` for separate 64 MiB pools, `1` for separate compact pools or `shared` to request sharing on Tier 2. |
-| AMD | `LARP_JOIN_EDGES=0` | On `main` after Test 12, Neo simplifies empty shader branches by default on native AMD. Set `0` to compare. Under Wine the default is off and `1` opts in. Changing the effective setting can trigger preparation. |
+| AMD | `LARP_JOIN_EDGES=0` | Neo simplifies empty shader branches by default on native AMD. Set `0` to compare. Under Wine the default is off and `1` opts in. Changing the effective setting can trigger preparation. |
 | AMD | `LARP_HEAP_FIRST_LANE=0` | AMD normally reads a uniform pixel shader descriptor index from the first active lane. Set `0` to compare with the earlier behavior or `1` to enable it explicitly. |
 | AMD RDNA 2 | `LARP_HEAP_NONUNIFORM=0` | Identified RDNA 2 adapters preserve per-lane descriptor selection in one affected compute shader by default. `0` disables that workaround. `1` forces it for that shader on AMD. |
 | Both | `LARP_ONE_QUEUE=1` | Routes compute work through the graphics queue for diagnosis. Separate queues are the default, including on RDNA 2. Sharing a queue can reduce overlap. |
@@ -205,10 +205,10 @@ The following comparisons are opt-in unless a row says otherwise. Keep `pipeline
 | Full retention threshold | `LARP_NEO_KEEP_ALL_RAM_GB=1` requests full retention on systems with 64 GB of RAM and at least 64 GiB of free Windows commit. A number of 32 or higher sets a custom RAM threshold. Leave this off on memory-constrained systems. |
 | First-use compilation | `LARP_NEO_PIPELINE_MISS_WORKER=1` can assign a requested graphics pipeline to an idle worker while the caller waits. The separate `pipeline_misses = worker` option can skip an affected draw. |
 | Video memory | `LARP_NEO_CARD_RESERVE=1` requests a reservation from Windows. `LARP_NEO_CARD_TRIM=1` avoids retaining extra streamed textures while over target. Low and lowest request both automatically. `LARP_NEO_BUDGET_ADVISOR` logs budget reductions by default. Set `0` to silence it. |
-| Texture conversion | On `main` after Test 12, `LARP_NEO_DETILE_BANDS=1` lets up to three CPU helpers share eligible texture conversions of at least 1 MiB. Off by default. Remove it if CPU contention or stutter increases. |
-| Queue timing | On `main` after Test 12, `LARP_CARD_TIMES=full` or `passes` includes a separate GPU gaps line for each measured queue. See [how to interpret queue timing](tools/NEO-BENCH.md#investigate-a-frame-gap). |
-| Compute queue | On `main` after Test 12, `LARP_COMPUTE_LANE=1` lets more eligible work use a separate compute queue. This experiment stays off with PIX, Streamline or a single queue. Remove the switch if display or stability changes. |
-| Ray-tracing counters | On builds from main after Test 12, leave `LARP_NEO_RT_COUNTS_ON_CARD` unset for automatic selection. Native Windows builds try mapped video memory on discrete NVIDIA adapters with GPU upload support. Set `0` to use shared memory or `1` to request mapped video memory explicitly. Diagnostics and failed allocations use shared memory. Test 12 uses shared memory by default. |
+| Texture conversion | `LARP_NEO_DETILE_BANDS=1` lets up to three CPU helpers share eligible texture conversions of at least 1 MiB. Off by default. Remove it if CPU contention or stutter increases. |
+| Queue timing | `LARP_CARD_TIMES=full` or `passes` includes a separate GPU gaps line for each measured queue. See [how to interpret queue timing](tools/NEO-BENCH.md#investigate-a-frame-gap). |
+| Compute queue | `LARP_COMPUTE_LANE=1` lets more eligible work use a separate compute queue. This experiment stays off with PIX, Streamline or a single queue. Remove the switch if display or stability changes. |
+| Ray-tracing counters | Leave `LARP_NEO_RT_COUNTS_ON_CARD` unset for automatic selection. Native Windows builds try mapped video memory on discrete NVIDIA adapters with GPU upload support. Set `0` to use shared memory or `1` to request mapped video memory explicitly. Diagnostics and failed allocations use shared memory. |
 | Memory experiments | `LARP_NEO_GEOMETRY_WHOLE=1` tries whole geometry buffers where the adapter and memory budget allow. `LARP_NEO_EPOCH_WATCH=1` changes memory write tracking and can use more RAM for sparse workloads. Test each separately. |
 | Pipeline cache writer | `LARP_NEO_BLOB_WRITER` is on by default. It raises writer priority when work accumulates. `LARP_NEO_BLOB_FLUSH_S` controls how long shutdown waits for pending writes, from 2 to 600 seconds, default 90. |
 | Audio | `LARP_AUDIO_DECODE_THREAD=1` moves decoding and convolution to workers. `LARP_SOUND_THREADS=1` requests Windows Pro Audio scheduling for eligible threads. Reverb is enabled by default. Use `LARP_DSP_REVERB=0` to compare dry audio. |

@@ -419,6 +419,8 @@ struct Lower {
   std::optional<std::pair<V, V>> table_cbv(const resource::Source& src, std::optional<u32> end);
   std::set<std::pair<u8, u32>> slot_entries_;
   std::set<std::pair<u8, u32>> halves_only_;
+  std::set<std::tuple<u8, u8, u32>> packed_words_;
+  void index_packed_words();
   std::vector<std::array<u32, 4>> samplers_;
   const std::map<std::pair<resource::Site, bool>, const resource::Source*>& descriptors_;
   const std::map<resource::Site, resource::Address>& scalar_;

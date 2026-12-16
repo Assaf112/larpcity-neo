@@ -210,13 +210,26 @@ Result<BindReport> LoadedImage::bind_imports(const ::larp::resolve::ImportResolv
   // Delay-load slots are bound eagerly too, so the title's own delay-load
   // helper (which would ask the host) never runs.
   for (const pe::ImportModule& module : info_.imports) {
+    DllBinding* per_dll = nullptr;
+    for (DllBinding& d : report.by_dll)
+      if (to_ascii_lowercase(d.dll) == to_ascii_lowercase(module.dll)) per_dll = &d;
+    if (!per_dll) per_dll = &report.by_dll.emplace_back(DllBinding{std::string(module.dll), 0, 0, 0});
     for (const pe::ImportEntry& entry : module.entries) {
       const ::larp::resolve::Resolution found = resolver.resolve(module.dll, entry.symbol);
       if (found.found) {
         switch (found.provenance) {
-          case ::larp::resolve::Provenance::Hle: report.hle += 1; break;
-          case ::larp::resolve::Provenance::Host: report.host += 1; break;
-          case ::larp::resolve::Provenance::Title: report.title += 1; break;
+          case ::larp::resolve::Provenance::Hle:
+            report.hle += 1;
+            per_dll->hle += 1;
+            break;
+          case ::larp::resolve::Provenance::Host:
+            report.host += 1;
+            per_dll->host += 1;
+            break;
+          case ::larp::resolve::Provenance::Title:
+            report.title += 1;
+            per_dll->title += 1;
+            break;
         }
         slots.emplace_back(entry.iat_rva, found.address);
       } else {

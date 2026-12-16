@@ -383,10 +383,9 @@ TEST(dlssfg_feature_mvfg_rejects_depth_and_motion_of_different_extents) {
   CK(std::holds_alternative<mv::Context>(feature->of));
   CK(g_mvfg_made == 1 && g_mvfg_render == (std::array<u32, 2>{1280, 720}));
   CK(fg::features_made(fg::Generator::Mvfg) == 1);
-  CK(g_said == (std::vector<std::string>{"memory",
-                                         "MVFG frame generation: context made picture=1920x1080 render=1280x720 "
-                                         "card_memory_mb=0 generated_each=0",
-                                         "memory"}));
+  CK(g_said == (std::vector<std::string>{"memory", "memory",
+                                         "MVFG frame generation: context made picture=1920x1080 format 10 "
+                                         "render=1280x720 card_memory_mb=0 generated_each=0"}));
 }
 
 TEST(dlssfg_feature_own_list_lets_go_allocator_then_list) {

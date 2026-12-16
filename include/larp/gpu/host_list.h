@@ -383,7 +383,9 @@ struct HostList {
   mutable OwnerMutex deferred_mu;
   // Copies the list holds, each at the place its address falls on, 0 for none (written under deferred_mu).
   mutable std::array<std::atomic<usize>, kHeldLately> held_lately{};
-  // Ring of 1-bit bloom masks for the last 64 written textures (indexed by texture_writes_ & 63).
+  // Ring of the last 64 written textures (indexed by write & 63): (write + 1) << 7 | the texture's bloom bit index
+  // (kNoBloomBit for none). The write number lets a reader tell a slot not yet stored or already reused.
+  static constexpr u64 kNoBloomBit = 64;
   mutable std::array<std::atomic<u64>, 64> texture_write_ring_{};
   // What the list does on the CPU when it is submitted (behind deferred_mu; host_defer.h).
   mutable host::Deferred deferred;

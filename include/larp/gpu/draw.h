@@ -43,7 +43,6 @@
 
 #include "larp/core/base.h"
 #include "larp/core/containers/flat_map.h"
-#include "larp/gpu/descriptor_stage.h"
 #include "larp/gpu/descriptor.h"
 #include "larp/gpu/descriptor_stage.h"
 #include "larp/gpu/list.h"

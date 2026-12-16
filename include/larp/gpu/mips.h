@@ -328,8 +328,8 @@ void reset();
 // Tests: whether the handles' lock is free to take (try-locked from another
 // thread, then released; false: held).
 [[nodiscard]] bool lock_free();
-// Tests: run once, on this thread, before the next read's destination memory
-// is made (before the handles' lock is taken).
+// Tests: run once, on this thread, when the next read's destination memory is
+// made, before its allocation (before the handles' lock is taken).
 void set_read_memory_hook(std::move_only_function<void()> hook);
 
 }  // namespace detail

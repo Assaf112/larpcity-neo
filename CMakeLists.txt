@@ -182,7 +182,9 @@ larp_library(larp_loader
   src/loader/hooks.cpp
   src/loader/thunks.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/thunks_win.cpp>
+  src/loader/crash.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/crash_win.cpp>
+  src/loader/crash_report.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/crash_report_win.cpp>
   src/loader/stacks.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/stacks_win.cpp>

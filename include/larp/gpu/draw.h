@@ -840,6 +840,9 @@ struct Scratch {
   std::vector<u32> words;
   std::vector<Placed> starts;
   std::vector<u32> selected;
+  // Per-table descriptor classifications and the twin kinds in table_lists.
+  std::vector<std::pair<u32, ViewKind>> viewed;
+  std::vector<std::optional<ViewKind>> kinds;
   void clear();
 };
 

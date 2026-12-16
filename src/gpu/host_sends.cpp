@@ -156,7 +156,8 @@ void small_and_heap_send(Host& host, u64 number) {
     std::vector<CopyRef> copies;
     copies.reserve(total);
     for (const pieces::CopyUp& p : pieces) {
-      copies.push_back(CopyRef{static_cast<CopyClass>(p.copy_class), res(p.to), res(p.from), p.offset, p.at, p.len});
+      copies.push_back(
+          CopyRef{static_cast<CopyClass>(p.copy_class), res(p.to), res(p.from), p.offset, p.at, p.len});
     }
     for (const shadow::OwnedSend& send : up) {
       copies.push_back(CopyRef{c().copy_uploaded(send.copy) ? CopyClass::Object : CopyClass::Taken,
@@ -582,7 +583,8 @@ void pieces_send(Host& host, u64 number) {
   std::vector<CopyUp> refs;
   refs.reserve(copies.size());
   for (const pieces::CopyUp& p : copies) {
-    refs.push_back(CopyUp{static_cast<CopyClass>(p.copy_class), res(p.to), res(p.from), p.offset, p.at, p.len});
+    refs.push_back(
+        CopyUp{static_cast<CopyClass>(p.copy_class), res(p.to), res(p.from), p.offset, p.at, p.len});
   }
   copy_send(host, number, refs);
   c().pieces_sent(copies);

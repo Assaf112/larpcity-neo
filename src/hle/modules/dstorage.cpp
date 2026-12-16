@@ -257,34 +257,50 @@ constexpr u64 kCost[detail::kPriorityClasses] = {1000, 100, 10, 1};
 // The console's default staging buffer.
 constexpr u64 kStaging = u64{32} << 20;
 
+// The first of `names` that is set in the environment.
+const char* env_first(std::initializer_list<const char*> names) {
+  for (const char* name : names) {
+    if (const char* raw = std::getenv(name)) return raw;
+  }
+  return nullptr;
+}
+
+// A whole number, surrounding whitespace ignored; none if empty or not a
+// number. One past u64 is none, or with `saturate` the largest u64.
+std::optional<u64> parse_number(std::string_view v, bool saturate) {
+  const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+  while (!v.empty() && space(v.front())) v.remove_prefix(1);
+  while (!v.empty() && space(v.back())) v.remove_suffix(1);
+  if (!v.empty() && v.front() == '+') v.remove_prefix(1);
+  if (v.empty()) return std::nullopt;
+  u64 x = 0;
+  bool past = false;
+  for (const char c : v) {
+    if (c < '0' || c > '9') return std::nullopt;
+    if (x > (~u64{0} - static_cast<u64>(c - '0')) / 10) {
+      if (!saturate) return std::nullopt;
+      past = true;
+    } else {
+      x = x * 10 + static_cast<u64>(c - '0');
+    }
+  }
+  return past ? ~u64{0} : x;
+}
+
 // A whole number in an environment variable (the first of `names` that is
 // set), surrounding whitespace ignored; none if unset or not a number.
 std::optional<u64> env_number(std::initializer_list<const char*> names) {
-  for (const char* name : names) {
-    const char* raw = std::getenv(name);
-    if (raw == nullptr) continue;
-    std::string_view v(raw);
-    const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
-    while (!v.empty() && space(v.front())) v.remove_prefix(1);
-    while (!v.empty() && space(v.back())) v.remove_suffix(1);
-    if (!v.empty() && v.front() == '+') v.remove_prefix(1);
-    if (v.empty()) return std::nullopt;
-    u64 x = 0;
-    for (const char c : v) {
-      if (c < '0' || c > '9' || x > (~u64{0} - static_cast<u64>(c - '0')) / 10) return std::nullopt;
-      x = x * 10 + static_cast<u64>(c - '0');
-    }
-    return x;
-  }
-  return std::nullopt;
+  const char* const raw = env_first(names);
+  return raw != nullptr ? parse_number(raw, false) : std::nullopt;
 }
 
 // `LARP_DSTORAGE_STAGING_MB` (16 to 512): the staging buffer's size whatever
 // the title asks for.
 std::optional<u64> staging_override() {
   static const std::optional<u64> bytes = [] {
-    const auto mb = env_number({"LARP_DSTORAGE_STAGING_MB", "DARNER_DSTORAGE_STAGING_MB"});
-    return mb ? std::optional<u64>(std::clamp<u64>(*mb, 16, 512) << 20) : std::nullopt;
+    const char* const raw = env_first({"LARP_DSTORAGE_STAGING_MB", "DARNER_DSTORAGE_STAGING_MB"});
+    const auto mb = detail::staging_mb(raw != nullptr ? std::optional<std::string_view>(raw) : std::nullopt);
+    return mb ? std::optional<u64>(*mb << 20) : std::nullopt;
   }();
   return bytes;
 }
@@ -668,6 +684,22 @@ struct WorkerScratch {
   }
 };
 
+// Reads `r.source_size` bytes at `r.offset` of the request's file into
+// `scratch.source`. The range is checked against the file's length first: a
+// request past the end fails with kEndOfFile instead of acquiring the size it
+// asked for (a title's ask can be u32 max, 4 GiB) on the way to failing.
+Res<std::span<u8>> read_file_bytes(const Request& r, WorkerScratch& scratch) {
+  const usize size = r.source_size;
+  if (size != 0) {
+    const auto length = io::size(file_of(r).handle);
+    if (!length) return std::unexpected(from_win32(length.error()));
+    if (r.offset > *length || size > *length - r.offset) return std::unexpected(kEndOfFile);
+  }
+  const std::span<u8> bytes = scratch.source.acquire(size);
+  if (auto ok = read_into(r, bytes); !ok) return std::unexpected(ok.error());
+  return bytes;
+}
+
 // A compressed request's source: borrowed from memory, or read into `scratch.source`.
 Res<std::span<const u8>> read_source(const Request& r, WorkerScratch& scratch) {
   LARP_ZONE("dstorage: read the source");
@@ -675,9 +707,9 @@ Res<std::span<const u8>> read_source(const Request& r, WorkerScratch& scratch) {
   if ((r.options & kMemorySource) != 0) {
     return std::span<const u8>(static_cast<const u8*>(r.source), size);
   }
-  const std::span<u8> bytes = scratch.source.acquire(size);
-  if (auto ok = read_into(r, bytes); !ok) return std::unexpected(ok.error());
-  return std::span<const u8>(bytes);
+  const auto bytes = read_file_bytes(r, scratch);
+  if (!bytes) return std::unexpected(bytes.error());
+  return std::span<const u8>(*bytes);
 }
 
 // Inflates a zlib stream into `out`, returning the bytes written. A stream
@@ -813,9 +845,9 @@ Res<> execute(const Request& r, const std::optional<MipDestination>& into, Worke
     // even when no bytes could be read.
     std::span<const u8> staged;
     if ((options & kMemorySource) == 0) {
-      const std::span<u8> buf = scratch.source.acquire(n);
-      if (auto ok = read_into(r, buf); !ok) return std::unexpected(fail(r, ok.error(), "reading the plain source"));
-      staged = buf;
+      const auto buf = read_file_bytes(r, scratch);
+      if (!buf) return std::unexpected(fail(r, buf.error(), "reading the plain source"));
+      staged = *buf;
     }
     auto done = into_destination(r, into, n, [&](std::span<u8> out) -> Res<usize> {
       if ((options & kMemorySource) == 0) {
@@ -1127,6 +1159,12 @@ namespace detail {
 usize memory_cap(std::optional<u64> ram_gib) noexcept {
   if (!ram_gib) return 8;
   return *ram_gib <= 16 ? 4 : *ram_gib <= 24 ? 6 : *ram_gib <= 32 ? 12 : *ram_gib <= 64 ? 16 : 24;
+}
+
+std::optional<u64> staging_mb(std::optional<std::string_view> value) noexcept {
+  if (!value) return std::nullopt;
+  const auto mb = parse_number(*value, true);
+  return mb ? std::optional<u64>(std::clamp<u64>(*mb, 16, 512)) : std::nullopt;
 }
 
 usize workers_for(std::optional<u64> ram_gib, usize parallelism) noexcept {

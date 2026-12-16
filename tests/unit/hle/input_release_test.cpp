@@ -458,6 +458,28 @@ TEST(mouse_alt_tab_drops_an_unread_tab_until_pressed_again) {
   CHECK(poll({ks(0x09)}) == LEFT_SHOULDER);
 }
 
+TEST(mouse_window_messages_keep_pending_shortcuts_and_a_settings_change_drops_them) {
+  const Mocked mocked(true);
+  controls::Controls cfg;
+  cfg.enabled = true;
+  cfg.keys.actions.map_open = 'M';
+  md::reset_for_test(cfg);
+  void* const hwnd = window(0x1002);
+  REQUIRE(mouse::set_capture(hwnd, true));
+  const std::vector<gi::KeyState> m = {ks('M')};
+  CHECK(mouse::mnk_pad(m).buttons == gi::MENU);
+  CHECK(mouse::mnk_pad(m).buttons == 0);
+  // Messages between two polls leave the held key's press consumed.
+  for (const u32 message : {kMouseMove, kInput, kSetCursor, kKeyDown}) {
+    (void)mouse::handle_window_message(hwnd, message, 0, 0);
+    CHECK(mouse::mnk_pad(m).buttons == 0);
+  }
+  // A settings change starts the shortcuts afresh.
+  md::reset_for_test(cfg);
+  CHECK(mouse::mnk_pad(m).buttons == gi::MENU);
+  CHECK(mouse::mnk_pad(m).buttons == 0);
+}
+
 TEST(mouse_discard_motion_releases_a_drag_and_forgets_its_position) {
   const Mocked mocked(true);
   controls::Controls cfg;

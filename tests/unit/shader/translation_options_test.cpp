@@ -1,4 +1,5 @@
 // Small native programs through SSA, structurisation and DXIL emission.
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -333,5 +334,37 @@ TEST(translation_native_half) {
   CHECK(translate(clamp, {}) == translate(clamp, kNative));
   const Words min16{0x7404'0300};
   CHECK(translate(min16, {}) == translate(min16, kNative));
+}
+
+TEST(translation_swizzle_source_type) {
+  namespace gf = sh::gfx10;
+  // ds_swizzle_b32 takes its source value in the address field, with no data operands.
+  gf::Instruction swizzle;
+  swizzle.encoding = gf::Encoding::Ds;
+  swizzle.opcode = 0x35;
+  gf::fields::Ds swizzle_fields;
+  swizzle_fields.addr = gf::Operand::vector(5, 1);
+  const sh::ir::Inst inst{swizzle, swizzle_fields, {}, {}};
+  const std::array source{sh::ir::Reg::v(5)};
+  CHECK(em::lower::is_type_neutral_passthrough(inst, source));
+  CHECK(!em::lower::is_int_only_consumer(inst, source));
+  const std::array other{sh::ir::Reg::v(6)};
+  CHECK(!em::lower::is_type_neutral_passthrough(inst, other));
+  CHECK(!em::lower::is_int_only_consumer(inst, other));
+
+  // ds_bpermute_b32 keeps its address in addr and its source value in data.
+  gf::Instruction permute;
+  permute.encoding = gf::Encoding::Ds;
+  permute.opcode = 0xb3;
+  gf::fields::Ds permute_fields;
+  permute_fields.addr = gf::Operand::vector(5, 1);
+  permute_fields.data.push_back(gf::Operand::vector(6, 1));
+  const sh::ir::Inst permute_inst{permute, permute_fields, {}, {}};
+  const std::array data{sh::ir::Reg::v(6)};
+  CHECK(em::lower::is_type_neutral_passthrough(permute_inst, data));
+  CHECK(!em::lower::is_int_only_consumer(permute_inst, data));
+  const std::array addr{sh::ir::Reg::v(5)};
+  CHECK(!em::lower::is_type_neutral_passthrough(permute_inst, addr));
+  CHECK(em::lower::is_int_only_consumer(permute_inst, addr));
 }
 }  // namespace

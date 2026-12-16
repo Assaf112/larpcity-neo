@@ -18,6 +18,7 @@
 #ifdef LARP_GPU_LAYER
 #include "agility.h"
 #endif
+#include "console_utf8.h"
 #include "cli.h"
 #include "edition.h"
 #include "graphics_mode.h"
@@ -92,6 +93,8 @@ int show_config() {
 int wmain(int argc, wchar_t** argv) {
   // The switch file beside the program, before anything reads a LARP_ variable (neo_switches.h).
   app::neo::read_switch_file();
+  // A console the text goes to reads it as UTF-8, from the first line printed (console_utf8.h).
+  app::console::show_utf8();
   // The graphics mode (graphics_mode.h): `default`, which is unset too, does nothing.
   app::gfxmode::apply_at_start();
 #ifdef LARP_GPU_LAYER

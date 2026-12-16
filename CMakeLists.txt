@@ -634,7 +634,8 @@ target_include_directories(larp_hle PRIVATE "${PROJECT_BINARY_DIR}/generated")
 # larp: the command-line front end (`run`, `config`). apps/larp/gpu.cpp is the
 # one place the GPU layer behind the runtime is chosen.
 if(WIN32)
-  add_executable(larp apps/larp/main.cpp apps/larp/cli.cpp apps/larp/run.cpp apps/larp/gpu.cpp)
+  add_executable(larp apps/larp/main.cpp apps/larp/cli.cpp apps/larp/run.cpp apps/larp/gpu.cpp
+    apps/larp/console_utf8.cpp)
   target_link_libraries(larp PRIVATE larp_hle larp_gpu larp_loader larp_game larp_core)
   # Use the compiler target even with Ninja, where the generator platform can be empty.
   if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64")
@@ -1011,6 +1012,12 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/gpu/dlssfg_streamline_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/dlssfg_present_test.cpp)
   add_test(NAME larp_unit COMMAND larp_unit)
+  # larp.exe's text in a console (apps/larp/console_utf8.h), in a pseudoconsole of its own (no window): a path
+  # with letters outside the console's code page shows as written, and the code page is the same afterwards.
+  if(TARGET larp)
+    add_executable(larp_console_check tests/console/console_utf8_check.cpp)
+    add_test(NAME larp_console_utf8 COMMAND larp_console_check $<TARGET_FILE:larp>)
+  endif()
   if(WIN32)
     # gpu::switch_on fills process-global tables: a process of its own per test, never inside larp_unit.
     add_executable(larp_switch_test tests/unit/main.cpp tests/unit/gpu/switch_on_test.cpp

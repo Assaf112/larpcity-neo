@@ -727,8 +727,10 @@ std::vector<CopyUp> take() {
     copies = std::move(g_state->copies);
     g_state->copies.clear();
     g_has_copies.store(false, std::memory_order_release);
+    u64 drained = 0;
+    for (const CopyUp& copy : copies) drained += copy.len;
     had = g_state->bytes;
-    g_state->bytes = 0;
+    g_state->bytes = g_state->bytes > drained ? g_state->bytes - drained : 0;
   }
   if (!settled_drop.empty()) reap(std::move(settled_drop));
   if (had != 0) g_drained.notify_all();
@@ -834,6 +836,11 @@ std::optional<u64> alias_source(usize object, u64 size) {
 }
 
 namespace detail {
+
+u64 reserved_for_tests() {
+  std::lock_guard g(g_state_lock);
+  return g_state ? g_state->bytes : 0;
+}
 
 void reset_for_tests() {
   {

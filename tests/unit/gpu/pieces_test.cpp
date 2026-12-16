@@ -197,6 +197,48 @@ TEST(pieces_copy_same_does_not_upload_stale_scratch_on_failed_read) {
   gp::set_pieces_calls(before);
 }
 
+// take() removes only the reservation of the copies it drains: another piece still being read keeps its upload
+// bytes counted, so its room is not handed to a later making.
+TEST(pieces_take_keeps_in_flight_upload_room) {
+  const gp::PiecesCalls before = gp::pieces_calls();
+  gp::PiecesCalls c;
+  c.submissions = [] { return g_sub; };
+  c.host_present = [] { return true; };
+  c.uav_buffer = [](u64) -> gp::HostRef { return std::make_shared<int>(1); };
+  c.upload_buffer = [](u64 size) -> std::optional<std::pair<gp::HostRef, u8*>> {
+    static std::vector<u8> mem;
+    mem.assign(static_cast<usize>(size), 0);
+    return std::pair{gp::HostRef(std::make_shared<int>(2)), mem.data()};
+  };
+  c.in_arena = [](usize at, usize) { return at >= 0x1000'0000; };
+  c.log = [](bool, const std::string&) {};
+  static int reads;
+  static u64 taken;
+  static u64 after_drain;
+  reads = 0;
+  taken = 0;
+  after_drain = 0;
+  c.read_title = [](const u8*, std::span<u8>) {
+    if (++reads == 2) {
+      taken = gp::take().size();
+      after_drain = gp::detail::reserved_for_tests();
+    }
+    return true;
+  };
+  gp::set_pieces_calls(c);
+  gp::detail::reset_for_tests();
+  g_sub = {0, 0};
+  constexpr u64 kBase = 0x40'0000'0000ull;
+  gp::open(static_cast<usize>(kBase), static_cast<usize>(gp::kLarge));
+  CK(gp::make(1, 0, 0x1000'0000, 1000, 0));
+  CK(gp::make(2, 0, 0x1000'2000, 300, 0));
+  CK(taken == 1 && after_drain == 300);
+  CK(gp::detail::reserved_for_tests() == 300);
+  CK(gp::take().size() == 1 && gp::detail::reserved_for_tests() == 0);
+  gp::detail::reset_for_tests();
+  gp::set_pieces_calls(before);
+}
+
 TEST(pieces_made_read_written_released) {
   const gp::PiecesCalls before = gp::pieces_calls();
   gp::PiecesCalls c;

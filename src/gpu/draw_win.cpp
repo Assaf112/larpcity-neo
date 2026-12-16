@@ -17,6 +17,11 @@ namespace larp::gpu::draw {
 namespace {
 
 ID3D12GraphicsCommandList* commands(const HostList* list) {
+  // Every root argument, draw and state setter asks this: skip the out-of-line
+  // hook lookup when the list's own standard callback is installed.
+  const auto f = list::list_hooks_view().host_list_commands;
+  if (f == list::direct_host_commands && list != nullptr) [[likely]]
+    return list->list;
   return list::host_commands(list);
 }
 

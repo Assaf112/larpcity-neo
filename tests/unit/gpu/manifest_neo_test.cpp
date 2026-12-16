@@ -39,6 +39,8 @@ TEST(gpu_manifest_reuses_driver_work_across_placement_and_scheduling_changes) {
   changed.emplace_back("larp_compact_texheaps", "shared");
   changed.emplace_back("LARP_COLD_SCRATCH", "1");
   changed.emplace_back("LARP_BUFFER_HEAP_MB", "32");
+  changed.emplace_back("LARP_COPY_SAME", "1");
+  changed.emplace_back("LARP_COPY_SAME_EVERY", "8");
   CHECK(mf::detail::blob_env(changed) == baseline);
   changed.front().second = "other";
   CHECK(mf::detail::blob_env(changed) != baseline);
@@ -78,4 +80,36 @@ TEST(gpu_manifest_reuses_blobs_across_control_modes_and_memory_trace) {
     CHECK(mf::detail::affects_blobs(key));
   keyboard.front().second = "other";
   CHECK(mf::detail::blob_env(keyboard) != base);
+}
+
+TEST(gpu_manifest_reuses_blobs_across_record_priority_and_copy_switches) {
+  using Vars = std::vector<std::pair<std::string, std::string>>;
+  const Vars base{{"LARP_DXIL_LAYOUT", "sdk"}, {"LARP_SHADER_OPT", "saturate"}};
+  const std::pair<const char*, const char*> switches[] = {
+      {"LARP_OPT_RECORD_PRIORITY", "ab"}, {"LARP_OPT_COPY_BATCH", "1"}, {"LARP_OPT_COPY_FEEDER", "1"}};
+  auto all = base;
+  for (const auto& [key, on] : switches) {
+    for (const char* value : {"0", on}) {
+      auto with = base;
+      with.emplace_back(key, value);
+      CHECK(mf::detail::blob_env(with) == base);
+    }
+    all.emplace_back(key, on);
+  }
+  CHECK(mf::detail::blob_env(all) == base);
+  CHECK(!mf::detail::affects_blobs("larp_opt_copy_batch"));
+  all.front().second = "other";
+  CHECK(mf::detail::blob_env(all) != base);
+}
+
+TEST(gpu_manifest_near_names_of_the_copy_switches_still_count) {
+  using Vars = std::vector<std::pair<std::string, std::string>>;
+  const Vars base{{"LARP_DXIL_LAYOUT", "sdk"}};
+  for (const char* key : {"LARP_HEAP_COALESCE", "LARP_OPT_RECORD_PRIORITY_EXTRA", "LARP_OPT_COPY_BATCH_EXTRA",
+                          "LARP_OPT_COPY_FEEDER_EXTRA", "LARP_OPT_NOT_A_SWITCH"}) {
+    CHECK(mf::detail::affects_blobs(key));
+    auto with = base;
+    with.emplace_back(key, "1");
+    CHECK(mf::detail::blob_env(with) != base);
+  }
 }

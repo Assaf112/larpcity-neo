@@ -9,6 +9,7 @@
 #include "larp/gpu/host_submit.h"
 #include "larp/gpu/async_route.h"
 
+#include <array>
 #include <cstdlib>
 #include <format>
 #include <string>
@@ -36,6 +37,18 @@ void note(const std::string& s) {
   g_log += '\n';
 }
 usize id(const void* p) { return reinterpret_cast<usize>(p); }
+// The title's lists: three real, default-constructed HostLists, numbered 1, 2, 3 by their place (list_id). The
+// tables bind references to them, so they must be objects; never destroyed, so no list's end runs after the tests.
+std::array<HostList, 3>& stand_lists() {
+  static auto* const lists = new std::array<HostList, 3>();
+  return *lists;
+}
+usize list_id(const HostList& l) {
+  const auto& all = stand_lists();
+  for (usize i = 0; i < all.size(); ++i)
+    if (&all[i] == &l) return i + 1;
+  return 0;
+}
 sh::ShadowRef copy_at(usize v) { return sh::ShadowRef(std::shared_ptr<void>(), reinterpret_cast<sh::Shadow*>(v)); }
 
 struct Saved {
@@ -103,17 +116,17 @@ void stand_tables() {
   k.card_back = [](ho::Host&, const ho::CardPlan&, std::array<u64, 2>&) {};
   k.declared_writes = [](Runs) { return std::vector<ho::Declared>(); };
   k.hand_back = [](std::span<const ho::Declared>) { note("hand_back"); };
-  k.read_backs = [](const HostList& l) { note(std::format("read_backs {}", id(&l))); };
+  k.read_backs = [](const HostList& l) { note(std::format("read_backs {}", list_id(l))); };
   k.touch_of = [](Runs, const ho::CardPlan*, const gp::list::PreludeNotes&, u64) { return ho::Touch{}; };
   k.removal_data = [](const ho::Host&, Runs) { return std::string(); };
   k.log_messages = [](const ho::Host&) {};
   k.last_notes = [](Runs) { return std::string(); };
-  k.list_of = [](const HostList& l) { return reinterpret_cast<ID3D12CommandList*>(id(&l) + 100); };
+  k.list_of = [](const HostList& l) { return reinterpret_cast<ID3D12CommandList*>(list_id(l) + 100); };
   k.repeat = [](const HostList&) { return gp::list::Repeat{}; };
   k.is_title = [](const HostList&) { return true; };
-  k.released = [](const HostList& l) { return id(&l) == 3; };
+  k.released = [](const HostList& l) { return list_id(l) == 3; };
   k.skippable = [](const HostList&) { return false; };
-  k.ends_at_write = [](const HostList& l) { return id(&l) == 1; };
+  k.ends_at_write = [](const HostList& l) { return list_id(l) == 1; };
   k.layouts_submitted = [](const HostList&) {};
   k.take_hudless = [](const HostList&) { return u64{0}; };
   k.run_deferred = [](const HostList&, ho::Batch&) { return true; };
@@ -122,13 +135,13 @@ void stand_tables() {
   k.refreshes = [](const HostList&, const std::function<void(const sh::Shadow&, usize, usize)>&) {};
   k.backs = [](const HostList& l) {
     ho::Back b;
-    b.dst = id(&l) * 0x1000;
+    b.dst = list_id(l) * 0x1000;
     b.rows = {16, 3, 64};
     return std::vector<ho::Back>{b};
   };
   k.writes = [](const HostList& l) {
     ho::DeferredWrite w;
-    w.dst = id(&l);
+    w.dst = list_id(l);
     w.bytes = 8;
     return std::vector<ho::DeferredWrite>{w};
   };
@@ -173,7 +186,8 @@ void stand_tables() {
 
 std::vector<const HostList*> lists(usize n) {
   std::vector<const HostList*> out;
-  for (usize i = 1; i <= n; ++i) out.push_back(reinterpret_cast<const HostList*>(i));
+  CHECK(n <= stand_lists().size());
+  for (usize i = 0; i < n && i < stand_lists().size(); ++i) out.push_back(&stand_lists()[i]);
   return out;
 }
 
@@ -310,7 +324,7 @@ TEST(gpu_host_submit_scratch_reset_between_groups) {
   g_host = &host;
   auto k = ho::submit_calls();
   static bool split = false;
-  k.ends_at_write = [](const HostList& l) { return split && id(&l) == 1; };
+  k.ends_at_write = [](const HostList& l) { return split && list_id(l) == 1; };
   ho::set_submit_calls(k);
   for (usize n : {3u, 1u, 2u, 1u, 3u}) {
     g_log.clear();

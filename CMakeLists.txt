@@ -595,6 +595,7 @@ larp_library(larp_hle
   src/hle/modules/audio.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/audio_win.cpp>
   src/hle/modules/xsystem.cpp
+  src/hle/modules/xgame.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgame_win.cpp>
   src/hle/modules/lifecycle.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/lifecycle_win.cpp>

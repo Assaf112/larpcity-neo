@@ -23,6 +23,10 @@
 
 namespace larp {
 
+namespace log_ring_detail {
+struct TestAccess;
+}
+
 class LogRing {
  public:
   static constexpr usize kLines = 256;
@@ -37,18 +41,7 @@ class LogRing {
   // never allocates.
   void note(std::string_view line) noexcept {
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.remove_suffix(1);
-    const u64 number = next_.fetch_add(1, std::memory_order_relaxed);
-    Slot& slot = slots_[number % kLines];
-    // Claims the slot: its word goes from even (whole, or never used) to odd.
-    u64 seen = slot.seq.load(std::memory_order_relaxed);
-    if ((seen & 1) != 0 ||
-        !slot.seq.compare_exchange_strong(seen, 2 * number + 1, std::memory_order_acquire, std::memory_order_relaxed)) {
-      return;
-    }
-    const usize n = line.size() < kText ? line.size() : kText;
-    std::memcpy(slot.text, line.data(), n);
-    slot.len = static_cast<u32>(n);
-    slot.seq.store(2 * number + 2, std::memory_order_release);
+    write_number(next_.fetch_add(1, std::memory_order_relaxed), line);
   }
 
   // How many lines were ever noted.
@@ -77,6 +70,24 @@ class LogRing {
   }
 
  private:
+  friend struct log_ring_detail::TestAccess;
+
+  // Writes the line for `number`, already taken from next_. A line from an
+  // older generation leaves a newer one that has since taken the slot.
+  void write_number(u64 number, std::string_view line) noexcept {
+    Slot& slot = slots_[number % kLines];
+    // Claims the slot: its word goes from even (whole, or never used) to odd.
+    u64 seen = slot.seq.load(std::memory_order_relaxed);
+    if ((seen & 1) != 0 || seen > 2 * number ||
+        !slot.seq.compare_exchange_strong(seen, 2 * number + 1, std::memory_order_acquire, std::memory_order_relaxed)) {
+      return;
+    }
+    const usize n = line.size() < kText ? line.size() : kText;
+    std::memcpy(slot.text, line.data(), n);
+    slot.len = static_cast<u32>(n);
+    slot.seq.store(2 * number + 2, std::memory_order_release);
+  }
+
   struct Slot {
     std::atomic<u64> seq{0};
     u32 len = 0;

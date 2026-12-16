@@ -165,9 +165,10 @@ TEST(gpu_draw_flat_tables_hold_and_release_buffers) {
 
 TEST(gpu_draw_root_cbv_at_binds_its_address_or_the_zeros_buffer) {
   const auto saved = dr::draw_hooks();
-  std::vector<RootArgument> calls;
+  static std::vector<RootArgument> calls;
+  calls.clear();
   dr::DrawHooks h{};
-  h.root_argument = [&](const dr::HostList*, bool, u32 param, dr::Arg kind, u64 value) {
+  h.root_argument = [](const dr::HostList*, bool, u32 param, dr::Arg kind, u64 value) {
     calls.push_back(RootArgument{param, kind, value});
   };
   h.shadow_zeros = [] { return std::optional<u64>{0x9000}; };

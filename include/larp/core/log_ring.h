@@ -70,7 +70,7 @@ class LogRing {
     usize given = 0;
     char copy[kText];
     for (u64 number = end > last ? end - last : 0; number < end; ++number) {
-      const Slot& slot = slots_[number % kLines];
+      Slot& slot = slots_[number % kLines];
       const u64 whole = 2 * number + 2;
       // Claim the slot: its word goes from whole to odd, so a writer for
       // this slot drops its line instead of changing the text under us.
@@ -96,7 +96,9 @@ class LogRing {
   static_assert(sizeof(Slot) == kSlotBytes);
 
   alignas(64) std::atomic<u64> next_{0};
-  alignas(64) Slot slots_[kLines];
+  // Mutable because read() claims a slot (an odd sequence word) while it
+  // copies a line out; the logical value of the ring does not change.
+  alignas(64) mutable Slot slots_[kLines];
 };
 
 // The log's own ring: every line the log writes (log.h), whether or not the

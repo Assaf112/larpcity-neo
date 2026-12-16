@@ -101,8 +101,29 @@ mod text_of_tests {
 
 unsafe fn path_of(wide: *const u16, len: usize) -> std::path::PathBuf {
     use std::os::windows::ffi::OsStringExt;
+    if wide.is_null() {
+        return std::path::PathBuf::new();
+    }
     // SAFETY: the caller gave `len` UTF-16 units at `wide`.
     std::ffi::OsString::from_wide(unsafe { std::slice::from_raw_parts(wide, len) }).into()
+}
+
+#[cfg(test)]
+mod path_of_tests {
+    use super::path_of;
+    use std::path::PathBuf;
+
+    #[test]
+    fn null_path_pointer_is_an_empty_path() {
+        assert_eq!(unsafe { path_of(std::ptr::null(), 0) }, PathBuf::new());
+        assert_eq!(unsafe { path_of(std::ptr::null(), 4) }, PathBuf::new());
+    }
+
+    #[test]
+    fn path_pointer_decodes_utf16() {
+        let path = [b'C' as u16, b':' as u16, b'\\' as u16, b'x' as u16];
+        assert_eq!(unsafe { path_of(path.as_ptr(), path.len()) }, PathBuf::from(r"C:\x"));
+    }
 }
 
 // ---------------------------------------------------------------- set-up

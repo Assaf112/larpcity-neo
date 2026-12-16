@@ -268,11 +268,14 @@ std::expected<std::optional<Effects>, ShaderError> effects(const Instruction& in
   }
 #undef REGS
   if (vector) mask(r, kExec);
-  std::vector<Reg> unique;
-  unique.reserve(r.size());
-  for (const Reg reg : r)
-    if (!contains_v(unique, reg)) unique.push_back(reg);
-  return std::optional<Effects>(Effects{std::move(unique), std::move(w)});
+  const auto dedupe = [](const std::vector<Reg>& regs) {
+    std::vector<Reg> unique;
+    unique.reserve(regs.size());
+    for (const Reg reg : regs)
+      if (!contains_v(unique, reg)) unique.push_back(reg);
+    return unique;
+  };
+  return std::optional<Effects>(Effects{dedupe(r), dedupe(w)});
 }
 
 // ---- register sets --------------------------------------------------------

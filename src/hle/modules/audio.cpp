@@ -32,6 +32,7 @@
 #include "larp/formats/xma.h"
 #include "larp/hle/gpu_hooks.h"
 #include "larp/hle/modules/xasync.h"
+#include "larp/hle/modules/placement.h"
 #include "larp/hle/sound_class.h"
 #include "audio_host.h"
 
@@ -899,6 +900,7 @@ int g_decoder_priority = 1;
 
 void decoder_main() {
   thread::set_name("larp XMA decoder");
+  placement::audio_thread();
   // This thread's own priority.
   if (g_decoder_priority != 0) host::set_thread_priority(g_decoder_priority);
   // After its priority, so the class keeps it (LARP_SOUND_THREADS).

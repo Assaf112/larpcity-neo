@@ -54,6 +54,43 @@ TEST(log_rate_limit_and_suppressed_count) {
   CHECK(stats.written == 4);
 }
 
+TEST(log_rate_limit_never_overdraws_under_contention) {
+  // A no-refill site with one token: no matter how producers race, only one
+  // can pass in a round. Before the fix, overlapping failed decrements drove
+  // the count to -1 (the uninitialised sentinel), and a later producer in
+  // the same round reset the bucket to its burst and passed as well.
+  LogSite site{"unit", "", Level::Info, 1, 0xFFFF};
+  constexpr int kThreads = 8, kRounds = 2000;
+  std::atomic<int> ready{0}, go{0}, done{0}, passed{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([&] {
+      for (int round = 1; round <= kRounds; ++round) {
+        ready.fetch_add(1, std::memory_order_acq_rel);
+        while (go.load(std::memory_order_acquire) < round) {
+        }
+        if (log_pass(site)) passed.fetch_add(1, std::memory_order_relaxed);
+        done.fetch_add(1, std::memory_order_acq_rel);
+      }
+    });
+  }
+  int bad_rounds = 0;
+  for (int round = 1; round <= kRounds; ++round) {
+    site.tokens.store(1, std::memory_order_relaxed);
+    site.refill_ns.store(0, std::memory_order_relaxed);
+    site.suppressed.store(0, std::memory_order_relaxed);
+    while (ready.load(std::memory_order_acquire) < round * kThreads) {
+    }
+    passed.store(0, std::memory_order_relaxed);
+    go.store(round, std::memory_order_release);
+    while (done.load(std::memory_order_acquire) < round * kThreads) {
+    }
+    if (passed.load(std::memory_order_relaxed) != 1) ++bad_rounds;
+  }
+  for (auto& t : threads) t.join();
+  CHECK(bad_rounds == 0);
+}
+
 TEST(log_json_escapes_and_types) {
   const Path p = fresh("json.log");
   log_init({.file = p, .cap = Level::Info, .json = true, .echo_stderr = false});

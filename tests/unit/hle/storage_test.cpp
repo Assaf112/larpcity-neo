@@ -17,6 +17,7 @@ TEST(storage_disk_free_reports_host_free_space) {
 
 TEST(storage_disk_free_unknown_for_missing_folder) {
   const std::filesystem::path missing = check::temp_dir() / "does-not-exist";
+  CHECK(!std::filesystem::exists(missing));
   CHECK(hle::storage::disk_free(missing) == ~u64{0});
 }
 

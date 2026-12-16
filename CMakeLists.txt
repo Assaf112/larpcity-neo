@@ -571,6 +571,7 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgame_win.cpp>
   src/hle/modules/lifecycle.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/lifecycle_win.cpp>
+  src/hle/modules/storage.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/storage_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/display_win.cpp>
   src/hle/modules/xgamesave.cpp
@@ -956,6 +957,8 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/hle/taskqueue_delay_test.cpp)
   # `.` and `..` in a path of a virtual drive (larpcity-neo#6).
   target_sources(larp_unit PRIVATE tests/unit/hle/files_paths_test.cpp)
+  # `disk_free` and the `X:\` virtual-drive path of persistent storage.
+  target_sources(larp_unit PRIVATE $<$<PLATFORM_ID:Windows>:tests/unit/hle/storage_test.cpp>)
   # The `exposure` option and the layer's part for it (larpcity-neo#8).
   target_sources(larp_unit PRIVATE tests/unit/hle/settings_exposure_test.cpp)
   # `larp zip-logs` on made folders.

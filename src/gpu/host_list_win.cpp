@@ -30,7 +30,7 @@ void real_resource_barrier(ID3D12GraphicsCommandList* list, std::span<const Tran
     list->ResourceBarrier(1, &made);
     return;
   }
-  SmallList<D3D12_RESOURCE_BARRIER, 8> made;
+  SmallBatch<D3D12_RESOURCE_BARRIER, 8> made;
   for (const Transition& t : barriers) made.push_back(transition(t));
   // An open list and live textures.
   list->ResourceBarrier(static_cast<UINT>(made.size()), made.data());

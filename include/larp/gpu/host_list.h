@@ -485,7 +485,7 @@ namespace larp::gpu::host {
 // A short list kept on the stack up to `N` entries, then on the heap: a barrier batch (the list's own textures back
 // at rest, the relay's send-up) stays off the heap for one or a few transitions.
 template <class T, usize N>
-class SmallList {
+class SmallBatch {
  public:
   void push_back(const T& value) {
     if (heap_.empty()) {
@@ -493,7 +493,7 @@ class SmallList {
         inline_[inline_count_++] = value;
         return;
       }
-      heap_.reserve(2 * N);
+      heap_.reserve(2u * N);
       heap_.assign(inline_.begin(), inline_.end());
     }
     heap_.push_back(value);

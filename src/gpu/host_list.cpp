@@ -287,7 +287,7 @@ void HostList::own_back() const {
     std::lock_guard lock(away_mu);
     taken.swap(away);
   }
-  host::SmallList<host::Transition, 8> barriers;
+  host::SmallBatch<host::Transition, 8> barriers;
   for (const auto& [copy, state] : taken) {
     const std::optional<u32> rest = copy->rest();
     if (rest) barriers.push_back(host::Transition{copy->texture, state, *rest});
@@ -665,7 +665,7 @@ ID3D12GraphicsCommandList* HostList::prelude(PreludeNotes& noted) const {
       }
       if (std::ranges::find(chunks, f.chunk) == chunks.end()) chunks.push_back(f.chunk);
     }
-    host::SmallList<host::Transition, 8> read;
+    host::SmallBatch<host::Transition, 8> read;
     for (ID3D12Resource* chunk : chunks) read.push_back(host::Transition{chunk, kCopyDest, kGenericRead});
     host::barrier(side, read.view());
     if (c.cardzones_layer_close != nullptr) c.cardzones_layer_close(side);

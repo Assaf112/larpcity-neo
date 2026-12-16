@@ -330,7 +330,7 @@ std::optional<CardPlan> card_before(Host& host, std::span<const Declared> back, 
         shadow::counters().card_stats[1].fetch_add(ranges.size(), std::memory_order_relaxed);
       };
       // All copies first, then one barrier, then all passes.
-      SmallList<Transition, 8> barriers;
+      SmallBatch<Transition, 8> barriers;
       for (const auto& [shadow, ranges] : dirty) {
         const auto sides = shadow->card_sides();
         if (!sides) continue;

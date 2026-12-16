@@ -114,7 +114,7 @@ RelayCalls real_relay_calls() noexcept {
       list->ResourceBarrier(1, &made);
       return;
     }
-    SmallList<D3D12_RESOURCE_BARRIER, 8> made;
+    SmallBatch<D3D12_RESOURCE_BARRIER, 8> made;
     for (const Transition& t : barriers) made.push_back(transition(t));
     list->ResourceBarrier(static_cast<UINT>(made.size()), made.data());
   };

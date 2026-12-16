@@ -765,6 +765,17 @@ Res<usize> unpack(const Request& r, u8 bc, const bcpack::Tables* tables, std::sp
   return *n;
 }
 
+bool zero_zlib_file_report_enabled() {
+  const char* const raw = std::getenv("LARP_DSTORAGE_ZERO_READ_REPORT");
+  return raw != nullptr && std::string_view(raw) == "1";
+}
+
+bool all_zero_zlib_file_source(const Request& r, std::span<const u8> source, bool enabled) {
+  constexpr usize kMaxReportBytes = 1u << 20;
+  return enabled && r.options == kZlib && r.source != nullptr && !source.empty() && source.size() <= kMaxReportBytes &&
+         std::all_of(source.begin(), source.end(), [](u8 byte) { return byte == 0; });
+}
+
 // Runs `fill` on the destination's first `len` bytes; `fill` returns how many
 // it produced. GPU-visible destinations are host memory like the rest, so the
 // address is written in place. One inside a mip handle's transient buffer is
@@ -892,6 +903,9 @@ Res<> execute(const Request& r, const std::optional<MipDestination>& into, Worke
   std::optional<store::Kept> kept;
   auto done = into_destination(r, into, size, [&](std::span<u8> out) -> Res<usize> {
     auto n = unpack(r, bc, tables, *source, out);
+    if (!n && all_zero_zlib_file_source(r, *source, zero_zlib_file_report_enabled()))
+      LARP_LOG(Warn, "dstorage", "dstorage: file returned only zeros for a zlib block; game files may be damaged",
+               log_arg("offset", r.offset), log_arg("bytes", source->size()));
     if (!n) return n;
     if (wanted)
       if (auto k = wanted->keep(out.first(*n))) kept.emplace(std::move(*k));
@@ -1294,6 +1308,10 @@ void run_reads_for_tests(std::span<const Request> requests, bool transient, std:
     scratch.trim();
     retained[i] = scratch.source.cap + scratch.packed.cap;
   }
+}
+
+bool all_zero_zlib_file_source_for_tests(const Request& request, std::span<const u8> source, bool enabled) {
+  return all_zero_zlib_file_source(request, source, enabled);
 }
 
 Hresult read_for_tests(void* file, u64 offset, std::span<u8> out) {

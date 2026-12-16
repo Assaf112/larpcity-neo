@@ -1017,6 +1017,10 @@ if(LARP_TESTS)
   # with letters outside the console's code page shows as written, and the code page is the same afterwards.
   if(TARGET larp)
     add_executable(larp_console_check tests/console/console_utf8_check.cpp)
+    # Its wmain: MinGW's Unicode start-up code (as cmake/MinGW.cmake gives larp).
+    if(MINGW)
+      target_link_options(larp_console_check PRIVATE -municode)
+    endif()
     add_test(NAME larp_console_utf8 COMMAND larp_console_check $<TARGET_FILE:larp>)
   endif()
   if(WIN32)

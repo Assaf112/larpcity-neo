@@ -11,6 +11,7 @@
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/draw_entries.h"
 #include "larp/gpu/draw_ready.h"
+#include "larp/gpu/host_list.h"
 
 namespace larp::gpu::draw {
 
@@ -190,7 +191,8 @@ bool stand(State& state, const HostList* list, const descriptor::host::HostHeap&
   StandReal a{&state, list, &host, heap_key, staged_here};
   StandAt s;
   s.part = state.part;
-  s.list = draw_hooks().host_list_id != nullptr ? draw_hooks().host_list_id(list) : 0;
+  const auto list_id = draw_hooks().host_list_id;
+  s.list = list_id != nullptr ? list::draw_query<list::draw_id>(list_id, list) : 0;
   s.live = state.live.serial();
   s.heap_key = heap_key;
   s.table = table;

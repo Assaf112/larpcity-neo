@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "check.h"
+#include "larp/gpu/copy_same.h"
+#include "larp/gpu/perf_flags.h"
 #include "larp/gpu/pieces.h"
 
 using namespace larp;
@@ -155,6 +157,44 @@ TEST(pieces_whole_geometry_retries_with_tiles) {
   gp::detail::reset_for_tests();
   gp::set_pieces_calls(before);
   calls.clear();
+}
+
+TEST(pieces_copy_same_does_not_upload_stale_scratch_on_failed_read) {
+  namespace pf = larp::gpu::perf_flags;
+  namespace cs = larp::gpu::copy_same;
+  const auto before = gp::pieces_calls();
+  gp::PiecesCalls c;
+  c.host_present = [] { return true; };
+  c.uav_buffer = [](u64) -> gp::HostRef { return std::make_shared<int>(1); };
+  c.upload_buffer = [](u64 size) -> std::optional<std::pair<gp::HostRef, u8*>> {
+    auto mem = std::make_shared<std::vector<u8>>(size, 0xcc);
+    return std::pair{gp::HostRef(mem, mem->data()), mem->data()};
+  };
+  c.in_arena = [](usize, usize) { return true; };
+  c.read_title = [](const u8* src, std::span<u8> bytes) {
+    if (reinterpret_cast<usize>(src) != 0x1000) return false;
+    std::fill(bytes.begin(), bytes.end(), u8{0xab});
+    return true;
+  };
+  gp::set_pieces_calls(c);
+  gp::detail::reset_for_tests();
+  cs::reset_for_tests();
+  cs::set_every_for_tests(1);
+  pf::detail::force(pf::Flag::CopySame, true);
+  gp::open(0x40'0000'0000ull, gp::kLarge);
+  CK(gp::make(1, 0, 0x1000, 64, 0));
+  CK(gp::make(2, 0, 0x2000, 64, 0));
+  const auto copies = gp::take();
+  CK(copies.size() == 2);
+  for (usize i = 0; i < copies.size(); ++i) {
+    const auto* bytes = static_cast<const u8*>(copies[i].from.get()) + copies[i].offset;
+    CK(copies[i].len == 64 && std::all_of(bytes, bytes + 64, [i](u8 b) { return b == (i == 0 ? 0xab : 0); }));
+  }
+  CK(cs::advance(1).copies[gp::kCopyClassPieces] == 2);
+  pf::detail::force(pf::Flag::CopySame, std::nullopt);
+  cs::reset_for_tests();
+  gp::detail::reset_for_tests();
+  gp::set_pieces_calls(before);
 }
 
 TEST(pieces_made_read_written_released) {

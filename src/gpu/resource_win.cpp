@@ -614,7 +614,7 @@ std::optional<HostMade> host_texture(const ResourceDesc& desc, u32 state, const 
       // In a live heap at an offset of its layout's.
       const HRESULT made = device->CreatePlacedResource2(pool_heap.p, pool_offset, &desc1,
                                                          static_cast<D3D12_BARRIER_LAYOUT>(state), clear_ptr, count,
-                                                         castable, __uuidof(ID3D12Resource),
+                                                         const_cast<DXGI_FORMAT*>(castable), __uuidof(ID3D12Resource),
                                                          reinterpret_cast<void**>(&texture.p));
       if (SUCCEEDED(made) && texture.p != nullptr && g_hooks.poolheap_hold != nullptr &&
           g_hooks.poolheap_hold(texture.p, pool_heap.p)) {
@@ -634,7 +634,7 @@ std::optional<HostMade> host_texture(const ResourceDesc& desc, u32 state, const 
     // then color or depth and stencil), the formats as many as given.
     error = device->CreateCommittedResource3(&heap, D3D12_HEAP_FLAG_NONE, &desc1,
                                              static_cast<D3D12_BARRIER_LAYOUT>(state), clear_ptr, nullptr, count,
-                                             castable, __uuidof(ID3D12Resource),
+                                             const_cast<DXGI_FORMAT*>(castable), __uuidof(ID3D12Resource),
                                              reinterpret_cast<void**>(&texture.p));
     if (FAILED(error)) texture.reset();
     return texture;

@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "larp/loader/console_insn.h"
+#include "larp/loader/fault_guard.h"
 #include "larp/loader/stacks.h"
 #include "larp/loader/tls.h"
 
@@ -647,7 +648,7 @@ thread_local bool t_searching = false;
 
 // search_cut's walk; a fault of its own reads ends it as not cut.
 bool search_cut_walk(const _CONTEXT& from, uptr low, uptr high) noexcept {
-  __try {
+  const auto walk = [&]() noexcept -> bool {
     alignas(16) CONTEXT context = from;
     for (usize depth = 0; depth < kSearchFrames; ++depth) {
       const uptr rsp = static_cast<uptr>(context.Rsp);
@@ -672,9 +673,11 @@ bool search_cut_walk(const _CONTEXT& from, uptr low, uptr high) noexcept {
       }
       if (context.Rip == 0) return false;
     }
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-  }
-  return false;
+    return false;
+  };
+  bool cut = false;
+  ::larp::loader::guarded([&]() noexcept { cut = walk(); });
+  return cut;
 }
 
 }  // namespace

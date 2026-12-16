@@ -150,7 +150,7 @@ enum class FormatCount : u8 { OtherFamily, Views, LeftShape, LeftNotCastable };
 // read back.
 class Shifts {
  public:
-  // Over the table mapped at `card`: kSlotStridesCount dwords of zero.
+  // The mapping holds kSlotStridesCount zeroed dwords. Null keeps just the CPU mirror.
   Shifts(u32* card, Kept buffer);
   Shifts(const Shifts&) = delete;
   Shifts& operator=(const Shifts&) = delete;

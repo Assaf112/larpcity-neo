@@ -26,6 +26,8 @@ namespace {
 Lowered Lower::run() {
   // (the Rust's test-only record of heap handles is not ported: diagnostics)
   const ir::Program& p = x_.p;
+  if (x_.options.direct_words && x_.native.stage == HwStage::Cs && (emit::shader_opt() & kOptSelectiveBias))
+    index_packed_words();
   halves_only_ = places_read_as_halves();
   if (const u32 limit = table_cbv_limit()) rank_table_cbvs(limit);
   const std::vector<usize> order = ir::reverse_postorder(p.blocks);

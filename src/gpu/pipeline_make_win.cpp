@@ -812,6 +812,9 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
     static std::atomic<u64> said{0};
     const u64 nth = said.fetch_add(1, kRelaxed) + 1;
     if (nth <= 16 || (nth & (nth - 1)) == 0) {
+      // Read the worker subset first. These cumulative counters may
+      // advance independently while the records are being written.
+      const auto [worker_blob, worker_compile] = blobs::worker_in_play_counts();
       const auto [from_blob, compiled] = blobs::in_play_counts();
       // A record takes six arguments. Waiters can interleave and records
       // can drop independently. Keep nth on every part, including totals.
@@ -830,6 +833,9 @@ void wait_for(const std::shared_ptr<Pending>& p, u64 frame) {
                log_arg("from_blob_longest_ms", from_blob.longest_ms),
                log_arg("compiled_driver_ms", compiled.total_ms), log_arg("compiled_longest_ms", compiled.longest_ms),
                log_arg("blocked_ms_total", blocked_ms()));
+      LARP_LOG(Info, "gpu", "pipeline wait worker totals", log_arg("nth", nth),
+               log_arg("worker_from_blob", worker_blob.n), log_arg("worker_compiled", worker_compile.n),
+               log_arg("worker_blob_ms", worker_blob.total_ms), log_arg("worker_compile_ms", worker_compile.total_ms));
       if (here) {
         LARP_LOG(Info, "gpu", "pipeline wait title creations", log_arg("nth", nth),
                  log_arg("wait_from_blob", title.loaded), log_arg("wait_compiled", title.compiled),
@@ -1076,7 +1082,12 @@ bool workers() {
               {
                 // Cleared however `make` ends: no stale maker for a waiter to raise.
                 const detail::Making making(p->maker, worker_id(i));
-                p->make();
+                // Sample at the start of the make so warm-up work stays out
+                // of the totals even if play begins before the driver returns.
+                if (!holding_input() && world_loaded())
+                  blobs::in_play([&] { p->make(); }, nullptr, blobs::Maker::Worker);
+                else
+                  p->make();
               }
               g_busy.fetch_sub(1, kRelaxed);
               // Raised by a waiter: only the worker sets itself back, at its
@@ -1289,6 +1300,9 @@ void progress() {
 void listed() {
   g_hold.store(true, kRelaxed);
   refresh_warmup_workers(true);
+  // Below the title's threads: queueing tens of thousands of listed pipelines
+  // at the start can otherwise take the cores the title's own start-up jobs
+  // need, and a title that renders before such a job ran can fail.
   const bool spawned = pipeline::detail::spawn("larp-pipelines-listed", [] {
     const auto began = Clock::now();
     // Before any listed pipeline is queued: those it names are then passed
@@ -1435,7 +1449,7 @@ void listed() {
              log_arg("quad_mask_variants", variants), log_arg("without_a_stored_shader", without_shader),
              log_arg("ms", millis(since(began))));
     g_listed_queued.store(true, std::memory_order_release);
-  });
+  }, /*below_normal=*/true);
   if (!spawned) {
     LARP_LOG(Warn, "gpu", "pipelines: no thread to queue the listed ones");
     g_listed_queued.store(true, std::memory_order_release);
@@ -1674,7 +1688,9 @@ void run(usize slot, bool reports) {
     bool kept;
     {
       const make::detail::Making making(p->maker, worker_id(slot));
-      kept = load(*p);
+      kept = !holding_input() && world_loaded()
+                 ? blobs::in_play([&] { return load(*p); }, nullptr, blobs::Maker::Worker)
+                 : load(*p);
     }
     raised = make::detail::after_made(lock, mark, raised);
     if (kept) {
@@ -1998,7 +2014,7 @@ std::shared_ptr<Pending> created(std::shared_ptr<Pending> p) {
 
 const HostPipeline* ready(const std::shared_ptr<Pending>& p) { return detail::ready_with(p, ReadyCalls{}); }
 
-u64 waiting() noexcept { return g_waiting.load(kRelaxed); }
+u64 waiting() noexcept { return g_waiting.load(std::memory_order_acquire); }
 u64 making_now() noexcept { return g_busy.load(kRelaxed) + g_here_now.load(kRelaxed); }
 u64 hot_waits() noexcept { return g_hot_waits.load(kRelaxed); }
 

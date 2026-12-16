@@ -22,6 +22,8 @@
 //  * ImageImportDescriptor::is_null / ImageDelayloadDescriptor::is_null test
 //    every field of the descriptor (as in upstream object).
 //  * usize is 64 bits on the Rust side (`u32 as usize` never truncates).
+//  * Unlike larp-pe, ImageInfo::parse rejects a nonzero entry RVA outside
+//    SizeOfImage or not inside an executable section (zero means none).
 //
 // Field-value conventions where image.h cannot express the Rust type:
 //  * Strings are converted like String::from_utf8_lossy (U+FFFD per invalid
@@ -565,6 +567,7 @@ Result<void> parse_exports(ImageInfo& info, View file, Arena& arena) noexcept {
 // ---------------------------------------------------------------------------
 
 constexpr usize kMaxTlsCallbacks = 1024;
+constexpr u32 kScnMemExecute = 0x2000'0000;  // IMAGE_SCN_MEM_EXECUTE
 
 std::optional<u32> va_to_rva(u64 va, u64 image_base) noexcept {
   if (va < image_base) return std::nullopt;
@@ -781,6 +784,15 @@ Result<ImageInfo> ImageInfo::parse(std::span<const u8> file, Arena& arena) noexc
     if (end > info.size_of_image) return err(Errc::Malformed);  // "section {} RVA range ... exceeds SizeOfImage"
   }
   info.sections = to_arena(arena, secs);
+
+  // Header values are untrusted: a nonzero entry RVA must lie inside the
+  // image, in an executable section. Zero means no entry point.
+  if (info.entry_rva != 0) {
+    if (info.entry_rva >= info.size_of_image) return err(Errc::Malformed);  // "entry RVA {rva:#x} is outside the image"
+    const Section* const entry = info.section_of(info.entry_rva);
+    if (entry == nullptr || (entry->characteristics & kScnMemExecute) == 0)
+      return err(Errc::Malformed);  // "entry RVA {rva:#x} is not in an executable section"
+  }
 
   // 5. Imports, delay imports, exports, TLS, CodeView: in the Rust order.
   std::vector<ImportModule> mods;

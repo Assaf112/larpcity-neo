@@ -637,7 +637,7 @@ target_include_directories(larp_hle PRIVATE "${PROJECT_BINARY_DIR}/generated")
 # larp: the command-line front end (`run`, `config`). apps/larp/gpu.cpp is the
 # one place the GPU layer behind the runtime is chosen.
 if(WIN32)
-  add_executable(larp apps/larp/main.cpp apps/larp/cli.cpp apps/larp/run.cpp apps/larp/gpu.cpp
+  add_executable(larp apps/larp/main.cpp apps/larp/main_win.cpp apps/larp/cli.cpp apps/larp/run.cpp apps/larp/gpu.cpp
     apps/larp/console_utf8.cpp)
   target_link_libraries(larp PRIVATE larp_hle larp_gpu larp_loader larp_game larp_core)
   # Use the compiler target even with Ninja, where the generator platform can be empty.

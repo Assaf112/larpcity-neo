@@ -181,39 +181,39 @@ TEST(gpu_host_window_wine_covers_its_monitor_exactly) {
 // larp-gpu host.rs `fullscreen_tests` (upstream #4195, #6415): the frame goes, WS_POPUP is set only under Wine, and a
 // Wine window also loses WS_MAXIMIZE; the bits are winuser.h's.
 TEST(gpu_host_window_borderless_style_drops_frame_sets_popup_only_on_wine_and_is_idempotent) {
-  CHECK(ho::kWsPopup == 0x8000'0000u && ho::kWsVisible == 0x1000'0000u && ho::kWsMaximize == 0x0100'0000u);
+  static_assert(ho::kWsPopup == 0x8000'0000u && ho::kWsVisible == 0x1000'0000u && ho::kWsMaximize == 0x0100'0000u);
   const iptr initial = kFrame | kVisible;
   const iptr wine = ho::borderless_style(initial, true);
-  CHECK((wine & kFrame) == 0);
-  CHECK((wine & kPopup) != 0);
-  CHECK((wine & kVisible) != 0);
+  static_assert((wine & kFrame) == 0);
+  static_assert((wine & kPopup) != 0);
+  static_assert((wine & kVisible) != 0);
   CHECK(ho::borderless_style(wine, true) == wine);
 
   const iptr native = ho::borderless_style(initial, false);
-  CHECK((native & kFrame) == 0);
-  CHECK((native & kPopup) == 0);
-  CHECK((native & kVisible) != 0);
+  static_assert((native & kFrame) == 0);
+  static_assert((native & kPopup) == 0);
+  static_assert((native & kVisible) != 0);
   CHECK(ho::borderless_style(native, false) == native);
 }
 
 TEST(gpu_host_window_borderless_style_unmaximizes_only_on_wine_and_restore_maximizes_again) {
   const iptr maximized = kFrame | kVisible | kMaximize;
   const iptr wine = ho::borderless_style(maximized, true);
-  CHECK((wine & kMaximize) == 0);
-  CHECK((wine & kVisible) != 0);
-  CHECK((wine & kPopup) != 0);
+  static_assert((wine & kMaximize) == 0);
+  static_assert((wine & kVisible) != 0);
+  static_assert((wine & kPopup) != 0);
   CHECK((ho::borderless_style(maximized, false) & kMaximize) != 0);
   const iptr back = ho::restored_style(maximized, wine);
-  CHECK((back & kMaximize) != 0);
-  CHECK((back & kPopup) == 0);
+  static_assert((back & kMaximize) != 0);
+  static_assert((back & kPopup) == 0);
 }
 
 TEST(gpu_host_window_restored_style_preserves_live_visibility) {
   const iptr saved_hidden = kFrame;
   const iptr current_visible = kPopup | kVisible;
   const iptr restored = ho::restored_style(saved_hidden, current_visible);
-  CHECK((restored & kVisible) != 0);
-  CHECK((restored & kFrame) == saved_hidden);
+  static_assert((restored & kVisible) != 0);
+  static_assert((restored & kFrame) == saved_hidden);
 }
 
 // The switch itself, on stand-in calls: Wine's window loses WS_MAXIMIZE and gets WS_POPUP, a native one only loses

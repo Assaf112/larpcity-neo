@@ -127,6 +127,7 @@ std::vector<u8> pe_with_tls_callback(u64 first_callback_va) {
   put<u32>(d, kSectionHeader + 12, 0x1000);  // VirtualAddress
   put<u32>(d, kSectionHeader + 16, 0x200);   // SizeOfRawData
   put<u32>(d, kSectionHeader + 20, 0x200);   // PointerToRawData
+  put<u32>(d, kSectionHeader + 36, 0x6000'0020);  // code, execute, read
   put<u64>(d, 0x200 + 24, kImageBase + 0x1100);  // AddressOfCallbacks: file offset 0x300
   put<u64>(d, 0x300, first_callback_va);
   return d;
@@ -136,6 +137,46 @@ std::vector<u8> pe_with_tls_callback(u64 first_callback_va) {
 TEST(pe_tls_callback_rva_outside_image_is_rejected) {
   Arena a;
   const auto r = pe::ImageInfo::parse(pe_with_tls_callback(kImageBase + 0xF000'0000ULL), a);
+  REQUIRE(!r.has_value());
+  CHECK(r.error().code == Errc::Malformed);
+}
+
+TEST(pe_entry_rva_outside_image_is_rejected) {
+  Arena a;
+  // A nonzero entry RVA at or past SizeOfImage.
+  auto d = pe_with_tls_callback(0);
+  put<u32>(d, kOptionalHeader + 16, 0x2000);
+  auto r = pe::ImageInfo::parse(d, a);
+  REQUIRE(!r.has_value());
+  CHECK(r.error().code == Errc::Malformed);
+
+  d = pe_with_tls_callback(0);
+  put<u32>(d, kOptionalHeader + 16, 0xF000'0000);
+  r = pe::ImageInfo::parse(d, a);
+  REQUIRE(!r.has_value());
+  CHECK(r.error().code == Errc::Malformed);
+
+  // Zero still means no entry point.
+  d = pe_with_tls_callback(0);
+  put<u32>(d, kOptionalHeader + 16, 0);
+  r = pe::ImageInfo::parse(d, a);
+  REQUIRE(r.has_value());
+  CHECK(r->entry_rva == 0);
+}
+
+TEST(pe_entry_rva_must_be_in_an_executable_section) {
+  Arena a;
+  // Inside the image, but the entry's section is not executable.
+  auto d = pe_with_tls_callback(0);
+  put<u32>(d, kSectionHeader + 36, 0xC000'0040);  // data, read, write
+  auto r = pe::ImageInfo::parse(d, a);
+  REQUIRE(!r.has_value());
+  CHECK(r.error().code == Errc::Malformed);
+
+  // Inside the image, but in the headers rather than a section.
+  d = pe_with_tls_callback(0);
+  put<u32>(d, kOptionalHeader + 16, 0x100);
+  r = pe::ImageInfo::parse(d, a);
   REQUIRE(!r.has_value());
   CHECK(r.error().code == Errc::Malformed);
 }

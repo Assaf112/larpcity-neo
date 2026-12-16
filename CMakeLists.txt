@@ -160,6 +160,7 @@ larp_library(larp_loader
   $<$<PLATFORM_ID:Windows>:src/loader/crash_report_win.cpp>
   src/loader/stacks.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/stacks_win.cpp>
+  src/loader/image.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/image_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/threads_win.cpp>
   src/loader/after.cpp

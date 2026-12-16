@@ -367,7 +367,7 @@ struct InPlay {
 };
 // In-play creations from their blob and compiled without one (`in_play`).
 [[nodiscard]] std::pair<InPlay, InPlay> in_play_counts() noexcept;
-// Successful driver calls on this title thread within one make. A live
+// Successful driver calls on this thread within one make. A live
 // shared pipeline or a failed attempt records no successful driver time.
 struct WaitCreations {
   u64 loaded = 0, compiled = 0;
@@ -376,10 +376,14 @@ struct WaitCreations {
   // loads came from this process's pending or retained bytes.
   u64 file_loads = 0, lookup_us = 0, callback_us = 0, other_scopes = 0;
 };
+// The worker subset is cumulative. A worker can finish a different
+// pipeline while a title thread is waiting.
+[[nodiscard]] std::pair<InPlay, InPlay> worker_in_play_counts() noexcept;
+enum class Maker : u8 { Title, Worker };
 // Count all in-play creations and optionally retain the innermost scope's
 // contribution separately. Never infer the latter from global deltas.
 template <class F>
-auto in_play(F&& f, WaitCreations* sample = nullptr);
+auto in_play(F&& f, WaitCreations* sample = nullptr, Maker maker = Maker::Title);
 // The entries given to the writer and not written yet; and the most at once
 // since the start.
 [[nodiscard]] u64 queued_writes() noexcept;
@@ -437,8 +441,12 @@ class CachedOnly {
 
 void set_warming(bool warming, bool passed);
 [[nodiscard]] std::pair<bool, bool> warming();
-// Exchange this thread's active scope. Outside an in-play make it is null.
-WaitCreations* set_in_play(WaitCreations* now) noexcept;
+struct PlayScope {
+  WaitCreations* sample;
+  Maker maker;
+};
+// With no active make on this thread the scope is empty.
+std::optional<PlayScope> set_in_play(std::optional<PlayScope> now) noexcept;
 // The entries' folder (entries_dir).
 [[nodiscard]] std::optional<Path> entries();
 
@@ -499,13 +507,12 @@ void reset();
 }  // namespace detail
 
 template <class F>
-auto in_play(F&& f, WaitCreations* sample) {
+auto in_play(F&& f, WaitCreations* sample, Maker maker) {
   // Puts the thread's earlier state back, however `f` ends.
-  WaitCreations local;
   struct Restore {
-    WaitCreations* was;
+    std::optional<detail::PlayScope> was;
     ~Restore() { detail::set_in_play(was); }
-  } restore{detail::set_in_play(sample != nullptr ? sample : &local)};
+  } restore{detail::set_in_play(detail::PlayScope{sample, maker})};
   return f();
 }
 
@@ -902,7 +909,7 @@ void configure_graphics_pipeline_residency(bool keep);
 void note_gameplay_frames(u64 frames) noexcept;
 void note_non_gameplay_window() noexcept;
 // The render phases are ready and the meter has observed at least 120 gameplay frames.
-// This gates the optional worker policy. It never changes the explicit wait policy.
+// Gates the optional worker policy and the workers' in-play counts.
 [[nodiscard]] bool world_loaded() noexcept;
 
 // The pixel shaders of the title's decoration bake (draw.rs), by the first

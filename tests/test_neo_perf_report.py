@@ -316,7 +316,8 @@ class NeoPerfReportTests(unittest.TestCase):
         self.assertEqual(row["totals"]["from_blob_longest_ms"], 1807.4)
         self.assertEqual(row["totals"]["created_in_play_compiled"], 0)
         self.assertNotIn("created_in_play_from_blob", row)
-        self.assertIn("cumulative title-thread totals", render_text(report))
+        self.assertIn("cumulative totals at this wait", render_text(report))
+        self.assertNotIn("worker_totals", row)
         self.assertIn("PIPELINE_WAITS", codes(report))  # No complete frame window.
 
     def test_pipeline_wait_parts_interleave_and_can_drop_independently(self):
@@ -346,6 +347,28 @@ class NeoPerfReportTests(unittest.TestCase):
         self.assertNotIn("created_in_play_compiled", second["totals"])
         self.assertNotIn("pso", sparse)
         self.assertIn("sampled pipeline waits", render_text(report))
+
+    def test_worker_totals_are_cumulative_and_join_by_wait_number(self):
+        head = "INFO gpu: a draw or dispatch waited for its pipeline in play"
+        worker = "INFO gpu: pipeline wait worker totals"
+        report = analyze(
+            f"{head} ms=500 made_by_this_thread=false nth=1\n"
+            f"{head} ms=300 made_by_this_thread=true nth=2\n"
+            f"{worker} nth=2 worker_compiled=9\n"
+            f"{worker} nth=1 worker_from_blob=11 worker_compiled=4 worker_blob_ms=680.5 worker_compile_ms=300\n"
+            f"{head} (created in play) nth=1 created_in_play=18\n"
+            f"{head} ms=280 made_by_this_thread=false nth=3\n"
+            f"{worker} nth=3 worker_compiled=10\n"
+            f"{worker} nth=3 worker_compiled=12\n"
+        )
+        first, second, third = report["pipeline_wait_records"]
+        self.assertEqual(first["worker_totals"]["worker_blob_ms"], 680.5)
+        self.assertEqual(first["totals"], {"created_in_play": 18})
+        self.assertEqual(first["ms"], 500)
+        self.assertNotIn("title_creations", first)
+        self.assertEqual(second["worker_totals"], {"worker_compiled": 9})
+        self.assertNotIn("worker_totals", third)
+        self.assertIn("cumulative worker subset", render_text(report))
 
     def test_waiter_driver_calls_are_separate_from_all_time_counters(self):
         head = "INFO gpu: a draw or dispatch waited for its pipeline in play"

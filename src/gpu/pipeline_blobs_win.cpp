@@ -102,9 +102,9 @@ struct CountsState {
   Timed write, get_blob, read;
   // Creation by kind: with a blob (accepted), and without.
   std::array<Timed, 3> with_blob, without;
-  // Creation by a title thread that waited for it (in_play): with its blob,
-  // and compiled without one.
+  // Creation in play, with its blob or compiled without one.
   Timed in_play_from_blob, in_play_compiled;
+  Timed worker_from_blob, worker_compiled;
   // The bytes of the blobs pipelines were created with, by kind.
   std::array<std::atomic<u64>, 3> blob_bytes{};
 };
@@ -179,8 +179,9 @@ thread_local std::string t_label;
 // whether `pipeline` passed one over because it had one.
 thread_local std::pair<bool, bool> t_warming{false, false};
 thread_local bool t_cached_only = false;
-// This thread is making a pipeline a title thread waited for (in_play).
-thread_local WaitCreations* t_in_play = nullptr;
+// An engaged scope counts pipeline creations in play. A non-null sample
+// also records the calls for the title thread's wait log.
+thread_local std::optional<detail::PlayScope> t_in_play;
 // The name of the pipeline `pipeline` was last asked for on this thread
 // (take_last_name).
 thread_local std::optional<std::string> t_last_name;
@@ -712,13 +713,16 @@ void note_in_play(bool from_blob, Clock::duration driver) {
   if (!t_in_play) return;
   CountsState& c = state().counts;
   (from_blob ? c.in_play_from_blob : c.in_play_compiled).add(driver);
+  if (t_in_play->maker == Maker::Worker) (from_blob ? c.worker_from_blob : c.worker_compiled).add(driver);
+  WaitCreations* const sample = t_in_play->sample;
+  if (!sample) return;
   const u64 us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(driver).count());
   if (from_blob) {
-    ++t_in_play->loaded;
-    t_in_play->loaded_us += us;
+    ++sample->loaded;
+    sample->loaded_us += us;
   } else {
-    ++t_in_play->compiled;
-    t_in_play->compiled_us += us;
+    ++sample->compiled;
+    sample->compiled_us += us;
   }
 }
 
@@ -838,14 +842,20 @@ bool on_disk(std::string_view entry) {
   return run != nullptr && run->on_disk(entry);
 }
 
+static InPlay snapshot_play(const Timed& timed) noexcept {
+  return InPlay{timed.n.load(std::memory_order_relaxed),
+                static_cast<f64>(timed.total.load(std::memory_order_relaxed)) / 1e3,
+                static_cast<f64>(timed.longest.load(std::memory_order_relaxed)) / 1e3};
+}
+
 std::pair<InPlay, InPlay> in_play_counts() noexcept {
-  const auto one = [](const Timed& timed) {
-    return InPlay{timed.n.load(std::memory_order_relaxed),
-                  static_cast<f64>(timed.total.load(std::memory_order_relaxed)) / 1e3,
-                  static_cast<f64>(timed.longest.load(std::memory_order_relaxed)) / 1e3};
-  };
   const CountsState& c = state().counts;
-  return {one(c.in_play_from_blob), one(c.in_play_compiled)};
+  return {snapshot_play(c.in_play_from_blob), snapshot_play(c.in_play_compiled)};
+}
+
+std::pair<InPlay, InPlay> worker_in_play_counts() noexcept {
+  const CountsState& c = state().counts;
+  return {snapshot_play(c.worker_from_blob), snapshot_play(c.worker_compiled)};
 }
 
 u64 queued_writes() noexcept { return state().counts.queue.load(std::memory_order_relaxed); }
@@ -927,31 +937,31 @@ Hresult detail::pipeline_in(const Store* run, std::string_view entry, std::strin
     case Found::Memory:
     case Found::File: {
       const auto created = Clock::now();
-      WaitCreations* const title = t_in_play;
+      WaitCreations* const sample = t_in_play ? t_in_play->sample : nullptr;
       Clock::duration callback{};
       u64 overlaps = 0;
       Hresult hr;
       {
-        const Call call("load", entry, title ? &overlaps : nullptr);
+        const Call call("load", entry, sample ? &overlaps : nullptr);
         LARP_ZONE("pipeline: load");
         const crash::PipelineScope scope(kind_name == "compute" ? "compute cached" :
                                          kind_name == "mesh" ? "mesh cached" : "graphics cached", t_label);
-        const auto started = title ? Clock::now() : Clock::time_point{};
+        const auto started = sample ? Clock::now() : Clock::time_point{};
         hr = create(on_file.blob.get(), out);
-        if (title) callback = Clock::now() - started;
+        if (sample) callback = Clock::now() - started;
       }
       if (hr >= 0 && *out != nullptr) {
         const auto driver = Clock::now() - created;
         c.with_blob[kind].add(driver);
         note_in_play(true, driver);
-        if (title) {
+        if (sample) {
           const auto micros = [](Clock::duration d) {
             return static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
           };
-          if (on_file.kind == Found::File) ++title->file_loads;
-          title->lookup_us += micros(created - began);
-          title->callback_us += micros(callback);
-          title->other_scopes += overlaps;
+          if (on_file.kind == Found::File) ++sample->file_loads;
+          sample->lookup_us += micros(created - began);
+          sample->callback_us += micros(callback);
+          sample->other_scopes += overlaps;
         }
         c.blob_bytes[kind].fetch_add(on_file.blob->size(), std::memory_order_relaxed);
         g_loaded.fetch_add(1, std::memory_order_relaxed);
@@ -1138,7 +1148,9 @@ CachedOnly::~CachedOnly() {
 
 void set_warming(bool warming_now, bool passed) { t_warming = {warming_now, passed}; }
 std::pair<bool, bool> warming() { return t_warming; }
-WaitCreations* set_in_play(WaitCreations* now) noexcept { return std::exchange(t_in_play, now); }
+std::optional<PlayScope> set_in_play(std::optional<PlayScope> now) noexcept {
+  return std::exchange(t_in_play, now);
+}
 
 std::optional<Path> entries() { return entries_dir(); }
 

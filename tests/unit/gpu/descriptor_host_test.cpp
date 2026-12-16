@@ -27,6 +27,8 @@
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/device.h"
 #include "larp/gpu/host.h"
+#include "larp/shader/emit/dense.h"
+#include "larp/shader/emit/emit.h"
 
 using namespace larp;
 namespace ob = larp::gpu::object;
@@ -331,6 +333,12 @@ TEST(gpu_descriptor_host_view_heap_on_the_host) {
   // No tables of strides and shifts without the host's buffers.
   CK(!heap->strides_gpu() && !heap->shifts_gpu() && heap->strides_buffer() == nullptr);
   heap->set_shift(3, 4);
+  const bool packed = (shader::emit::shader_opt() & (shader::emit::kOptSelectiveBias | shader::emit::kOptPackedBias)) != 0;
+  CK(heap->held_shift(3) == (packed ? 4u : 0u));
+  heap->set_shift(3, 12);
+  CK(heap->held_shift(3) == (packed ? 12u : 0u));
+  heap->set_shift(3, 0);
+  CK(heap->held_shift(3) == 0 && !heap->shifts_gpu() && !heap->shifts_buffer());
 
   // Dynamic slots: runs after the heap view's own slot, given back and taken again.
   const u32 base = heap->title_null() + 1;

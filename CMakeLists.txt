@@ -48,9 +48,10 @@ if(MSVC)
   endforeach()
 endif()
 
-# D3D12 Memory Allocator 3.3.0 (MIT, third_party/d3d12ma, as the release's larp-gpu builds it): the heaps of
-# gpu/texheap.h. Added before our warning flags, as Zydis; its namespace is renamed so that it links beside the
-# Rust layer's own copy of it.
+# D3D12 Memory Allocator 3.3.0 (MIT, third_party/d3d12ma): the heaps of gpu/texheap.h. As released but for one
+# change, marked `larp:`, in BlockMetadata_TLSF::CreateAllocationRequest, as upstream larp-gpu builds it since
+# larp#3700. Added before our warning flags, as Zydis; its namespace is renamed so that it links beside the Rust
+# layer's own copy of it.
 if(WIN32)
   add_library(larp_d3d12ma STATIC third_party/d3d12ma/D3D12MemAlloc.cpp)
   target_include_directories(larp_d3d12ma SYSTEM PUBLIC third_party/d3d12ma)
@@ -145,20 +146,27 @@ target_link_libraries(larp_pipeline PUBLIC larp_core)
 
 larp_library(larp_loader
   src/loader/image/prepare.cpp
+  src/loader/image/address.cpp
   src/loader/console_insn.cpp
   src/loader/relocate.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/relocate_win.cpp>
+  src/loader/tls.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/tls_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/loader/detour_win.cpp>
+  src/loader/detour.cpp
   src/loader/hooks.cpp
+  src/loader/thunks.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/thunks_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/crash_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/crash_report_win.cpp>
+  src/loader/stacks.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/stacks_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/image_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/threads_win.cpp>
+  src/loader/after.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/after_win.cpp>
+  src/loader/callhook.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/callhook_win.cpp>
+  src/loader/replay.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/replay_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/replay_thunk.asm>
   $<$<PLATFORM_ID:Windows>:src/loader/tls_watch_win.cpp>
@@ -295,7 +303,7 @@ target_sources(larp_gpu PRIVATE $<$<PLATFORM_ID:Windows>:src/gpu/pieces_install.
 target_sources(larp_gpu PRIVATE src/gpu/draw.cpp src/gpu/draw_copies.cpp src/gpu/draw_set.cpp src/gpu/draw_prep.cpp src/gpu/draw_ready.cpp $<$<PLATFORM_ID:Windows>:src/gpu/draw_lists.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_tables.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_entries.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_heap.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_roots.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_bind.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_dispatch.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_draw.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_rects.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_indirect.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_install.cpp> $<$<PLATFORM_ID:Windows>:src/gpu/draw_win.cpp>)
 
 # larp-gpu's host.rs (design/PROGRESS.md, the gpu-host rows), in steps.
-target_sources(larp_gpu PRIVATE src/gpu/host_copies.cpp)
+target_sources(larp_gpu PRIVATE src/gpu/host_copies.cpp src/gpu/copy_same.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_pure.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_clock.cpp)
 target_sources(larp_gpu PRIVATE src/gpu/host_retire.cpp $<$<PLATFORM_ID:Windows>:src/gpu/host_retire_win.cpp>)
@@ -548,6 +556,7 @@ larp_library(larp_hle
   src/hle/resolver.cpp
   src/hle/pending.cpp
   src/hle/modules/all.cpp
+  src/hle/modules/kernel.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/kernel_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/files_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/placement_win.cpp>
@@ -577,26 +586,32 @@ larp_library(larp_hle
   src/hle/rainrange.cpp
   src/hle/settings_file.cpp
   src/hle/settings_menu.cpp
+  src/hle/modules/net.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/net_win.cpp>
+  src/hle/modules/dsp.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/dsp_win.cpp>
+  src/hle/modules/audio.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/audio_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xsystem_win.cpp>
+  src/hle/modules/xsystem.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgame_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/lifecycle_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/storage_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/display_win.cpp>
+  src/hle/modules/xgamesave.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgamesave_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xstore_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xgameruntime_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xasync_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xuser_win.cpp>
+  src/hle/modules/xstore.cpp
+  src/hle/modules/xgameruntime.cpp
+  src/hle/modules/xasync.cpp
+  src/hle/modules/xuser.cpp
+  src/hle/modules/xgameui.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgameui_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xpackage_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xnetworking_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/speech_win.cpp>
+  src/hle/modules/xpackage.cpp
+  src/hle/modules/xnetworking.cpp
+  src/hle/modules/speech.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xmem_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/d3d12x_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/hle/modules/xg_win.cpp>
+  src/hle/modules/xg.cpp
+  src/hle/modules/apu.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/apu_win.cpp>
   src/hle/settings.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/settings_win.cpp>
@@ -828,6 +843,7 @@ if(LARP_TESTS)
     tests/unit/gpu/shadow_copy_test.cpp tests/unit/gpu/shadow_lookup_test.cpp)
   # larp-gpu: host.rs.
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_copies_test.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/gpu/copy_same_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_pure_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_clock_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_retire_test.cpp)
@@ -904,6 +920,11 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_record_test.cpp)
   # larp-gpu's memory-management cluster.
   target_sources(larp_unit PRIVATE tests/unit/gpu/cardmem_test.cpp)
+  # texheap's allocator: D3D12 Memory Allocator's search of one heap, on virtual blocks (upstream larp#3700).
+  if(WIN32)
+    target_sources(larp_unit PRIVATE tests/unit/gpu/texheap_search_test.cpp)
+    target_link_libraries(larp_unit PRIVATE larp_d3d12ma)
+  endif()
   target_sources(larp_unit PRIVATE $<$<PLATFORM_ID:Windows>:tests/unit/gpu/pipeline_ahead_test.cpp>)
   target_sources(larp_unit PRIVATE $<$<PLATFORM_ID:Windows>:tests/unit/gpu/pipeline_async_test.cpp>)
   target_sources(larp_unit PRIVATE tests/unit/gpu/neo_blobs_test.cpp)
@@ -943,6 +964,8 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/app/hooks_test.cpp apps/larp/hooks.cpp apps/larp/pieces.cpp apps/larp/copyback.cpp)
   # `larp inspect` on made images.
   target_sources(larp_unit PRIVATE tests/unit/apps/inspect_test.cpp apps/larp/inspect.cpp)
+  # neo_shader_dump fails when a native program's GFX10 code does not decode.
+  target_sources(larp_unit PRIVATE tests/unit/apps/neo_shader_dump_test.cpp)
   # apps/larp mips, subrender and heap_events (a stand-in layer in the tests).
   target_sources(larp_unit PRIVATE tests/unit/apps/title_hooks_test.cpp tests/unit/apps/heap_events_test.cpp
     apps/larp/mips.cpp apps/larp/subrender.cpp apps/larp/subrender_thunks.asm apps/larp/heap_events.cpp)
@@ -998,6 +1021,9 @@ if(LARP_TESTS)
 
   add_executable(pe_inspect tools/pe_inspect.cpp)
   target_link_libraries(pe_inspect PRIVATE larp_pe)
+
+  add_executable(neo_shader_dump tools/neo_shader_dump.cpp)
+  target_link_libraries(neo_shader_dump PRIVATE larp_shader)
 
   # The refdiff tests below run cmake/RefdiffGolden.cmake, which splits ARGS at spaces as a command line: a
   # path of the source tree in ARGS is written in quotes, so a checkout at a path with a space in it is one

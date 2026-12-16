@@ -2,6 +2,17 @@
 
 [neo_bench.py](neo_bench.py) turns existing logs into a local HTML report with a timeline, the five largest host gaps over 100 ms, pipeline preparation, hardware samples and CSV exports. It uses Python 3.10 or newer and the standard library. It makes no network requests and starts no workload.
 
+## Compare GPU pass timings
+
+For captures recorded with `LARP_CARD_TIMES=passes`, run
+`python tools/neo_pass_report.py first.log --compare second.log`.
+Use `--json` to include every program shared by the selected captures.
+Compare the same route, settings and cache state. Read the graphics and compute queues separately because they can overlap.
+
+Each group shows milliseconds per frame, stretches per frame, mean milliseconds per stretch and the longest stretch. The mean divides total time by the number of stretches across all selected windows. If the per-frame cost rises, compare how often the work ran and how long each stretch took.
+
+A stretch runs between GPU timestamp marks. It may include several draws or dispatches, resource binding and barriers. A program name identifies the associated work. Isolating the shader's execution cost requires finer timing.
+
 ## Read streaming memory reports
 
 When the runtime reports refused requests, the HTML report, `summary.json` and `streaming.csv` separate the streaming pool budget from arena space. A full budget can reject a request even when the arena has space. The pool limit covers only streaming memory.
@@ -57,10 +68,22 @@ Start with the largest host gaps in the report, then inspect the matching log ti
 
 | Observation | What to measure next |
 | --- | --- |
-| A draw waited on a pipeline | Match the wait number with its creation counters. Compare `wait_blob_lookup_us`, `wait_blob_driver_us` and `wait_compile_driver_us`. A cache hit can still take time in the driver. Test preparation of frequently reused pipelines separately from storage throughput. |
+| A draw waited on a pipeline | Match the wait number with its own title-thread sample when present. Compare `wait_blob_lookup_us`, `wait_blob_driver_us` and `wait_compile_driver_us`. A cache hit can still take time in the driver. Creation totals include earlier work. Newer builds also count workers after the input hold ends, render phases finish and the meter observes 120 gameplay frames. Three consecutive non-gameplay windows reset the frame count. Worker times can overlap. Use the wait duration to measure the stall. |
 | GPU memory exceeds the sampled budget | Check several windows around the gap for changes in residency, uploads and system RAM. Test a smaller working set while holding the route and output settings fixed. |
 | CPU texture conversion overlaps a stall | Compare the default with `LARP_NEO_DETILE_BANDS=1`. Look for changes in both preparation time and frame gaps. CPU helpers may compete with audio, decompression or pipeline workers. |
 | Queue work is short but presentation is late | Use `LARP_CARD_TIMES=full` to inspect gaps. Use `passes` for a more detailed capture. A busy queue can overlap another queue's idle interval. |
+
+### Name shaders in logs and captures
+
+Use [shader_names.py](shader_names.py) to identify the passes behind shader keys in Neo and larp logs and text captures, such as the pixel shader in a pipeline wait. Build the table from your own copy of `game/shaders.rpf` and keep `names.tsv` private. Do not share or commit the table.
+
+```text
+python tools/shader_names.py build /path/to/game -o names.tsv
+python tools/shader_names.py annotate --names names.tsv play.log
+python tools/shader_names.py lookup --names names.tsv f6e7139e15a906d8 RayPrePass
+```
+
+Build requires `pip install blake3` and accepts the archive path directly. Annotate writes to stdout and reads stdin when given no files. Lookup takes exact keys or case-insensitive name substrings.
 
 ### Read the GPU gaps line
 
@@ -119,3 +142,28 @@ Use `--sequence` on at least three consecutive frames from one capture. Runs spl
 Each step reports the mean absolute difference across RGB channels and PSNR. A step with mean above 8 and PSNR below 30 dB triggers a `flicker` warning if its mean exceeds four times the run median. Two consecutive steps above the same absolute thresholds also trigger a warning if the outer frames differ by less than one quarter of the smaller step. The middle frames of these returns appear in `return_frames`. A scene cut, camera movement or changing float scale can trigger a warning. Compare matching frames separately to judge a regression.
 
 `static` means every saved RGB frame matched. `nan-flicker` indicates intermittent marker colours in float targets. Format 53 is excluded from marker checks because cleared 16-bit depth can look like a half-float NaN. Format 54 retains those checks.
+
+## Per-thread draw and submission timing
+
+To identify the threads that record draws or begin submissions, set both
+`LARP_CARD_TIMES=full` and `LARP_PRODUCER_TIMES=1` before starting a capture.
+Producer timing defaults to off. Keep logs with thread IDs private.
+
+```powershell
+python tools/neo_producers.py run.log.err --telemetry telemetry.csv
+```
+
+The optional CSV must come from the same process and session. It uses UTC
+timestamps in `utc` and cumulative CPU milliseconds in `threadId_cpuMs`, for example `7=150|8=121`.
+Only complete intervals between consecutive host reports contribute to CPU
+time. Missing CPU values mean the association was ambiguous or unavailable.
+An operating system can reuse an ID after a thread exits.
+
+The JSON contains raw counts per report. Each bucket starts at the indicated
+millisecond after the last present began. The final bucket includes everything
+from 128 ms onward. Draw counts include direct draws, mesh dispatches and
+nonzero ExecuteIndirect calls. They count requests before execution and
+exclude direct compute dispatches. Execute counts mark the start of a call. Thread CPU time includes other work by that thread.
+Slot 64 aggregates additional workers with ID zero. The original 48 timing
+buckets remain available for comparison. Reports take counters one at a time,
+so events near a boundary may appear in an adjacent report.

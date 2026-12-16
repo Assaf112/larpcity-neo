@@ -823,12 +823,29 @@ pub extern "C" fn larp_rs_pager_not_reserved(len: usize) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_pager_alloc_map(map: *mut u8) -> bool {
+    if map.is_null() {
+        return false;
+    }
     unsafe { larp_gpu::pager::alloc_map(map) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_pager_free_map(map: *mut u8) {
+    if map.is_null() {
+        return;
+    }
     unsafe { larp_gpu::pager::free_map(map) }
+}
+
+#[cfg(test)]
+mod pager_map_tests {
+    #[test]
+    fn null_map_is_refused_before_the_pager_is_entered() {
+        // The lower-level Rust pager requires installation, so this checks
+        // that the FFI boundary rejects null before entering that state.
+        assert!(!unsafe { super::larp_rs_pager_alloc_map(std::ptr::null_mut()) });
+        unsafe { super::larp_rs_pager_free_map(std::ptr::null_mut()) };
+    }
 }
 
 #[unsafe(no_mangle)]

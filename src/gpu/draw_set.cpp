@@ -176,7 +176,11 @@ void State::set_table(bool cs, u32 slot, u64 handle) {
       }
       at.active_layout = next_layout;
     }
-    // (Whether the list of the fill before stands: a build from it.)
+    // (Whether the list of the fill before stands: a build from it.) With the
+    // layout cache, a Built restored by take_layout can be from a fill several
+    // binds ago, not the one just before: stand_by trusts none of it, carrying
+    // only when layout, part, list, live, heap and counts.moved all match, and
+    // then entry by entry only where the record is the same.
     at.built->prior = at.built->made;
     at.table = handle;
     at.described = Described{Described::Kind::Transient, next_layout};

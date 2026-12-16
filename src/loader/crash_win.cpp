@@ -135,9 +135,10 @@ std::optional<usize> sse4a(const u8* code, M128A* xmm) noexcept {
 }
 
 // Console CPUs are Zen 2: titles use AMD-only instructions Intel CPUs lack.
-// Does their job instead: clzero (0f 01 fc) zeroes the 64-byte line at rax;
-// monitorx/mwaitx (0f 01 fa/fb) are wait hints, so a spin loop around them
-// works with mwaitx as a yield.
+// console_insn::emulate owns clzero (and refuses a line that may not be
+// written); what remains here is the faulting-bytes fallback: monitorx/mwaitx
+// (0f 01 fa/fb) are wait hints, so a spin loop around them works with mwaitx
+// as a yield, plus a clwb loop or SSE4a form it declined.
 bool emulate_amd_only(EXCEPTION_POINTERS* info) noexcept {
   // The system passes valid exception pointers; the faulting instruction's
   // bytes are readable, as the CPU just fetched them.
@@ -147,9 +148,7 @@ bool emulate_amd_only(EXCEPTION_POINTERS* info) noexcept {
   const u8* code = reinterpret_cast<const u8*>(context.Rip);
   u8 head[3];
   std::memcpy(head, code, 3);
-  if (head[0] == 0x0f && head[1] == 0x01 && head[2] == 0xfc) {
-    std::memset(reinterpret_cast<void*>(context.Rax & ~u64{63}), 0, 64);
-  } else if (head[0] == 0x0f && head[1] == 0x01 && head[2] == 0xfa) {
+  if (head[0] == 0x0f && head[1] == 0x01 && head[2] == 0xfa) {
     // nothing to do
   } else if (head[0] == 0x0f && head[1] == 0x01 && head[2] == 0xfb) {
     SwitchToThread();

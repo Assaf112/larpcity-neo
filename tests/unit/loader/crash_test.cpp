@@ -11,6 +11,7 @@
 
 #include "check.h"
 #include "larp/loader/crash.h"
+#include "larp/loader/fault_guard.h"
 #include "larp/loader/hooks.h"
 #include "larp/loader/stacks.h"
 #include "larp/loader/thunks.h"
@@ -429,4 +430,50 @@ TEST(crash_metadata_can_cross_snapshot_boundaries) {
   CHECK(cd::read_cstr_if_readable(pages.at(0xf7f), 129) == std::optional<std::string>(std::string(128, 'a')));
   CHECK(!cd::read_cstr_if_readable(pages.at(0xf7f), 128));
   CHECK(!cd::read_cstr_if_readable(pages.at(0xf7f), 0));
+}
+
+// console_insn::emulate owns clzero, including refusing a line that may not
+// be written: the fallback must not emulate it again.
+TEST(crash_emulate_amd_only_leaves_clzero_to_console_insn) {
+  alignas(16) u8 code[16] = {0x0f, 0x01, 0xfc, 0x90};
+  alignas(64) u8 line[64];
+  std::memset(line, 0xAB, sizeof line);
+  EXCEPTION_RECORD record{};
+  record.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
+  alignas(16) CONTEXT context{};
+  context.Rip = reinterpret_cast<u64>(code);
+  context.Rax = reinterpret_cast<u64>(line) + 0x47;
+  EXCEPTION_POINTERS pointers{&record, &context};
+  CHECK(!cd::emulate_amd_only(&pointers));
+  CHECK(context.Rip == reinterpret_cast<u64>(code));
+  for (const u8 b : line) CHECK(b == 0xAB);
+}
+
+// A declined clzero stays declined in the handler: a read-only line must not
+// be written through and fault inside the handler.
+TEST(crash_handler_honors_a_declined_clzero) {
+  TwoPages pages;
+  REQUIRE(pages.base != nullptr);
+  std::memset(pages.base, 0xAB, 0x1000);
+  DWORD was = 0;
+  REQUIRE(VirtualProtect(pages.base, 0x1000, PAGE_READONLY, &was) != 0);
+  alignas(16) u8 code[16] = {0x0f, 0x01, 0xfc, 0x90};
+  const u64 rip = reinterpret_cast<u64>(code);
+  EXCEPTION_RECORD record{};
+  record.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
+  record.ExceptionAddress = reinterpret_cast<void*>(rip);
+  alignas(16) CONTEXT context{};
+  RtlCaptureContext(&context);
+  context.Rip = rip;
+  context.Rax = pages.at(0x47);
+  EXCEPTION_POINTERS pointers{&record, &context};
+  long result = EXCEPTION_CONTINUE_EXECUTION;
+  std::string report;
+  crash::detail::capture_reports(&report);
+  const bool survived = loader::guarded([&] { result = cd::handler(&pointers); });
+  crash::detail::capture_reports(nullptr);
+  CHECK(survived);
+  CHECK(result == EXCEPTION_CONTINUE_SEARCH);
+  CHECK(context.Rip == rip);
+  CHECK(pages.base[0] == 0xAB);
 }

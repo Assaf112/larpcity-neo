@@ -620,15 +620,17 @@ std::pair<usize, usize> reach(const Physical& physical, usize base, usize len) {
 }
 
 // Returns `[base, base + len)` to placeholders; views reaching past it are
-// mapped again outside it.
-void unmap(Physical& physical, usize base, usize len) {
-  if (len == 0) return;
+// mapped again outside it. False if a view that stays could not be mapped
+// again.
+bool unmap(Physical& physical, usize base, usize len) {
+  if (len == 0) return true;
   const usize end = base + len;
   // Views do not overlap: the one holding `base`, then those starting inside.
   std::vector<usize> hit;
   if (const auto it = physical.view_holding(base); it != physical.views.end()) hit.push_back(it->first);
   for (auto it = physical.views.upper_bound(base); it != physical.views.end() && it->first < end; ++it)
     hit.push_back(it->first);
+  bool ok = true;
   for (const usize at : hit) {
     const auto it = physical.views.find(at);
     if (it == physical.views.end()) continue;
@@ -645,10 +647,11 @@ void unmap(Physical& physical, usize base, usize len) {
     // A placeholder of exactly the view's range (what is mapped again of it
     // below splits it).
     if (unmap_view(at)) physical.placeholders.one(at, size);
-    if (at < base) (void)map(physical, at, base - at, slice, {at, at});
+    if (at < base) ok = map(physical, at, base - at, slice, {at, at}) && ok;
     if (at + size > end)
-      (void)map(physical, end, at + size - end, Slice{slice.section, slice.index + (end - at) / kPage}, {end, end});
+      ok = map(physical, end, at + size - end, Slice{slice.section, slice.index + (end - at) / kPage}, {end, end}) && ok;
   }
+  return ok;
 }
 
 }  // namespace
@@ -1108,6 +1111,16 @@ void* XMemMapPhysicalPages(void* address, usize n, const usize* pages) {
   // Pages already shown where the title maps them are left as they are:
   // they show the same bytes, and nothing is told to the GPU side either.
   if (pages != nullptr && n > 0 && shown_already(physical, base, pages, n)) return address;
+  // Every page must be known before anything is unmapped: a bad page leaves
+  // the views that are there now as they are.
+  if (pages != nullptr) {
+    for (usize k = 0; k < n; ++k) {
+      if (!physical.pages.contains(pages[k])) {
+        LARP_LOG(Warn, "larp_hle::modules::xmem", "XMemMapPhysicalPages: unknown page", log_arg("page", pages[k]));
+        return nullptr;
+      }
+    }
+  }
   // Until the pages are mapped again: `unmap` takes whole views away and
   // maps what stays of them again, and a mapped view is a reservation until
   // it is committed. A read of title memory in place must not fall into
@@ -1115,9 +1128,37 @@ void* XMemMapPhysicalPages(void* address, usize n, const usize* pages) {
   // across that wait, as in the Rust.
   std::pair<usize, usize> r = reach(physical, base, n * kPage);
   if (pages != nullptr) r = joins(physical, r.first, r.second);
+  // The views the call displaces, kept to map back if the mapping fails.
+  std::vector<std::pair<usize, std::pair<usize, Slice>>> displaced;
+  if (const auto it = physical.view_holding(r.first); it != physical.views.end()) displaced.push_back(*it);
+  for (auto it = physical.views.upper_bound(r.first); it != physical.views.end() && it->first < r.second; ++it)
+    displaced.push_back(*it);
   const Remapping changing(r.first, r.second - r.first);
-  unmap(physical, base, n * kPage);
-  if (pages == nullptr) return address;
+  // Takes away whatever was mapped in the affected range and maps the views
+  // the call displaced back where they were, telling the GPU side of them.
+  const auto restore = [&]() {
+    if (!unmap(physical, r.first, r.second - r.first)) {
+      LARP_LOG(Warn, "larp_hle::modules::xmem", "physical pages: restoring displaced views failed",
+               log_arg("address", hex(r.first)), log_arg("len", r.second - r.first));
+    }
+    for (const auto& [at, view] : displaced) {
+      const usize len = view.first;
+      if (!map(physical, at, len, view.second, {at, at})) {
+        LARP_LOG(Warn, "larp_hle::modules::xmem", "physical pages: a displaced view could not be mapped again",
+                 log_arg("address", hex(at)), log_arg("len", len),
+                 log_arg("error", last_error_text(host::get_last_error())));
+      }
+    }
+  };
+  const bool unmapped = unmap(physical, base, n * kPage);
+  if (pages == nullptr) {
+    if (!unmapped) restore();
+    return address;
+  }
+  if (!unmapped) {
+    restore();
+    return nullptr;
+  }
   // Pages mapped for the first time take their places by their addresses.
   const std::optional<usize> wanted = physical.wanted(base);
   for (usize k = 0; k < n; ++k) (void)physical.slice(pages[k], wanted ? std::optional<usize>(*wanted + k) : std::nullopt);
@@ -1125,7 +1166,7 @@ void* XMemMapPhysicalPages(void* address, usize n, const usize* pages) {
   while (i < n) {
     const std::optional<Slice> first = physical.placed(pages[i]);
     if (!first) {
-      LARP_LOG(Warn, "larp_hle::modules::xmem", "XMemMapPhysicalPages: unknown page", log_arg("page", pages[i]));
+      restore();
       return nullptr;
     }
     // One view per run of consecutive slices of one section.
@@ -1135,7 +1176,10 @@ void* XMemMapPhysicalPages(void* address, usize n, const usize* pages) {
       if (!s || !same(s->section, first->section) || s->index != first->index + run) break;
       ++run;
     }
-    if (!map_joined(physical, base + i * kPage, run * kPage, *first)) return nullptr;
+    if (!map_joined(physical, base + i * kPage, run * kPage, *first)) {
+      restore();
+      return nullptr;
+    }
     i += run;
   }
   return address;

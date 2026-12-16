@@ -173,6 +173,44 @@ TEST(xmem_physical_pages) {
   hle::set_gpu_hooks(before);
 }
 
+TEST(xmem_physical_remap_validates_and_restores) {
+  // A bad page after the first in a remap must fail before changing
+  // anything: the views mapped now stay mapped with their bytes.
+  constexpr usize kPages = 4;
+  void* base = xmem::XMemVirtualAlloc(nullptr, kPages * kPage, MEM_RESERVE | kPages64K, 3, PAGE_READWRITE);
+  REQUIRE(base != nullptr);
+  usize count = kPages;
+  usize pages[kPages] = {};
+  REQUIRE(xmem::XMemAllocatePhysicalPages(0, &count, pages) == 1);
+  REQUIRE(xmem::XMemMapPhysicalPages(base, kPages, pages) == base);
+  for (usize i = 0; i < kPages; ++i) at(base, i)[0] = static_cast<u8>(i + 1);
+
+  const usize bogus = 0x30;
+  const usize mixed[kPages] = {bogus, pages[1], pages[2], pages[3]};
+  CHECK(xmem::XMemMapPhysicalPages(base, kPages, mixed) == nullptr);
+  std::vector<std::pair<usize, std::pair<usize, usize>>> shown;
+  CHECK(xmem::detail::mapped_pages(reinterpret_cast<usize>(base), reinterpret_cast<usize>(base) + kPages * kPage, shown));
+  const bool kept = shown.size() == kPages;
+  CHECK(kept);
+  if (kept) {
+    for (usize i = 0; i < kPages; ++i) {
+      CHECK(shown[i].first == reinterpret_cast<usize>(at(base, i)));
+      CHECK(shown[i].second.second == i);
+      CHECK(at(base, i)[0] == static_cast<u8>(i + 1));
+    }
+  }
+
+  // Nor does a bad page inside a view take that view away.
+  CHECK(xmem::XMemMapPhysicalPages(at(base, 1), 1, &bogus) == nullptr);
+  shown.clear();
+  CHECK(xmem::detail::mapped_pages(reinterpret_cast<usize>(base), reinterpret_cast<usize>(base) + kPages * kPage, shown));
+  CHECK(shown.size() == kPages);
+  if (shown.size() == kPages) CHECK(at(base, 1)[0] == 2 && at(base, 3)[0] == 4);
+
+  CHECK(xmem::XMemMapPhysicalPages(base, kPages, nullptr) == base);
+  CHECK(xmem::XMemFreePhysicalPages(kPages, pages) == 1);
+}
+
 TEST(xmem_working_set_and_transfer) {
   gpu::console::set(gpu::console::Console::SeriesX);
   xmem::WorkingSet w{};

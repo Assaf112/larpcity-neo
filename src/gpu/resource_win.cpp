@@ -396,7 +396,8 @@ struct Tables {
   // object alive during setup but cannot own the CPU pointer afterwards.
   std::map<usize, u32> textures;
   std::mutex targets_mu;
-  std::map<u64, usize> targets_at;
+  // Every live writer at the address, oldest first.
+  std::map<u64, std::vector<usize>> targets_at;
   std::mutex addressed_mu;
   std::map<u64, std::vector<usize>> addressed;
   std::mutex placed_mu;
@@ -864,7 +865,7 @@ Hresult hand_out_resource(const ResourceDesc& desc, const HeapProperties& heap, 
     if (!fills(desc)) {
       {
         std::lock_guard lock(t.targets_mu);
-        t.targets_at[data] = at;
+        t.targets_at[data].push_back(at);
       }
       object_changed(data);
     }
@@ -1074,9 +1075,11 @@ Resource::~Resource() {
     if (!fills(desc)) {
       std::lock_guard lock(t.targets_mu);
       const u64 at = reinterpret_cast<u64>(data());
-      if (const auto it = t.targets_at.find(at); it != t.targets_at.end() && it->second == self) {
-        t.targets_at.erase(it);
-        object_changed(at);
+      if (const auto it = t.targets_at.find(at); it != t.targets_at.end()) {
+        const bool current = it->second.back() == self;
+        std::erase(it->second, self);
+        if (it->second.empty()) t.targets_at.erase(it);
+        if (current) object_changed(at);
       }
     }
     // One the title created at an address (those texture_at makes are
@@ -1816,7 +1819,7 @@ This alias_of(This self) {
   std::lock_guard lock(t.targets_mu);
   const auto it = t.targets_at.find(reinterpret_cast<u64>(r.data()));
   if (it == t.targets_at.end()) return nullptr;
-  const This other = as_this(it->second);
+  const This other = as_this(it->second.back());
   return same_shape(res(other).desc, r.desc) ? other : nullptr;
 }
 
@@ -1829,7 +1832,7 @@ std::optional<std::expected<Cast, Left>> cast_at(u64 address, const Words& desc,
     std::lock_guard lock(t.targets_mu);
     const auto it = t.targets_at.find(address);
     if (it == t.targets_at.end()) return std::nullopt;
-    written = as_this(it->second);
+    written = as_this(it->second.back());
     const ResourceDesc& w = res(written).desc;
     if (g_hooks.formatviews_pair == nullptr || !g_hooks.formatviews_pair(w.format, format)) return std::nullopt;
     if (!fills(read) || !one_texture(read) || !same_shape(w, read)) return std::unexpected(Left::Shape);

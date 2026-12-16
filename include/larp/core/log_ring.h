@@ -3,16 +3,18 @@
 // A fixed array of fixed-size slots and one atomic counter. A writer takes
 // the next number, which names its slot, and copies its line there: no lock,
 // no allocation, one atomic add and one copy of at most kText bytes. Each
-// slot carries a sequence word (odd while it is written, `2 * number + 2`
-// once whole), so a reader, which a crash report is, takes only whole lines
-// and tells which line of the run a slot holds. A line longer than a slot
-// is cut.
+// slot carries a sequence word (odd while it is written or copied out,
+// `2 * number + 2` once whole), so a reader, which a crash report is, takes
+// only whole lines and tells which line of the run a slot holds. A reader
+// marks the word odd itself while it copies a line out, keeping concurrent
+// writers off the slot without a lock. A line longer than a slot is cut.
 //
 // Writers on several threads never wait for each other. Two of them come to
 // one slot only when one is kLines lines ahead of the other while that one
 // is still copying (it was taken off its processor in the middle): the
-// later one finds the slot's word odd and lets its line go, so a slot has
-// one writer at a time and a reader never takes a mix of two lines.
+// later one finds the slot's word odd and lets its line go (as does a
+// writer that meets a reader copying the slot), so a slot has one writer
+// at a time and a reader never takes a mix of two lines.
 #pragma once
 
 #include <atomic>
@@ -32,6 +34,10 @@ class LogRing {
   constexpr LogRing() noexcept = default;
   LogRing(const LogRing&) = delete;
   LogRing& operator=(const LogRing&) = delete;
+
+  // Called by read() after it claims a slot and before it copies the line
+  // out, when set: lets a test hold a reader in that window.
+  inline static void (*read_claim_for_tests)(u64 number) = nullptr;
 
   // Keeps `line` (its line end, if it has one, is left out). Never waits and
   // never allocates.
@@ -66,10 +72,15 @@ class LogRing {
     for (u64 number = end > last ? end - last : 0; number < end; ++number) {
       const Slot& slot = slots_[number % kLines];
       const u64 whole = 2 * number + 2;
-      if (slot.seq.load(std::memory_order_acquire) != whole) continue;
+      // Claim the slot: its word goes from whole to odd, so a writer for
+      // this slot drops its line instead of changing the text under us.
+      u64 seen = whole;
+      if (!slot.seq.compare_exchange_strong(seen, whole | 1, std::memory_order_acquire, std::memory_order_relaxed))
+        continue;
+      if (read_claim_for_tests != nullptr) read_claim_for_tests(number);
       const usize n = slot.len < kText ? slot.len : kText;
       std::memcpy(copy, slot.text, n);
-      if (slot.seq.load(std::memory_order_acquire) != whole) continue;
+      slot.seq.store(whole, std::memory_order_release);
       each(number, std::string_view(copy, n));
       ++given;
     }

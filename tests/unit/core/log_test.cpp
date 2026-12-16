@@ -218,6 +218,36 @@ bool ring_line_whole(std::string_view line, unsigned& thread, unsigned& i) {
   return line == ring_line(thread, i);
 }
 
+std::atomic<bool> g_ring_read_paused{false};
+std::atomic<bool> g_ring_read_go{false};
+
+// A reader that has seen a whole line claims the slot while it copies the
+// line out, so a writer reaching that slot meanwhile lets its line go rather
+// than changing the text under the reader.
+TEST(log_ring_reader_claims_a_slot_while_copying) {
+  static LogRing ring;
+  ring.note("first");
+  g_ring_read_paused.store(false);
+  g_ring_read_go.store(false);
+  LogRing::read_claim_for_tests = [](u64) {
+    g_ring_read_paused.store(true, std::memory_order_release);
+    while (!g_ring_read_go.load(std::memory_order_acquire)) std::this_thread::yield();
+  };
+  std::vector<std::string> got;
+  std::thread reader([&] {
+    ring.read([&](u64, std::string_view line) { got.emplace_back(line); });
+  });
+  while (!g_ring_read_paused.load(std::memory_order_acquire)) std::this_thread::yield();
+  // These take numbers 1 through kLines; the last one maps back to the slot
+  // the reader holds.
+  for (unsigned i = 0; i < LogRing::kLines; ++i) ring.note("filler");
+  g_ring_read_go.store(true, std::memory_order_release);
+  reader.join();
+  LogRing::read_claim_for_tests = nullptr;
+  REQUIRE(got.size() == 1);
+  CHECK(got[0] == "first");
+}
+
 #if defined(_DEBUG)
 std::atomic<u32> g_ring_test_thread{0};
 std::atomic<u64> g_ring_test_allocations{0};

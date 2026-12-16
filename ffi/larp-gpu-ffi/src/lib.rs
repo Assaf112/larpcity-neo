@@ -1065,6 +1065,9 @@ pub extern "C" fn larp_rs_dlss_mode_picked(picked: u32, answered: u32) {
 /// dispatch.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_dlss_ffx_functions(out: *mut [usize; 4]) {
+    if out.is_null() {
+        return;
+    }
     use larp_gpu::dlss;
     let f = [
         dlss::create_context as *const () as usize,
@@ -1073,6 +1076,21 @@ pub unsafe extern "C" fn larp_rs_dlss_ffx_functions(out: *mut [usize; 4]) {
         dlss::dispatch as *const () as usize,
     ];
     unsafe { out.write(f) };
+}
+
+#[cfg(test)]
+mod dlss_ffx_functions_tests {
+    #[test]
+    fn null_output_is_ignored() {
+        unsafe { super::larp_rs_dlss_ffx_functions(std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn fills_all_export_slots() {
+        let mut functions = [0usize; 4];
+        unsafe { super::larp_rs_dlss_ffx_functions(&mut functions) };
+        assert!(functions.iter().all(|function| *function != 0));
+    }
 }
 
 /// `dlss::prepare` (`which` 0), `fsr::prepare` (1) or `ffx::prepare` (2):

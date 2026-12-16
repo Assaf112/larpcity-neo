@@ -72,7 +72,33 @@ if(MSVC)
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${PROJECT_SOURCE_DIR}/>")
   add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/PDBALTPATH:%_PDB%>")
 else()
-  add_compile_options(-Wall -Wextra -Werror -fno-rtti)
+  add_compile_options(-Wall -Wextra -Werror "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>")
+endif()
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # GCC (16.2 or later): the MinGW-w64 cross-build (cmake/Toolchain-mingw-gcc.cmake).
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16.2)
+    message(FATAL_ERROR "GCC ${CMAKE_CXX_COMPILER_VERSION}: GCC 16.2 or later is needed")
+  endif()
+  # -fno-strict-aliasing and -ffp-contract=off as design/ARCHITECTURE.md §1.2 sets them (bit-exact floats against
+  # the Rust); off the warnings GCC has and MSVC/clang do not (MSVC pragmas, false positives in libstdc++,
+  # FARPROC casts).
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-strict-aliasing;-ffp-contract=off>"
+    "$<$<COMPILE_LANGUAGE:CXX>:-Wno-unknown-pragmas;-Wno-maybe-uninitialized;-Wno-cast-function-type;-Wno-range-loop-construct>"
+    "$<$<COMPILE_LANGUAGE:CXX>:-Wno-array-bounds;-Wno-class-memaccess;-Wno-missing-field-initializers>"
+    "$<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-function;-Wno-unused-variable;-Wno-unused-but-set-variable>")
+  # No path of the build machine in what is built, as /d1trimfile does for MSVC: `__FILE__`, `std::source_location`
+  # and the debug information name a file from the tree's root (`src/core/log.cpp`).
+  add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${PROJECT_SOURCE_DIR}/=>")
+  # A false positive of GCC 16 in libstdc++'s inlined std::vector<std::string> destructor at -O2.
+  set_source_files_properties(tests/unit/gpu/slfg_test.cpp PROPERTIES COMPILE_OPTIONS -Wno-free-nonheap-object)
+endif()
+if(MINGW)
+  # The MSVC intrinsics MinGW lacks; include/mingw has the system headers it lacks or spells in lower case.
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${PROJECT_SOURCE_DIR}/include/larp/core/mingw_compat.h>")
+  # GCC keeps 32-byte AVX values on a stack Win64 aligns to 16 only (GCC bug 54412): aligned moves of them fault.
+  # The assembler makes every aligned vector move an unaligned one (as fast on an aligned address).
+  add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-Wa,-muse-unaligned-vector-move>")
+  include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/include/mingw)
 endif()
 
 include(cmake/LarpTarget.cmake)
@@ -171,7 +197,8 @@ larp_library(larp_loader
   $<$<PLATFORM_ID:Windows>:src/loader/replay_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/replay_thunk.asm>
   $<$<PLATFORM_ID:Windows>:src/loader/tls_watch_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/loader/console_insn_win.cpp>)
+  $<$<PLATFORM_ID:Windows>:src/loader/console_insn_win.cpp>
+  $<$<PLATFORM_ID:Windows>:src/loader/fault_guard_win.cpp>)
 target_link_libraries(larp_loader PUBLIC larp_pe PRIVATE Zydis $<$<PLATFORM_ID:Windows>:ntdll>)
 
 # larp-gpu: the graphics layer (pure parts so far).
@@ -748,6 +775,7 @@ if(LARP_TESTS)
     tests/unit/loader/console_insn_test.cpp
     tests/unit/loader/tls_relocate_test.cpp
     tests/unit/loader/detour_test.cpp
+    tests/unit/loader/fault_guard_test.cpp
     tests/unit/loader/crash_test.cpp
     tests/unit/loader/crash_report_test.cpp
     tests/unit/loader/loader_test.cpp
@@ -2149,3 +2177,6 @@ include(cmake/HlePerf.cmake)
 
 # LarpNeo.exe, the launcher of the package (apps/launcher), and its tests.
 include(cmake/Launcher.cmake)
+
+# The MinGW-w64 GCC cross-build: GNU counterparts of MASM, #pragma comment(lib) and /DELAYLOAD.
+include(cmake/MinGW.cmake)

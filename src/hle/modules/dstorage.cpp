@@ -1031,7 +1031,7 @@ using Factory = const Object*;
 
 // Opens `path` for reading; the file object owns the handle.
 Hresult open_file(Factory, const io::PathChar* path, const Guid* iid, Out out) {
-  if (path == nullptr) return kInvalidArg;
+  if (path == nullptr || out == nullptr) return kInvalidArg;
   const io::Opened opened = io::open(path);
   void* const handle = opened.file;
   const std::string& name = opened.name;
@@ -1050,6 +1050,7 @@ Hresult open_file(Factory, const io::PathChar* path, const Guid* iid, Out out) {
 
 // (capacity, name, iid, out).
 Hresult create_status_array(Factory, u32 capacity, const char* name, const Guid* iid, Out out) {
+  if (out == nullptr) return kInvalidArg;
   LARP_LOG(Debug, "dstorage", "dstorage: status array", log_arg("capacity", capacity), log_arg("name", text(name)),
            log_arg("iid", iid_text(iid)));
   StatusArray a;
@@ -1060,7 +1061,7 @@ Hresult create_status_array(Factory, u32 capacity, const char* name, const Guid*
 }
 
 Hresult create_queue(Factory, const QueueDesc* desc, const Guid* iid, Out out) {
-  if (desc == nullptr) return kInvalidArg;
+  if (desc == nullptr || out == nullptr) return kInvalidArg;
   LARP_LOG(Debug, "dstorage", "dstorage: queue", log_arg("source", desc->source_type),
            log_arg("capacity", desc->capacity), log_arg("priority", desc->priority), log_arg("name", text(desc->name)),
            log_arg("unknown", desc->unknown), log_arg("iid", iid_text(iid)));
@@ -1172,6 +1173,13 @@ usize workers_for(std::optional<u64> ram_gib, usize parallelism) noexcept {
 }
 
 std::span<const void* const> queue_table_for_tests() noexcept { return kQueueVtable.slots; }
+
+usize lanes_for_tests() {
+  Scheduler* s = scheduler();
+  if (s == nullptr) return 0;
+  std::lock_guard lock(s->mu);
+  return s->lanes.lanes.size();
+}
 
 struct TestLanes::Impl {
   Lanes lanes;

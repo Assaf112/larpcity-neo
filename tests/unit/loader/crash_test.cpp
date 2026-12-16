@@ -442,7 +442,7 @@ TEST(crash_emulate_amd_only_leaves_clzero_to_console_insn) {
   record.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
   alignas(16) CONTEXT context{};
   context.Rip = reinterpret_cast<u64>(code);
-  context.Rax = reinterpret_cast<u64>(line) + 0x47;
+  context.Rax = reinterpret_cast<u64>(line) + 7;
   EXCEPTION_POINTERS pointers{&record, &context};
   CHECK(!cd::emulate_amd_only(&pointers));
   CHECK(context.Rip == reinterpret_cast<u64>(code));
@@ -465,7 +465,7 @@ TEST(crash_handler_honors_a_declined_clzero) {
   alignas(16) CONTEXT context{};
   RtlCaptureContext(&context);
   context.Rip = rip;
-  context.Rax = pages.at(0x47);
+  context.Rax = pages.at(7);
   EXCEPTION_POINTERS pointers{&record, &context};
   long result = EXCEPTION_CONTINUE_EXECUTION;
   std::string report;

@@ -739,7 +739,8 @@ struct Parts {
   bool blackwell = false;
   // What the static samplers' places in a name are this run (samplers::identity).
   std::string_view samplers;
-  // The loaded D3D12 runtime's modules: path, size and time.
+  // The loaded D3D12 runtime's modules: path, size and content digest (write
+  // time when the contents cannot be read).
   std::array<std::vector<u8>, 2> modules;
   // The LARP_ and VKD3D_ variables that may change a description.
   std::vector<std::pair<std::string, std::string>> env;
@@ -751,6 +752,10 @@ struct Parts {
 // Those of `vars` that `affects_blobs`, sorted by name and value.
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> blob_env(
     std::span<const std::pair<std::string, std::string>> vars);
+// The identity bytes of the module file at `path`: its path, size and a
+// BLAKE3 digest of its contents; its write time when the contents cannot be
+// read.
+[[nodiscard]] std::vector<u8> module_file(const Path& path);
 }  // namespace detail
 
 }  // namespace manifest

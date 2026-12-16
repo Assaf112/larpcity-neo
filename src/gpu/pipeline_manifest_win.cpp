@@ -238,8 +238,8 @@ std::array<u8, 32> description_digest() {
   return digest;
 }
 
-// The loaded module `name`: its path, size and modification time, or that it
-// is not loaded.
+// The loaded module `name`: its path, size and content digest (or write time
+// when the contents cannot be read), or that it is not loaded.
 std::vector<u8> module(std::string_view name) {
   constexpr usize kRoom = 32'768;
   std::vector<u8> out(name.begin(), name.end());
@@ -258,23 +258,8 @@ std::vector<u8> module(std::string_view name) {
     return out;
   }
   path.resize(length);
-  append(out, ": ");
-  append(out, utf8(path));
-  WIN32_FILE_ATTRIBUTE_DATA data{};
-  if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) != 0) {
-    append_le(out, u64{data.nFileSizeHigh} << 32 | data.nFileSizeLow);
-    // Nanoseconds since the Unix epoch, 16 bytes (0 for a time before it).
-    const u64 ticks = u64{data.ftLastWriteTime.dwHighDateTime} << 32 | data.ftLastWriteTime.dwLowDateTime;
-    constexpr u64 kEpoch = 116'444'736'000'000'000;
-    const u64 since = ticks >= kEpoch ? ticks - kEpoch : 0;
-    // since * 100 as a 128-bit value.
-    u64 high = 0;
-    const u64 low = _umul128(since, 100, &high);
-    append_le(out, low);
-    append_le(out, high);
-  } else {
-    append(out, " unreadable " + std::to_string(GetLastError()));
-  }
+  const std::vector<u8> file = detail::module_file(Path(path));
+  out.insert(out.end(), file.begin(), file.end());
   return out;
 }
 
@@ -507,6 +492,37 @@ u64 mismatched() noexcept { return g_mismatched.load(std::memory_order_relaxed);
 void count_skipped() noexcept { g_skipped.fetch_add(1, std::memory_order_relaxed); }
 
 namespace detail {
+
+// The identity bytes of the module file at `path`: its path, size and a
+// BLAKE3 digest of its contents; its write time when the contents cannot be
+// read.
+std::vector<u8> module_file(const Path& path) {
+  std::vector<u8> out;
+  append(out, ": ");
+  append(out, utf8(path.native()));
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) == 0) {
+    append(out, " unreadable " + std::to_string(GetLastError()));
+    return out;
+  }
+  append_le(out, u64{data.nFileSizeHigh} << 32 | data.nFileSizeLow);
+  if (const auto contents = pipeline::detail::read_file(path)) {
+    const std::array<u8, 32> digest = blake3_256(*contents);
+    out.insert(out.end(), digest.begin(), digest.end());
+    return out;
+  }
+  append(out, " contents unreadable; write time ");
+  // Nanoseconds since the Unix epoch, 16 bytes (0 for a time before it).
+  const u64 ticks = u64{data.ftLastWriteTime.dwHighDateTime} << 32 | data.ftLastWriteTime.dwLowDateTime;
+  constexpr u64 kEpoch = 116'444'736'000'000'000;
+  const u64 since = ticks >= kEpoch ? ticks - kEpoch : 0;
+  // since * 100 as a 128-bit value.
+  u64 high = 0;
+  const u64 low = _umul128(since, 100, &high);
+  append_le(out, low);
+  append_le(out, high);
+  return out;
+}
 
 void detach_loaded() noexcept {
   // The worker fixture installs one process-lifetime manifest. Detach it

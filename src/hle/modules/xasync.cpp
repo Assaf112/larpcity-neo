@@ -95,8 +95,8 @@ struct Call {
   usize required_size = 0;
   std::condition_variable finished;
 
-  Hresult invoke(u32 op, AsyncBlock* block, usize size, void* buffer) const {
-    const ProviderData data{block, size, buffer, context};
+  Hresult invoke(u32 op, AsyncBlock* target_block, usize size, void* buffer) const {
+    const ProviderData data{target_block, size, buffer, context};
     return provider(op, &data);
   }
 };

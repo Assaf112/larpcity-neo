@@ -2884,8 +2884,9 @@ TEST(gpu_pipeline_hot_list_save_load_round_trip_and_malformed_lines) {
   cr::detail::note_hot_in(*catalog, a, 800);
   const auto saved = cr::detail::save_in(*catalog, dir);
   REQUIRE(saved.has_value() && saved->has_value());
-  // Atomic save leaves only hot-pipelines.txt with no stray temp files.
-  CHECK(std::distance(fs::directory_iterator(dir), fs::directory_iterator()) == 1);
+  // Atomic save leaves the list and its cross-process lock, with no temp files.
+  CHECK(std::distance(fs::directory_iterator(dir), fs::directory_iterator()) == 2);
+  CHECK(fs::exists(dir / L"hot-pipelines.txt.lock"));
   CHECK(read_text(dir / cr::kHotFile) == b + " 2100 1\n" + a + " 2000 2\n");
   CHECK(!cr::detail::save_in(*catalog, dir).has_value());
 

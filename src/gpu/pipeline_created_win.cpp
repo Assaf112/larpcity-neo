@@ -69,6 +69,28 @@ struct File {
   }
 };
 
+// Serializes the hot-list read/merge/replace across game processes sharing the
+// same pipeline directory. The handle releases the lock if its process exits.
+struct ExclusiveFile {
+  HANDLE handle = INVALID_HANDLE_VALUE;
+  explicit ExclusiveFile(const Path& path) {
+    for (;;) {
+      handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_HIDDEN, nullptr);
+      if (handle != INVALID_HANDLE_VALUE) return;
+      const DWORD why = GetLastError();
+      if (why != ERROR_SHARING_VIOLATION && why != ERROR_LOCK_VIOLATION) return;
+      Sleep(1);
+    }
+  }
+  ExclusiveFile(const ExclusiveFile&) = delete;
+  ExclusiveFile& operator=(const ExclusiveFile&) = delete;
+  ~ExclusiveFile() {
+    if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+  }
+  [[nodiscard]] bool ok() const { return handle != INVALID_HANDLE_VALUE; }
+};
+
 bool not_found(DWORD why) { return why == ERROR_FILE_NOT_FOUND || why == ERROR_PATH_NOT_FOUND; }
 
 // The file's bytes; none for a missing file, any other error returned.
@@ -478,6 +500,8 @@ std::string format_hot_entries(std::span<const HotEntry> entries) {
 // With `age` (the run's first hot save) the stored totals are halved first, so
 // a hot list ages once a run however many times the run saves it.
 std::expected<void, std::string> save_hot(const Path& dir, std::span<const HotEntry> delta, bool age) {
+  const ExclusiveFile lock(dir / L"hot-pipelines.txt.lock");
+  if (!lock.ok()) return std::unexpected(os_error(GetLastError()));
   const Path path = dir / kHotFile;
   const auto existing = read_or_empty(path);
   if (!existing) return std::unexpected(existing.error());

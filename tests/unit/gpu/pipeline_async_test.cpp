@@ -45,9 +45,9 @@ struct Calls {
   std::chrono::steady_clock::time_point now() const {
     return now_at != nullptr ? *now_at : std::chrono::steady_clock::now();
   }
-  void note_long_wait(const std::shared_ptr<make::Pending>&, std::chrono::nanoseconds waited) const {
+  void note_long_wait(const std::shared_ptr<make::Pending>&, std::chrono::nanoseconds duration) const {
     if (long_waits != nullptr) ++*long_waits;
-    if (long_waited != nullptr) *long_waited = waited;
+    if (long_waited != nullptr) *long_waited = duration;
   }
   std::optional<std::chrono::milliseconds> wait_budget() const { return std::nullopt; }
   bool quad_variant_waits() const { return false; }

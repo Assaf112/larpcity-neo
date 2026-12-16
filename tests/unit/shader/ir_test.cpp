@@ -61,6 +61,24 @@ TEST(ir_build_straight_line) {
   CHECK(ir::ways(*p) == std::vector<std::optional<ir::Way>>(1));
 }
 
+TEST(ir_self_swap_writes_its_destination_once) {
+  // v_add_f32 v1, v2, v3; v_swap_b32 v1, v1; v_add_f32 v2, v1, v1; s_endpgm.
+  // The self-swap's two operands are one destination: one SSA value, which the next read selects.
+  const auto p = ir::build(bytes({0x0602'0702, 0x7E02'CB01, 0x0604'0301, 0xBF81'0000}), false, 4);
+  REQUIRE(p);
+  REQUIRE(p->blocks.size() == 1);
+  const auto& insts = p->blocks[0].insts;
+  REQUIRE(insts.size() == 4);
+  const auto& swap = insts[1];
+  CHECK(swap.name() == "v_swap_b32");
+  REQUIRE(swap.writes.size() == 1);
+  CHECK(swap.writes[0].first == ir::Reg::v(1));
+  const auto written = swap.write(ir::Reg::v(1));
+  REQUIRE(written);
+  CHECK(insts[2].read(ir::Reg::v(1)) == written);
+  CHECK(written != insts[0].write(ir::Reg::v(1)));
+}
+
 TEST(ir_build_branch_to_entry) {
   // s_branch -1: the entry would need a phi for what the hardware set up.
   const auto p = ir::build(bytes({0xBF82'FFFF}), false, 32);

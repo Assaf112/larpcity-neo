@@ -27,6 +27,20 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
+/// Return a C array as a slice when its pointer and byte extent are representable.
+/// Invalid outer pointers are treated as empty by the FFI wrappers.
+pub(crate) unsafe fn ffi_slice<'a, T>(ptr: *const T, count: usize) -> Option<&'a [T]> {
+    if count == 0 {
+        return Some(&[]);
+    }
+    let element_size = std::mem::size_of::<T>().max(1);
+    if ptr.is_null() || count > isize::MAX as usize / element_size {
+        return None;
+    }
+    // SAFETY: non-null, and the total byte size fits Rust's slice limit.
+    Some(unsafe { std::slice::from_raw_parts(ptr, count) })
+}
+
 use larp_gpu::object::{HRESULT, Iid, Object};
 
 type Callback = extern "C" fn();

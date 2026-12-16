@@ -34,6 +34,21 @@ namespace em = larp::shader::emit;
 namespace si = larp::shader::emit::sites;
 namespace ir = larp::shader::ir;
 
+TEST(emit_compute_table_words_profile) {
+  const auto cs = em::parse_shader_opt("cswords");
+  const auto selective = em::parse_shader_opt("csbias");
+  CHECK(selective == (cs | em::kOptSelectiveBias));
+  CHECK(selective != cs && (selective & em::kOptPackedBias) == 0);
+  CHECK(em::word_stage_allowed(selective, true));
+  CHECK(!em::word_stage_allowed(selective, false));
+  CHECK(cs == (em::kOptAll | em::kOptDirectWords | em::kOptDense | em::kOptComputeWords));
+  CHECK(em::word_stage_allowed(cs, true));
+  CHECK(!em::word_stage_allowed(cs, false));
+  CHECK(em::word_stage_allowed(em::parse_shader_opt("dense"), false));
+  CHECK(em::word_stage_allowed(em::parse_shader_opt("direct"), false));
+  CHECK((em::parse_shader_opt(std::nullopt) & (em::kOptDirectWords | em::kOptDense | em::kOptComputeWords)) == 0);
+}
+
 TEST(emit_table_bias_profile) {
   namespace res = shader::resource;
   const u32 base = em::parse_shader_opt("biasbase");
@@ -223,7 +238,12 @@ TEST(emit_table_cbv_fixed_and_computed) {
   } else {
     CHECK(sparse->user_data.back().index >= 14);
   }
-  CHECK(reads(*fixed, 253) == ((em::shader_opt() & em::kOptPackedBias) == 0));
+  const bool packed = (em::shader_opt() & (em::kOptPackedBias | em::kOptSelectiveBias)) != 0;
+  CHECK(reads(*fixed, 253) == !packed);
+  CHECK(std::ranges::count_if(fixed->user_data, [packed](const auto& u) {
+          return static_cast<u32>(u.root) == shader::resource::kUserTableWord && u.slot == 3 &&
+                 u.dword == (8u | (packed ? shader::resource::kRequestBias : 0u));
+        }) == 1);
 #ifdef _WIN32
   if (auto validator = em::Validator::load(em::Validator::default_path())) {
     auto bytes = fixed->dxil;

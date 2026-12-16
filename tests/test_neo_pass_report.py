@@ -96,6 +96,21 @@ class PassReportTests(unittest.TestCase):
         self.assertEqual([row["associated_ms_per_frame"] for row in rows], [[6, 7], [100, 2]])
         self.assertEqual([row["missing_from_index"] for row in rows], [True, False])
 
+    def test_stretch_mean_weights_actual_counts_across_clocks_and_passes(self):
+        key = "1234567890abcdef"
+        name = f"compute {key}"
+        a = report.analyze([
+            chunk(1, [(name, 24, 3, 12), (f"other [{name}]", 4, 2, 3)], frames=3, hz=2000),
+            chunk(2, [(name, 6, 1, 6)], frames=5, hz=1000)])
+        b = report.analyze([chunk(3, [(f"{name} + {name}", 0, 2, 0)], frames=4)])
+        first = a["queues"]["graphics"]["passes"][0]
+        self.assertEqual(first["stretches"], 4)
+        self.assertEqual(first["mean_ms_per_stretch"], 4.5)
+        row, = report.compare([a, b])["queues"]["graphics"]["programs"]
+        self.assertEqual(row["stretches_per_frame"], [6 / 8, 2 / 4])
+        self.assertEqual(row["mean_ms_per_stretch"], [20 / 6, 0])
+        self.assertEqual(row["peak_ms"], [6, 0])
+
     def test_compare_never_combines_queues_or_unselected_captures(self):
         record = [("compute 0000000000000001", 25, 1, 25)]
         one = report.analyze([chunk(1, record)])

@@ -9,7 +9,9 @@
 
 #include "larp/core/log.h"
 #include "larp/gpu/descriptor_host.h"
+#include "larp/gpu/draw_entries.h"
 #include "larp/gpu/draw_ready.h"
+#include "larp/gpu/host_list.h"
 
 namespace larp::gpu::draw {
 
@@ -25,7 +27,11 @@ void add(u32 counter, u64 by) {
 
 // read_entry's asks.
 struct ReadReal {
-  std::optional<descriptor::Record> staged_record(u64 handle) const { return descriptor::staged_record(handle); }
+  const std::array<u64, 4>* pre_record = nullptr;
+  std::optional<descriptor::Record> staged_record(u64 handle) const {
+    if (pre_record) return descriptor::staged_record_from(descriptor::record_words(*pre_record));
+    return descriptor::staged_record(handle);
+  }
   std::optional<descriptor::stage::Quick> quick(const descriptor::Record& r) const { return descriptor::stage::quick(r); }
   std::optional<usize> numbered(u32 word) const { return descriptor::stage::numbered(word); }
   const descriptor::stage::Live* live = nullptr;
@@ -35,7 +41,10 @@ struct ReadReal {
   std::optional<Steady> readable_taken(const HostList* list, ViewKind kind, const descriptor::stage::Taken& t) const {
     return draw::readable(list, kind, t.view(), &t);
   }
-  std::optional<View> view(u64 handle) const { return descriptor::view(handle); }
+  std::optional<View> view(u64 handle) const {
+    if (pre_record) return descriptor::view_from(descriptor::record_words(*pre_record));
+    return descriptor::view(handle);
+  }
   bool is_constant(const View& v) const { return std::holds_alternative<descriptor::Constant>(v); }
   std::optional<Steady> readable(const HostList* list, ViewKind kind, const View& v) const {
     return draw::readable(list, kind, v, nullptr);
@@ -51,8 +60,7 @@ struct PlaceReal {
   const descriptor::host::HostHeap* host = nullptr;
 
   std::optional<ScratchView> scratch_view(u64 len) const {
-    const auto hook = draw_hooks().host_list_scratch_view;
-    return hook != nullptr ? hook(list, len) : std::nullopt;
+    return table_scratch_view(list, len);
   }
   void no_scratch() const {
     static std::once_flag flag;
@@ -80,20 +88,40 @@ struct StandReal {
   static std::optional<u32> entries(const Described& d, std::vector<u32>& out) {
     return g_lists.tablefill_entries != nullptr ? g_lists.tablefill_entries(d, out) : std::nullopt;
   }
-  // An entry of the table in the view heap, 32 bytes.
+  // Reuse the stripe-checked read for the key and the corresponding entry.
   static std::array<u64, 4> record(u64 handle) {
-    std::array<u64, 4> r{};
-    std::memcpy(r.data(), reinterpret_cast<const void*>(static_cast<usize>(handle)), sizeof r);
-    return r;
+    return descriptor::capture_slot(handle);
   }
   std::optional<u32> bytes_word(u64 handle) const { return draw::bytes_word(list, *host, handle); }
+  std::optional<u32> bytes_word_of(const std::array<u64, 4>& rec) const {
+    return draw::bytes_word_of(list, *host, rec);
+  }
   std::optional<Entry> list_entry(std::optional<u32> title, u64 handle, ViewKind kind, bool read,
                                   std::optional<std::pair<Own, u32>> kept) const {
     if (g_lists.list_entry == nullptr) return std::nullopt;
     return g_lists.list_entry(*state, list, title, *host, heap_key, staged_here, handle, kind, read, kept);
   }
+  std::optional<Entry> list_entry_with_record(std::optional<u32> title, u64 handle,
+                                              const std::optional<std::array<u64, 4>>& rec, ViewKind kind, bool read,
+                                              std::optional<std::pair<Own, u32>> kept) const {
+    // Preserve a custom list_entry even when installed over the production hooks.
+    if (g_lists.list_entry == &draw::list_entry && rec) {
+      return draw::list_entry_with_record(*state, list, title, *host, heap_key, staged_here, handle,
+                                          &*rec, kind, read, kept);
+    }
+    return list_entry(title, handle, kind, read, kept);
+  }
   std::optional<Lasts> read_entry(std::optional<u32> title, u32 word, u64 handle, ViewKind kind) const {
     return draw::read_entry(*state, list, title, word, handle, kind);
+  }
+  std::optional<Lasts> read_entry_with_record(std::optional<u32> title, u32 word, u64 handle, ViewKind kind,
+                                              const std::array<u64, 4>& saved) const {
+    // A custom resolver may have produced its word from a different record.
+    if (g_lists.list_entry != &draw::list_entry) return read_entry(title, word, handle, kind);
+    ReadReal a;
+    a.pre_record = &saved;
+    a.live = &state->live;
+    return read_entry_by(a, state->seen, list, title, word, handle, kind);
   }
   std::optional<std::pair<usize, u64>> put(std::span<const u32> words) const {
     return draw::put(*state, list, heap_key, *host, words);
@@ -163,7 +191,8 @@ bool stand(State& state, const HostList* list, const descriptor::host::HostHeap&
   StandReal a{&state, list, &host, heap_key, staged_here};
   StandAt s;
   s.part = state.part;
-  s.list = draw_hooks().host_list_id != nullptr ? draw_hooks().host_list_id(list) : 0;
+  const auto list_id = draw_hooks().host_list_id;
+  s.list = list_id != nullptr ? list::draw_query<list::draw_id>(list_id, list) : 0;
   s.live = state.live.serial();
   s.heap_key = heap_key;
   s.table = table;

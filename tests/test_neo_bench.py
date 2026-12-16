@@ -24,6 +24,13 @@ def present(t, peak=350, count=200):
                    f"95th percentile 27, 99th 35, longest {peak}; change from one to the next: median 1")
 
 
+def gap(t, count=200, queue="graphics", sent=1.0, total=None):
+    total = sent + 0.5 if total is None else total
+    return line(t, f"GPU gaps {queue} queue over {count} frames (ms/frame): between lists {total:.4f}; "
+                   f"same submission 0.1000; not yet sent 0.3500; sent but not begun {sent:.4f}; "
+                   "send time unknown 0.0500")
+
+
 def fg(t):
     return line(t, "XeSS frame generation: 22.5 presents a second, 45.0 pictures shown; between presents longest 70.0 ms")
 
@@ -334,6 +341,62 @@ class Bench(unittest.TestCase):
         self.assertTrue(any("Frame generation was enabled" in w for w in mixed["warnings"]))
         b.write_outputs(self.root / "out", mixed)
         self.assertTrue((self.root / "out" / "render_events.csv").exists())
+
+    def test_selected_queues_use_draw_filter_and_frame_weights(self):
+        self.write(present("00:00:05") + host("00:00:05", draws=11) + gap("00:00:05.0001", sent=20) +
+                   present("00:00:10") + host("00:00:10") + gap("00:00:10.250") +
+                   gap("00:00:10.001", queue="compute", sent=3) + fg("00:00:10.0005") +
+                   present("00:00:15", count=100) + host("00:00:15") + gap("00:00:15", 100, sent=4) +
+                   present("00:00:20") + host("00:00:20", draws=8000) + gap("00:00:20.1", sent=6))
+        d = b.analyze([self.log], max_draws=7499)
+        self.assertEqual(len(d["gpu_gaps"]), 5)
+        self.assertEqual(len(d["queue_windows"]), 3)
+        c, g = d["queue_breakdown"]
+        self.assertEqual((c["queue"], c["frames"], c["between_lists_ms"]), ("compute", 200, 3.5))
+        self.assertEqual((g["reports"], g["frames"], g["between_lists_ms"]), (2, 300, 2.5))
+        self.assertEqual(g["pipeline_state"], "pending")
+        self.assertFalse(g["wait_logged"])
+        out = self.root / "selected"
+        b.write_outputs(out, d)
+        self.assertIn("2 host windows selected", (out / "report.html").read_text(encoding="utf8"))
+        self.assertTrue((out / "queue_breakdown.csv").exists())
+        with (out / "queue_windows.csv").open(encoding="utf-8-sig") as f:
+            self.assertEqual([int(x["draws"]) for x in csv.DictReader(f)], [3000, 3000, 3000])
+
+    def test_wait_during_zero_pending_window_stays_separate(self):
+        def ready(t):
+            return host(t).replace("1 being made", "0 being made")
+        self.write(line("00:00:04", "a draw or dispatch waited for its pipeline in play ms=456 nth=1") +
+                   present("00:00:05", peak=510) + ready("00:00:05") + gap("00:00:05.001") +
+                   present("00:00:10") + ready("00:00:10") + gap("00:00:10.001") +
+                   present("00:00:15") + host("00:00:15").replace("(1 being made)", "") + gap("00:00:15.001"))
+        d = b.analyze([self.log])
+        self.assertEqual([(x["pipeline_state"], x["wait_logged"]) for x in d["queue_breakdown"]],
+                         [("unknown", False), ("zero pending", False), ("zero pending", True)])
+        self.assertEqual(d["queue_windows"][0]["max_wait_ms"], 456)
+
+    def test_queue_match_respects_route_boundaries(self):
+        self.routes()
+        with self.log.open("a", encoding="utf8") as stream:
+            for t in ("03:00:06", "03:00:11", "03:00:16"):
+                stream.write(present(t).replace("2026-10-01", "2026-10-02"))
+                stream.write(gap(t).replace("2026-10-01", "2026-10-02"))
+        d = self.analyze()
+        self.assertEqual([r["host_end"] for r in d["queue_windows"]],
+                         ["2026-10-02T03:00:06Z", "2026-10-02T03:00:16Z"])
+
+    def test_queue_join_rejects_ambiguous_invalid_and_unmatched_rows(self):
+        self.write(present("00:00:05") + host("00:00:05") + gap("00:00:05.0001") + gap("00:00:05.0002") +
+                   present("00:00:10") + host("00:00:10") + gap("00:00:10.001", 199) +
+                   present("00:00:15") + host("00:00:15") + gap("00:00:15.250001") +
+                   present("00:00:20") + host("00:00:20") + gap("00:00:20.01", total=0.1) +
+                   host("00:00:25") + gap("00:00:25.001") +
+                   present("00:00:30") + host("00:00:30") + present("00:00:30.1") +
+                   host("00:00:30.1", draws=2) + gap("00:00:30.2"))
+        d = b.analyze([self.log])
+        self.assertEqual(len(d["gpu_gaps"]), 7)
+        self.assertFalse(d["queue_windows"])
+        self.assertFalse(d["queue_breakdown"])
 
     def test_gpu_gaps_are_parsed_per_queue(self):
         def event(t, queue, frames, between, same, unsent, sent, unknown):

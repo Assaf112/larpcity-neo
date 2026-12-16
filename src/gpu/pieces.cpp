@@ -6,12 +6,15 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <cstring>
 #include <format>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 
 #include "larp/core/log.h"
+#include "larp/gpu/copy_same.h"
+#include "larp/gpu/perf_flags.h"
 
 namespace larp::gpu::pieces {
 
@@ -567,23 +570,56 @@ void go_up(u64 address, u64 id, usize system, usize len, u64 at) {
     release_room(len);
     return;
   }
-  if (g_calls.read_title) {
-    (void)g_calls.read_title(reinterpret_cast<const u8*>(system), std::span<u8>(cut->data, len));
+  const bool same_on = perf_flags::copy_same();
+  usize dst = 0;
+  u64 dst_at = 0;
+  if (same_on) {
+    // The destination decides whether the piece is watched, before the read.
+    std::lock_guard g(g_state_lock);
+    State& s = state_or_new();
+    const auto p = s.pieces.find(address);
+    const Buffer* b = nullptr;
+    if (p != s.pieces.end() && p->second.id == id) {
+      const auto bi = s.buffers.find(p->second.slot);
+      if (bi != s.buffers.end()) b = &bi->second;
+    }
+    if (b == nullptr) {
+      s.bytes = s.bytes > len ? s.bytes - len : 0;
+      return;
+    }
+    dst = reinterpret_cast<usize>(b->resource.get());
+    dst_at = p->second.offset + at;
   }
-  std::lock_guard g(g_state_lock);
-  State& s = state_or_new();
-  const auto p = s.pieces.find(address);
-  const Buffer* b = nullptr;
-  if (p != s.pieces.end() && p->second.id == id) {
-    const auto bi = s.buffers.find(p->second.slot);
-    if (bi != s.buffers.end()) b = &bi->second;
+  const bool watched = same_on && copy_same::watched(dst, dst_at);
+  // With LARP_COPY_SAME a watched piece's bytes are read and hashed in cached memory, then copied up (see
+  // copy_same::scratch).
+  const std::span<u8> bytes = watched ? copy_same::scratch(len) : std::span<u8>(cut->data, len);
+  const bool read = g_calls.read_title && g_calls.read_title(reinterpret_cast<const u8*>(system), bytes);
+  if (watched && !read) std::fill(bytes.begin(), bytes.end(), u8{0});
+  const u64 hash = watched ? copy_same::hash_bytes(bytes) : 0;
+  if (watched) std::memcpy(cut->data, bytes.data(), len);
+  {
+    std::lock_guard g(g_state_lock);
+    State& s = state_or_new();
+    const auto p = s.pieces.find(address);
+    const Buffer* b = nullptr;
+    if (p != s.pieces.end() && p->second.id == id) {
+      const auto bi = s.buffers.find(p->second.slot);
+      if (bi != s.buffers.end()) b = &bi->second;
+    }
+    if (b == nullptr) {
+      s.bytes = s.bytes > len ? s.bytes - len : 0;
+      return;
+    }
+    s.copies.push_back(CopyUp{kCopyClassPieces, b->resource, cut->buffer, cut->offset, p->second.offset + at, len});
+    g_has_copies.store(true, std::memory_order_release);
+    dst = reinterpret_cast<usize>(b->resource.get());
+    dst_at = p->second.offset + at;
   }
-  if (b == nullptr) {
-    s.bytes = s.bytes > len ? s.bytes - len : 0;
-    return;
+  if (same_on) {
+    copy_same::count(kCopyClassPieces, len);
+    if (watched) copy_same::record(dst, dst_at, len, kCopyClassPieces, hash);
   }
-  s.copies.push_back(CopyUp{kCopyClassPieces, b->resource, cut->buffer, cut->offset, p->second.offset + at, len});
-  g_has_copies.store(true, std::memory_order_release);
 }
 
 }  // namespace

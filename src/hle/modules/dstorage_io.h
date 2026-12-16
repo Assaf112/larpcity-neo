@@ -49,6 +49,8 @@ void close(void* file);
 
 // One read at `offset`, of at most `out`; the bytes read (0: the end).
 [[nodiscard]] std::expected<usize, u32> read_at(void* file, u64 offset, std::span<u8> out);
+// The file's length in bytes.
+[[nodiscard]] std::expected<u64, u32> size(void* file);
 // Whether the drive under `file` pays for seeks (a spinning disk), where
 // reads side by side could cost more seeks than they save; none if the host
 // cannot tell (a network share, a RAM disk without the query).

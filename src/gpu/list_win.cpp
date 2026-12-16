@@ -1,4 +1,5 @@
 #include "larp/gpu/list.h"
+#include "larp/gpu/list_guards.h"
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_list.h"
 
@@ -11,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <unordered_set>
 
 #include "larp/core/log.h"
@@ -331,6 +333,14 @@ static_assert(offsetof(List, uploads_mu) >= 0x560 + 1024);
 
 List& list_of(This self) { return *reinterpret_cast<List*>(const_cast<object::Object*>(self)); }
 
+// Waits can put one recording into separate submissions. A queue can drop
+// a waiting tail while the GPU still reads an earlier part. Each submission
+// that names the recording therefore keeps its slots and upload memory.
+struct SplitRecording {
+  State state;
+  std::vector<Upload> uploads;
+};
+
 // The host side of a submitted list, taken from it: a queue that waits for a
 // fence runs it later, and the title may reset the list meanwhile. With it
 // go the upload memory and the dynamic descriptor slots its commands name,
@@ -338,14 +348,23 @@ List& list_of(This self) { return *reinterpret_cast<List*>(const_cast<object::Ob
 struct Detached {
   Host host;
   std::vector<Upload> uploads;
-  // The recording's draw state; none with an earlier part of a list cut at
-  // waits (the state goes with the list's last part).
   State state;
+  std::shared_ptr<SplitRecording> split;
 
   Detached(Host h, std::vector<Upload> u, State s) noexcept
       : host(std::move(h)), uploads(std::move(u)), state(std::move(s)) {}
   Detached(Detached&&) noexcept = default;
   Detached& operator=(Detached&&) noexcept = default;
+  // All references are made before detach_parts returns. No new references
+  // can appear once a submission lands. Reuse a sole owner's state if we
+  // can. If two owners finish together, both may skip pooling, in which
+  // case the shared recording releases its resources on the last drop.
+  void reclaim_split() noexcept {
+    if (split && split.use_count() == 1) {
+      state = std::move(split->state);
+      uploads = std::move(split->uploads);
+    }
+  }
   // In the order the Rust drops its fields.
   ~Detached() {
     host.reset();
@@ -483,6 +502,7 @@ void recycle_lists(std::vector<Detached> lists, std::span<const usize> ran) {
     }
     for (usize i = 0; i < lists.size(); ++i) {
       Detached d = std::move(lists[i]);
+      d.reclaim_split();
       if (d.state) {
         draw(hooks().draw_clear, d.state.get());
         states.push_back(std::move(d.state));
@@ -515,6 +535,7 @@ void recycle_lists(std::vector<Detached> lists, std::span<const usize> ran) {
   }
   for (usize i = 0; i < lists.size(); ++i) {
     Detached d = std::move(lists[i]);
+    d.reclaim_split();
     // The descriptor slots and the upload memory its commands named (the
     // state cleared as dropping it did, and kept for another).
     if (d.state) {
@@ -1129,12 +1150,16 @@ bool unlike(This dst, This src) {
 
 void copy_resource(This self, This dst, This src) {
   LARP_ZONE_FINE("list: copy resource");
+  // Buffers also pass through here. A whole-buffer self-copy must not
+  // schedule a deferred copy or change ownership of the buffer.
+  if (dst == src) return;
   const HostList* const list = host_list(self);
   if (list == nullptr) return;
   ID3D12Resource* const to = resource::host_resource(dst);
   ID3D12Resource* const from = resource::host_resource(src);
   if (to != nullptr && from != nullptr) {
-    if (unlike(dst, src)) return;
+    // A resource copied onto itself is invalid in D3D12.
+    if (to == from || unlike(dst, src)) return;
     uses(list, dst, kCopyDest);
     uses(list, src, kCopySource);
     texture_host_written(dst);
@@ -1340,6 +1365,13 @@ void copy_texture_region(This self, const CopyLocation* dst_at, u32 x, u32 y, u3
   } else {
     ID3D12Resource* const texture = resource::host_resource(src.resource);
     if (texture == nullptr) return;
+    // A subresource copied onto itself, or onto an overlapping part of it,
+    // is invalid in D3D12.
+    if (to == texture) {
+      const auto dst_sub = copy_location_subresource(dst);
+      const auto src_sub = copy_location_subresource(src);
+      if (dst_sub && src_sub && same_subresource_copy_conflicts(*dst_sub, *src_sub, x, y, z, source_box)) return;
+    }
     uses(list, src.resource, kCopySource);
     from.resource = as_this(texture);
   }
@@ -1420,6 +1452,9 @@ void clear_rtv(This self, u64 handle, const std::array<f32, 4>* color, u32 count
 // 1 depth, 2 stencil.
 void clear_dsv(This self, u64 handle, u32 flags, f32 depth, u8 stencil, u32 count, const Rect* rects) {
   LARP_ZONE_FINE("list: clear");
+  // Flags naming neither plane clear nothing, and D3D12 refuses them.
+  const auto clear_flags = dsv_clear_flags(flags);
+  if (!clear_flags) return;
   const ListHooks& h = hooks();
   const HostList* const list = host_list(self);
   This record = nullptr;
@@ -1438,7 +1473,7 @@ void clear_dsv(This self, u64 handle, u32 flags, f32 depth, u8 stencil, u32 coun
   // An open list, a fresh view of a live texture.
   if (ID3D12GraphicsCommandList* const commands = hl::commands(list))
     commands->ClearDepthStencilView(D3D12_CPU_DESCRIPTOR_HANDLE{dsv},
-                                    static_cast<D3D12_CLEAR_FLAGS>(static_cast<i32>(flags) & 3), depth, stencil,
+                                    static_cast<D3D12_CLEAR_FLAGS>(*clear_flags), depth, stencil,
                                     some ? count : 0, some ? reinterpret_cast<const D3D12_RECT*>(rects) : nullptr);
 }
 
@@ -1510,11 +1545,15 @@ void end_query(This self, This heap, u32 kind, u32 index) {
 // of them.
 void resolve_queries(This self, This heap, u32 kind, u32 first, u32 count, This buffer, u64 offset) {
   LARP_ZONE_FINE("list: resolve queries");
+  if (count == 0) return;
   const auto bytes_of = resource::buffer_bytes(buffer);
   if (!bytes_of) return;
   const auto [data, size] = *bytes_of;
+  // Every result needs at least one aligned word. Check it before
+  // collecting answers, then check the full range after heap clipping.
+  if (!resolve_range_fits(offset, 1, 8, size)) return;
   if (auto answered = query::resolved(heap, kind, first, count)) {
-    if (offset + u64{answered->at.size()} * 8 > size) return;
+    if (answered->at.empty() || !resolve_range_fits(offset, u64{answered->at.size()}, 8, size)) return;
     if (const HostList* list = host_list(self))
       if (const auto f = hooks().host_list_hold_answers) f(list, answered->answers);
     for (usize i = 0; i < answered->at.size(); ++i) {
@@ -1542,7 +1581,7 @@ void resolve_queries(This self, This heap, u32 kind, u32 first, u32 count, This 
     case query::kPipelineStatistics: bytes = 88; break;
     default: break;
   }
-  if (offset + u64{count} * bytes > size) return;
+  if (!resolve_range_fits(offset, u64{count}, bytes, size)) return;
   for (u64 i = 0; i < count; ++i) {
     // Wider results are written as 8-byte pieces.
     for (u64 piece = 0; piece < bytes / 8; ++piece) {
@@ -1832,15 +1871,21 @@ void draw_indexed(This self, u32 indices, u32 instances, u32 first, i32 base, u3
 // per signature).
 void execute_indirect(This self, This signature, u32 max, This arguments, u64 offset, This count, u64 count_offset) {
   LARP_ZONE_FINE("list: ExecuteIndirect");
+  if (max == 0) return;
   count_draw();
   const auto layout = signature::layout(signature);
   if (!layout) return;
   const u32 stride = layout->stride;
   const auto args = layout->arguments;
+  // Both ranges must lie inside their buffers: the arguments' by the bytes
+  // the records span, the count's by its one 32-bit word.
   std::optional<u64> address;
-  if (const auto b = resource::buffer_bytes(arguments)) address = reinterpret_cast<u64>(b->first) + offset;
+  if (const auto bytes = indirect_record_bytes(args, stride, max))
+    if (const auto b = resource::buffer_bytes(arguments))
+      address = indirect_buffer_address(reinterpret_cast<u64>(b->first), b->second, offset, *bytes);
   std::optional<u64> counter;
-  if (const auto b = resource::buffer_bytes(count)) counter = reinterpret_cast<u64>(b->first) + count_offset;
+  if (const auto b = resource::buffer_bytes(count))
+    counter = indirect_buffer_address(reinterpret_cast<u64>(b->first), b->second, count_offset, 4);
   bool ran = false;
   if (args.size() == 1 && address && (count == nullptr || counter)) {
     constexpr u32 kDispatch = 2;
@@ -2275,6 +2320,18 @@ std::vector<queue::Part> detach_parts(std::span<const This> lists) {
     for (Part& part : took.earlier)
       pieces.emplace_back(std::move(part.waits), Detached(std::move(part.host), {}, State()));
     pieces.emplace_back(std::move(took.gate), Detached(std::move(host), std::move(took.uploads), std::move(took.state)));
+    // A leading wait does not divide the recording. Cuts at writes
+    // without intervening waits also travel in one Taken, so the last
+    // host list can own everything directly in both cases.
+    if (pieces.size() > 1 && std::any_of(pieces.begin() + 1, pieces.end(),
+                                         [](const auto& piece) { return !piece.first.empty(); })) {
+      auto split = std::make_shared<SplitRecording>();
+      split->state = std::move(pieces.back().second.state);
+      split->uploads = std::move(pieces.back().second.uploads);
+      pieces.front().second.split = split;
+      for (usize i = 1; i < pieces.size(); ++i)
+        if (!pieces[i].first.empty()) pieces[i].second.split = split;
+    }
     std::vector<usize> places;
     for (auto& [waits, detached] : pieces) {
       if (!waits.empty()) parts.push_back(Entry{std::move(waits), {}, {}});

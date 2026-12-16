@@ -1051,8 +1051,26 @@ pub extern "C" fn larp_rs_dlss_answers() -> bool {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn larp_rs_dlss_render_size(width: i32, height: i32, out: *mut [i32; 2]) {
+    if out.is_null() {
+        return;
+    }
     let (w, h) = larp_gpu::dlss::render_size(width, height);
     unsafe { out.write([w, h]) };
+}
+
+#[cfg(test)]
+mod dlss_render_size_tests {
+    #[test]
+    fn null_output_is_ignored() {
+        unsafe { super::larp_rs_dlss_render_size(1920, 1080, std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn writes_both_dimensions() {
+        let mut size = [0, 0];
+        unsafe { super::larp_rs_dlss_render_size(1920, 1080, &mut size) };
+        assert!(size[0] > 0 && size[1] > 0);
+    }
 }
 
 #[unsafe(no_mangle)]

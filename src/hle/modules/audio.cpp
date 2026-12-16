@@ -569,6 +569,16 @@ XmaState& xma_state() {
   return *s;
 }
 
+LogSite& voice_enabled_site() {
+  static LogSite site{"audio", "XMA voice enabled", Level::Debug, 20, 5};
+  return site;
+}
+
+LogSite& voice_disabled_site() {
+  static LogSite site{"audio", "XMA voice disabled", Level::Debug, 20, 5};
+  return site;
+}
+
 void Xma::enable(u32 index) const {
   const auto context = this->context(index);
   if (!context) return;
@@ -582,14 +592,17 @@ void Xma::enable(u32 index) const {
     words = context->snapshot();
   }
   {
-    // The ten words, space separated, so they fit one text argument.
-    char text[96];
-    usize at = 0;
-    for (usize w = 0; w < 10; ++w) {
-      at += static_cast<usize>(std::snprintf(text + at, sizeof text - at, w == 0 ? "%08x" : " %08x", words.get(w)));
+    LogSite& site = voice_enabled_site();
+    if (log_pass(site)) {
+      // The ten words, space separated, so they fit one text argument.
+      char text[96];
+      usize at = 0;
+      for (usize w = 0; w < 10; ++w) {
+        at += static_cast<usize>(std::snprintf(text + at, sizeof text - at, w == 0 ? "%08x" : " %08x", words.get(w)));
+      }
+      const LogArg args[] = {log_arg("index", index), log_arg("words", std::string_view(text, at))};
+      log_emit(site, args);
     }
-    LARP_LOG(Debug, "audio", "XMA voice enabled", log_arg("index", index),
-             log_arg("words", std::string_view(text, at)));
   }
   const usize channels = words.channels();
   Voice& voice = slot.voice.emplace();
@@ -632,6 +645,8 @@ void Xma::disable(u32 index) const {
     words = context->snapshot();
   }
   if (!had_voice) return;
+  LogSite& site = voice_disabled_site();
+  if (!log_pass(site)) return;
   const std::string taking = std::format("taken={} takes={} partial_takes={}",
                                          taken.blocks * kSamplesPerBlock / words.channels(), taken.takes,
                                          taken.partial_takes);
@@ -639,9 +654,10 @@ void Xma::disable(u32 index) const {
                                            t.bad_frames, t.peak, shown(t.ended_ms));
   const std::string input = std::format("read_bit={} input_bits={}", words.field(2, 0, 26),
                                         words.field(0, 0, 12) * static_cast<u32>(xma::kPacketBytes) * 8);
-  LARP_LOG(Debug, "audio", "XMA voice disabled", log_arg("index", index), log_arg("ms", elapsed_ms(t.since)),
-           log_arg("produced", t.produced), log_arg("taking", taking), log_arg("decoding", decoding),
-           log_arg("input", input));
+  const LogArg args[] = {log_arg("index", index), log_arg("ms", elapsed_ms(t.since)),
+                         log_arg("produced", t.produced), log_arg("taking", taking), log_arg("decoding", decoding),
+                         log_arg("input", input)};
+  log_emit(site, args);
 }
 
 // Moves the title's read block on, which frees output space.

@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -128,6 +129,10 @@ namespace detail {
 // request does not fit the staging left, before nothing starts until the
 // staging in flight has drained.
 inline constexpr usize kMaxHolBypass = 4;
+// The staging buffer size override in MiB from the text of
+// `LARP_DSTORAGE_STAGING_MB` (none if unset): clamped to 16..512, so a value
+// past u64 clamps like a valid huge one. None if it is not a whole number.
+[[nodiscard]] std::optional<u64> staging_mb(std::optional<std::string_view> value) noexcept;
 // The default count of workers for a machine with `ram_gib` of memory (the
 // tiers of the GPU layer's pipeline workers: 4 up to 16 GiB, 6 up to 24, 12
 // up to 32, 16 up to 64, 24 above, 8 if unknown) and `parallelism` threads.

@@ -14,6 +14,7 @@
 #include <intrin.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -57,7 +58,9 @@ constexpr std::array<std::string_view, 2> kRuntimeOnlyPrefixes = {"LARP_PRELOAD_
 // launchers and larp.exe's start set more LARP_ variables than the release's launchers did: the data folder, the
 // frame-rate cap, and the choices of the layer's menu put in the environment at each start. None of them reaches
 // a pipeline's description: they are input, display, logging and Neo's own runtime switches.
-constexpr std::array<std::string_view, 38> kNeoRuntimeNames = {
+// Sized by the compiler (std::to_array): a change that adds a name touches only its own line, so two such
+// changes merge into a list that still compiles.
+constexpr auto kNeoRuntimeNames = std::to_array<std::string_view>({
     "LARP_DATA_DIR",
     "LARP_FRAME_RATE",
     // Pacing diagnostics change only the records written to the log.
@@ -100,7 +103,14 @@ constexpr std::array<std::string_view, 38> kNeoRuntimeNames = {
     "LARP_BUFFER_HEAP_MB",
     "LARP_COLD_SCRATCH",
     "LARP_EXPOSURE_WAIT",
-};
+    // Recording-thread priority and copy batching/feeding change scheduling, not a PSO description.
+    "LARP_OPT_RECORD_PRIORITY",
+    "LARP_OPT_COPY_BATCH",
+    "LARP_OPT_COPY_FEEDER",
+    // The copy-volume diagnostic changes only what the meter logs.
+    "LARP_COPY_SAME",
+    "LARP_COPY_SAME_EVERY",
+});
 // Prefixes: the pad's triggers, light bar and haptics, the panel's place and looks, and Neo's own switches.
 constexpr std::array<std::string_view, 3> kNeoRuntimePrefixes = {"LARP_DS_", "LARP_PANEL_", "LARP_NEO_"};
 

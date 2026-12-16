@@ -15,7 +15,9 @@ The upper bound is optional. Run-wide events such as pipeline waits remain unfil
   Reflex                how long the title's update thread was held before a tick
   streamed memory       the pager's refusals (totals and per-minute rate over timed windows)
   pipelines             sampled waits and warmup timing. JSON pipeline_wait_records contains the
-                        fields observed per wait. Totals are cumulative across title threads.
+                        fields observed per wait. Totals include earlier work and, on
+                        newer builds, eligible workers. worker_totals is their cumulative
+                        subset, sampled separately. Creation durations can overlap.
                         title_creations counts only successful driver calls on the thread that
                         claimed this make. Driver timings exclude failed attempts and queue time.
                         accepted_blobs separates lookups of file-backed or in-memory data
@@ -70,12 +72,13 @@ PAGER = re.compile(
 )
 WAIT_HEAD = "waited for its pipeline in play"
 WAIT = re.compile(r"\b(pipeline wait identity|pipeline wait driver totals|pipeline wait title creations|"
-                  r"pipeline wait accepted blobs|"
+                  r"pipeline wait accepted blobs|pipeline wait worker totals|"
                   r"waited for its pipeline in play(?: \(created in play\))?) (?=\w+=)")
 WAIT_FIELD = re.compile(r'(?:^|\s)(\w+)=("[^"]*"|\[[^\]]*\]|\S+)')
 WAIT_TITLE = ("wait_from_blob", "wait_compiled", "wait_blob_driver_us", "wait_compile_driver_us")
 WAIT_ACCEPTED = ("wait_blob_file", "wait_blob_memory", "wait_blob_lookup_us", "wait_blob_create_us",
                  "wait_blob_other_scopes")
+WAIT_WORKER = ("worker_from_blob", "worker_compiled", "worker_blob_ms", "worker_compile_ms")
 WAIT_COUNTS = ("created_in_play", "created_in_play_from_blob", "created_in_play_compiled")
 WAIT_TIMES = ("from_blob_driver_ms", "from_blob_longest_ms", "compiled_driver_ms", "compiled_longest_ms",
               "blocked_ms_total")
@@ -298,9 +301,9 @@ def wait_fields(tail: str) -> dict:
     fields = {}
     for key, value in WAIT_FIELD.findall(tail):
         value = value.strip('"')
-        if key in ("ms", "nth", "frame", *WAIT_COUNTS, *WAIT_TITLE, *WAIT_ACCEPTED) and re.fullmatch(r"[0-9]{1,20}", value):
+        if key in ("ms", "nth", "frame", *WAIT_COUNTS, *WAIT_TITLE, *WAIT_ACCEPTED, *WAIT_WORKER[:2]) and re.fullmatch(r"[0-9]{1,20}", value):
             fields[key] = int(value)
-        elif key in WAIT_TIMES and re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]+)?", value):
+        elif key in (*WAIT_TIMES, *WAIT_WORKER[2:]) and re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]+)?", value):
             fields[key] = float(value)
         elif key in ("made_by_this_thread", "compute", "lasting", "quad") and value in ("true", "false"):
             fields[key] = value == "true"
@@ -330,8 +333,10 @@ def pipeline_waits(records: list[tuple[int, str, dict]]) -> list[dict]:
             for kind, fields in group.items():
                 if kind != WAIT_HEAD and fields and all(event.get(k, v) == v for k, v in fields.items()):
                     event.update(fields)
-        # A blob hit in these totals may belong to any earlier title-thread
-        # creation. The worker another thread waited for is outside them.
+        # A missing worker record leaves the subset unknown.
+        workers = {k: event.pop(k) for k in WAIT_WORKER if k in event}
+        if workers:
+            event["worker_totals"] = workers
         totals = {k: event.pop(k) for k in (*WAIT_COUNTS, *WAIT_TIMES) if k in event}
         if totals:
             event["totals"] = totals
@@ -675,8 +680,11 @@ def render_text(report: dict) -> str:
                 f"other overlapping calls {blobs['wait_blob_other_scopes']}"
             )
         if totals := longest.get("totals"):
-            lines.append("  cumulative title-thread totals across waits, including earlier work "
+            lines.append("  cumulative totals at this wait, including earlier work "
                          + " ".join(f"{k}={v}" for k, v in totals.items()))
+        if workers := longest.get("worker_totals"):
+            lines.append("  cumulative worker subset "
+                         + " ".join(f"{k}={v}" for k, v in workers.items()))
     if report.get("device_memory"):
         lines.append("  device startup intervals, including setup and logging (MiB, - means unavailable)")
         for phase in report["device_memory"]:

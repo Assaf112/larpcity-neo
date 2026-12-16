@@ -156,12 +156,17 @@ TEST(gpu_host_defer_hold_copy_once_until_clear) {
   const auto c = copy_at(owner, 0x4000);
   const auto d = copy_at(owner, 0x4200);  // the same place in held_lately as c
   ls::HostList l;
+  CK(!l.holds_copy_lately(nullptr) && !l.holds_copy_lately(c.get()));
   CK(l.hold_copy(c));
+  CK(l.holds_copy_lately(c.get()));
   CK(!l.hold_copy(c));  // at its place in held_lately
   CK(l.hold_copy(d));
+  CK(!l.holds_copy_lately(c.get()) && l.holds_copy_lately(d.get()));
   CK(!l.hold_copy(c));  // its place taken by d: from the map
+  CK(l.holds_copy_lately(c.get()) && !l.holds_copy_lately(d.get()));
   CK(owner.use_count() == 3 + 2);
   l.release();
+  CK(!l.holds_copy_lately(c.get()) && !l.holds_copy_lately(d.get()));
   CK(owner.use_count() == 3);
   CK(l.hold_copy(c));
   l.release();

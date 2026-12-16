@@ -2,10 +2,14 @@
 // module's export. No pad and no SDL3.dll is needed: nothing here starts the
 // hub. gameinput_win.cpp calls stats and the mouse (gameinput/mouse.h), whose
 // tests are hle6b_test.cpp and input_release_test.cpp.
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -18,11 +22,19 @@
 
 namespace gi = larp::hle::gameinput;
 namespace menu = larp::hle::pending::settings;
+using larp::u16;
 using larp::u32;
 using larp::u8;
 using larp::usize;
 
 namespace {
+
+template <class Fn>
+Fn com_slot(const void* obj, usize byte_offset) {
+  const void* const* vtable = nullptr;
+  std::memcpy(&vtable, obj, sizeof vtable);
+  return reinterpret_cast<Fn>(const_cast<void*>(vtable[byte_offset / sizeof(void*)]));
+}
 
 bool near_to(float a, float b) { return std::fabs(a - b) < 1e-5f; }
 
@@ -378,4 +390,86 @@ TEST(hle6a_module_exports) {
   REQUIRE(at < all.size() && at > 0);
   CHECK(all[at - 1].name == "xgameruntime");
   CHECK(all[at].exports.size() == 1 && all[at].exports[0].name == "#1");
+}
+
+TEST(hle6a_gamepad_state_clears_stale_state_on_keyboard_reading) {
+  struct FakeSource final : gi::Source {
+    std::optional<gi::PadState> slot0;
+    std::vector<gi::KeyState> held;
+
+    std::optional<gi::PadState> pad(usize slot) override { return slot == 0 ? slot0 : std::nullopt; }
+    std::vector<gi::KeyState> keys() override { return held; }
+    gi::Rumbler rumbler() const override {
+      return [](usize, u16, u16) {};
+    }
+  };
+
+  using CurrentReadingFn = gi::Hresult (*)(const gi::Object*, u32, const void*, const void**);
+  using ReleaseFn = u32 (*)(const void*);
+  using KeyStateFn = u32 (*)(const void*, u32, gi::KeyState*);
+  using GamepadStateFn = bool (*)(const void*, gi::PadState*);
+
+  struct ReadingGuard {
+    const void* reading = nullptr;
+    ~ReadingGuard() {
+      if (reading != nullptr) com_slot<ReleaseFn>(reading, 0x10)(reading);
+    }
+  };
+
+  // Use function keys unbound in controls.ini and fallback_table so host pad state is untouched.
+  const std::vector<gi::KeyState> keys = {
+      gi::KeyState{0x3bu, 0u, u8{0x70}, false},
+      gi::KeyState{0x3cu, 0u, u8{0x71}, false},
+      gi::KeyState{0x3du, 0u, u8{0x72}, false},
+      gi::KeyState{0x3eu, 0u, u8{0x7a}, false},
+  };
+  gi::PadState expected_pad;
+  expected_pad.buttons = gi::LEFT_STICK;
+  expected_pad.left_x = 0.5f;
+
+  auto source = std::make_unique<FakeSource>();
+  source->slot0 = expected_pad;
+  source->held = keys;
+  gi::detail::TestHub hub(std::move(source));
+  hub.poll();
+
+  const gi::Object* input = hub.object();
+  const auto current_reading = com_slot<CurrentReadingFn>(input, 0x20);
+  constexpr u32 kKeyboardKind = 0x10;
+  constexpr u32 kGamepadKind = 0x40000;
+
+  // Querying gamepad state on a keyboard reading must clear stale caller data.
+  {
+    const void* r = nullptr;
+    REQUIRE(current_reading(input, kKeyboardKind, nullptr, &r) == larp::hle::xgameruntime::kOk);
+    REQUIRE(r != nullptr);
+    const ReadingGuard guard{r};
+
+    const auto key_state = com_slot<KeyStateFn>(r, 0x78);
+    std::array<gi::KeyState, 8> got{};
+    CHECK(key_state(r, static_cast<u32>(got.size()), got.data()) == keys.size());
+    for (usize i = 0; i < keys.size(); ++i) CHECK(got[i] == keys[i]);
+
+    const auto gamepad_state = com_slot<GamepadStateFn>(r, 0xb0);
+    gi::PadState stale;
+    stale.buttons = gi::A;
+    stale.left_y = 1.0f;
+    CHECK(!gamepad_state(r, &stale));
+    CHECK(stale == gi::PadState{});
+    CHECK(!gamepad_state(r, nullptr));
+  }
+
+  // A gamepad reading still reports its state and rejects a null out pointer.
+  {
+    const void* r = nullptr;
+    REQUIRE(current_reading(input, kGamepadKind, nullptr, &r) == larp::hle::xgameruntime::kOk);
+    REQUIRE(r != nullptr);
+    const ReadingGuard guard{r};
+
+    const auto gamepad_state = com_slot<GamepadStateFn>(r, 0xb0);
+    gi::PadState got;
+    CHECK(gamepad_state(r, &got));
+    CHECK(got == expected_pad);
+    CHECK(!gamepad_state(r, nullptr));
+  }
 }

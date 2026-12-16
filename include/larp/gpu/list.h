@@ -223,8 +223,8 @@ bool copy_into_block(This self, This resource, u32 subresource, ID3D12Resource* 
 // ---- Submissions (the queue's side; QueueHooks' list entries) ----
 
 // The submission of `lists` has run: each gives its descriptor tables' slots
-// back (State::tables_done). A list cut at waits keeps them: its state goes
-// with its last part.
+// back (State::tables_done). A list cut at waits keeps them until all
+// submissions using the recording have finished or been discarded.
 void tables_done(std::span<const This> lists);
 // Whether list `self` recorded a wait for a memory value (with waits cut
 // into lists).
@@ -239,8 +239,8 @@ void tables_done(std::span<const This> lists);
 // each list a closed host list for its next reset, as detach does. What
 // comes back is in the order the queue runs it: a new entry starts at every
 // part that has waits; host lists without waits join the entry before them.
-// The list's upload memory and draw state (its dynamic descriptor slots) go
-// with its last part, which runs last.
+// Each independent submission holds the recording's upload memory and draw
+// state (its dynamic descriptor slots), even if a later part is discarded.
 // shortcut: a list the submission names a second time runs again only if it
 // has no wait and its host lists are in the entry being filled; otherwise
 // the second naming is dropped (logged once).

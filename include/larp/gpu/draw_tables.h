@@ -226,10 +226,10 @@ template <class A>
     kinds.reserve(twins.size());
     for (const auto& twin : twins) {
       std::optional<ViewKind> kind;
-      for (const u32 e : b.entries) {
-        if ((e & kTableIndex) == twin.entry) {
-          kind = entry_kind(e);
-          break;
+      if (twin.entry < b.at.size() && b.at[twin.entry] != 0) {
+        const usize entry = usize{b.at[twin.entry]} - 1;
+        if (entry < b.entries.size() && (b.entries[entry] & kTableIndex) == twin.entry) {
+          kind = entry_kind(b.entries[entry]);
         }
       }
       kinds.push_back(kind);

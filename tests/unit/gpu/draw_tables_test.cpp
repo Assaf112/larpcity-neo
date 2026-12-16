@@ -20,6 +20,8 @@ namespace dr = larp::gpu::draw;
 
 namespace {
 
+constexpr u32 kTwinTestCount = 1024;
+
 struct H {
   u64 start = 0;
   u64 end = 0;
@@ -228,4 +230,61 @@ TEST(draw_tables_past_host) {
   // No table at the slot.
   u.slot = 1;
   CK(!dr::past_host_by(f, st, u, false));
+}
+
+TEST(draw_tables_twin_kind_uses_slot_index) {
+  struct Tables : Fake {
+    std::vector<Twin> half_twins(const H&, u64, std::span<const u32>) {
+      std::vector<Twin> twins;
+      twins.reserve(kTwinTestCount);
+      for (u32 i = 0; i < kTwinTestCount; ++i) twins.push_back({i, static_cast<int>(i), static_cast<int>(i)});
+      twins.push_back({kTwinTestCount + 10, 0, 0});
+      return twins;
+    }
+    bool stand(const dr::HostList*, const HH&, const H&, usize, bool, u64, u32, const dr::Described&,
+               const dr::Counts&, const dr::Reads&, dr::Built& built) {
+      built.words.assign(kTwinTestCount, 42);
+      built.entries.resize(kTwinTestCount);
+      built.at.resize(kTwinTestCount);
+      for (u32 i = 0; i < kTwinTestCount; ++i) {
+        const u32 class_id = (i & 1) == 0 ? dr::kTableSrv : dr::kTableUav;
+        built.entries[i] = i | class_id << dr::kTableClassShift;
+        built.at[i] = i == 7 ? 0 : static_cast<u16>(i + 1);
+      }
+      built.count = kTwinTestCount;
+      built.chunk = 0x10;
+      built.made = true;
+      return true;
+    }
+    std::optional<u32> twin_entry(const dr::HostList*, const HH&, usize, int view, int, dr::ViewKind kind) {
+      kinds.push_back(kind);
+      views.push_back(view);
+      return 1;
+    }
+    std::vector<dr::ViewKind> kinds;
+    std::vector<int> views;
+  } f;
+
+  dr::State st;
+  bound(st);
+  f.hh.count = kTwinTestCount;
+  gpu::pipeline::Plan plan;
+  auto& table = plan.tables.emplace_back();
+  table.named.resize(kTwinTestCount, shader::ResourceType::Srv);
+  table.half_dwords = {0};
+  std::vector<std::pair<u8, u32>> made;
+  CHECK(dr::table_lists_by(f, st, nullptr, false, plan, false, made) == u64{7 * 32});
+  REQUIRE(f.kinds.size() == kTwinTestCount - 1);
+  REQUIRE(f.views.size() == f.kinds.size());
+  usize converted = 0;
+  for (u32 i = 0; i < kTwinTestCount; ++i) {
+    if (i == 7) {
+      CHECK(f.put_words[i] == 42);
+      continue;
+    }
+    CHECK(f.views[converted] == static_cast<int>(i));
+    CHECK(f.kinds[converted] == ((i & 1) == 0 ? dr::ViewKind::Srv : dr::ViewKind::Uav));
+    CHECK(f.put_words[i] == 1);
+    ++converted;
+  }
 }

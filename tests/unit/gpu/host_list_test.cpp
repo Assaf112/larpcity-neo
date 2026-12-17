@@ -355,7 +355,7 @@ TEST(gpu_host_small_batch_reserve_preserves_elements) {
   REQUIRE(batch.size() == 5);
   for (usize i = 0; i < 5; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
   for (usize i = 5; i < 12; ++i) batch.push_back(static_cast<int>(i));
-  CHECK(batch.size() == 12);
+  REQUIRE(batch.size() == 12);
   for (usize i = 0; i < 12; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
   batch.reserve(64);
   CHECK(batch.capacity() >= 64);

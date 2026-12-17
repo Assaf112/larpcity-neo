@@ -124,7 +124,7 @@ if(MINGW)
   # The assembler makes every aligned vector move an unaligned one (as fast on an aligned address).
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-Wa,-muse-unaligned-vector-move>")
   include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/include/mingw)
-elseif(UNIX)
+elseif(UNIX AND NOT WIN32)
   # The MSVC CRT calls the shared sources make on a path.
   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${PROJECT_SOURCE_DIR}/include/larp/core/posix_compat.h>")
 endif()

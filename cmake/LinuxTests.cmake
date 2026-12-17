@@ -74,3 +74,9 @@ foreach(_source IN LISTS _sources)
 endforeach()
 set_property(TARGET larp_unit PROPERTY SOURCES ${_kept})
 set_property(TARGET larp_unit PROPERTY LINK_LIBRARIES ${kPosixTestLibs})
+
+# platform_posix.cpp's own cases, and its write watch tests once more with the signal way the kernel's watch would
+# otherwise take the place of.
+target_sources(larp_unit PRIVATE tests/unit/core/platform_posix_test.cpp)
+add_test(NAME larp_unit_write_watch_mprotect COMMAND larp_unit vm_write_watch)
+set_tests_properties(larp_unit_write_watch_mprotect PROPERTIES ENVIRONMENT "LARP_WRITE_WATCH=mprotect")

@@ -105,6 +105,28 @@ const KernelWatch& kernel_watch() noexcept {
       if (pagemap >= 0) close(pagemap);
       return w;
     }
+    // PAGEMAP_SCAN (Linux 6.7) lists and resets the written pages; a kernel with the asynchronous write protection
+    // but without the scan would take reservations it cannot answer for. One scan of a page of our own tells.
+    void* const probe = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool scans = false;
+    if (probe != MAP_FAILED) {
+      page_region region{};
+      pm_scan_arg arg{};
+      arg.size = sizeof arg;
+      arg.start = reinterpret_cast<u64>(probe);
+      arg.end = arg.start + 4096;
+      arg.vec = reinterpret_cast<u64>(&region);
+      arg.vec_len = 1;
+      arg.category_mask = PAGE_IS_WRITTEN;
+      arg.return_mask = PAGE_IS_WRITTEN;
+      scans = ioctl(pagemap, PAGEMAP_SCAN, &arg) >= 0;
+      munmap(probe, 4096);
+    }
+    if (!scans) {
+      close(uffd);
+      close(pagemap);
+      return w;
+    }
     w.uffd = uffd;
     w.pagemap = pagemap;
     return w;
@@ -129,40 +151,70 @@ bool kernel_watch_range(uptr at, usize size) noexcept {
   return ioctl(k.uffd, UFFDIO_WRITEPROTECT, &wp) == 0;
 }
 
-// A kWriteWatch reservation. The SIGSEGV handler reads the table without a
-// lock: a slot is filled before its `base` is published and emptied after.
+// A watched page's state in the signal way. A page is protected without its write while kClean and has its own
+// protection while kWritten. The two passages between them, the handler's (kClaiming) and a reset's (kResetting),
+// each change the protection while they hold the page; nobody else touches its protection meanwhile, so a write
+// cannot slip between the state and the protection.
+enum PageState : u8 { kClean = 0, kWritten = 1, kClaiming = 2, kResetting = 3 };
+
+// A kWriteWatch reservation. The SIGSEGV handler reads the table without a lock: a slot is filled before its `base`
+// is published; release() unpublishes it and waits until no handler is inside the table before it frees anything.
 struct Watch {
   std::atomic<uptr> base{0};
   usize size = 0;
-  std::unique_ptr<std::atomic<u8>[]> written;  // a page written since the last reset
-  std::unique_ptr<std::atomic<u8>[]> prot;     // the page's own protection (vm::Prot)
-  bool kernel = false;                         // the kernel keeps `written` (kernel_watch): no signal, no table
+  std::unique_ptr<std::atomic<u8>[]> state;  // PageState
+  std::unique_ptr<std::atomic<u8>[]> prot;   // the page's own protection (vm::Prot)
+  bool kernel = false;                       // the kernel keeps the written state (kernel_watch): no signal, no table
 };
 constexpr usize kWatches = 64;
 std::array<Watch, kWatches> g_watches;
-std::mutex g_watch_lock;  // fills and empties slots; the handler never takes it
+std::mutex g_watch_lock;                    // fills and empties slots; the handler never takes it
+std::atomic<u32> g_in_handler{0};           // handlers between their look-up and their return
+std::atomic<usize> g_handler_page_size{0};  // sysconf() is not for a signal handler: read before it is installed
 struct sigaction g_old_segv{};
 std::once_flag g_segv_once;
 
 Watch* watch_of(uptr at) noexcept {
   for (Watch& w : g_watches) {
-    const uptr base = w.base.load(std::memory_order_acquire);
+    const uptr base = w.base.load(std::memory_order_seq_cst);
     if (base != 0 && at >= base && at < base + w.size) return &w;
   }
   return nullptr;
 }
 
-// The first write to a watched page that may be written: marks it and gives it its protection back.
-bool claim(uptr at) noexcept {
+// The signal handler's calls: the system calls themselves, no libc wrapper and no lock.
+long raw_mprotect(uptr at, usize len, int prot) noexcept { return syscall(SYS_mprotect, at, len, prot); }
+void raw_yield() noexcept { syscall(SYS_sched_yield); }
+
+// The first write to a watched page that may be written: marks it and gives it its protection back. True when the
+// faulting write may run again.
+bool claim_page(uptr at) noexcept {
   Watch* const w = watch_of(at);
   if (w == nullptr || w->kernel) return false;
-  const usize ps = static_cast<usize>(sysconf(_SC_PAGESIZE));
-  const usize page = (at - w->base.load(std::memory_order_relaxed)) / ps;
+  const usize ps = g_handler_page_size.load(std::memory_order_relaxed);
+  const uptr base = w->base.load(std::memory_order_relaxed);
+  const usize page = (at - base) / ps;
   const auto own = static_cast<vm::Prot>(w->prot[page].load(std::memory_order_relaxed));
   if (!writable(own)) return false;
-  w->written[page].store(1, std::memory_order_relaxed);
-  void* const start = reinterpret_cast<void*>(w->base.load(std::memory_order_relaxed) + page * ps);
-  return mprotect(start, ps, posix_prot(own)) == 0;  // the write runs again, now allowed
+  std::atomic<u8>& state = w->state[page];
+  for (;;) {
+    u8 s = state.load(std::memory_order_acquire);
+    if (s == kClean || s == kWritten) {
+      // kWritten while the write faulted: the protection is behind the state (a protect() racing the write); set it.
+      if (!state.compare_exchange_weak(s, kClaiming, std::memory_order_acq_rel)) continue;
+      const bool ok = raw_mprotect(base + page * ps, ps, posix_prot(own)) == 0;
+      state.store(kWritten, std::memory_order_release);
+      return ok;
+    }
+    raw_yield();  // another thread holds the page for its mprotect: a moment
+  }
+}
+
+bool claim(uptr at) noexcept {
+  g_in_handler.fetch_add(1, std::memory_order_seq_cst);
+  const bool ours = claim_page(at);
+  g_in_handler.fetch_sub(1, std::memory_order_release);
+  return ours;
 }
 
 void on_segv(int sig, siginfo_t* info, void* context) {
@@ -179,6 +231,7 @@ void on_segv(int sig, siginfo_t* info, void* context) {
 
 void install_segv() noexcept {
   std::call_once(g_segv_once, [] {
+    g_handler_page_size.store(static_cast<usize>(sysconf(_SC_PAGESIZE)), std::memory_order_relaxed);
     struct sigaction sa{};
     sa.sa_sigaction = &on_segv;
     sa.sa_flags = SA_SIGINFO | SA_NODEFER;
@@ -187,12 +240,15 @@ void install_segv() noexcept {
   });
 }
 
-// Records the protection of [at, at+size) in a watched reservation and gives
-// its pages the one they have while unwritten. False if not watched.
-bool watched_protect(void* at, usize size, vm::Prot prot) noexcept {
+enum class Watched { No, Done, Failed };
+
+// Records the protection of [at, at+size) in a watched reservation and gives its pages the one they have while
+// unwritten. Failed (errno set) when the kernel refuses a protection: the record then holds what was asked, the
+// pages before the failing one have it, the rest keep theirs.
+Watched watched_protect(void* at, usize size, vm::Prot prot) noexcept {
   const uptr a = reinterpret_cast<uptr>(at);
   Watch* w = watch_of(a);
-  if (!w) return false;
+  if (!w) return Watched::No;
   const usize ps = vm::page_size();
   const uptr base = w->base.load(std::memory_order_relaxed);
   if (w->kernel) {
@@ -201,15 +257,16 @@ bool watched_protect(void* at, usize size, vm::Prot prot) noexcept {
     const uptr end = std::min<uptr>((a + size + ps - 1) / ps * ps, base + w->size);
     for (usize p = (first - base) / ps; p * ps < end - base; ++p)
       w->prot[p].store(static_cast<u8>(prot), std::memory_order_relaxed);
-    mprotect(reinterpret_cast<void*>(first), end - first, posix_prot(prot));
-    return true;
+    return mprotect(reinterpret_cast<void*>(first), end - first, posix_prot(prot)) == 0 ? Watched::Done
+                                                                                        : Watched::Failed;
   }
   for (usize p = (a - base) / ps; p < (a - base + size + ps - 1) / ps && p * ps < w->size; ++p) {
     w->prot[p].store(static_cast<u8>(prot), std::memory_order_relaxed);
-    const bool done = w->written[p].load(std::memory_order_relaxed) != 0;
-    mprotect(reinterpret_cast<void*>(base + p * ps), ps, done ? posix_prot(prot) : without_write(prot));
+    const bool done = w->state[p].load(std::memory_order_acquire) == kWritten;
+    if (mprotect(reinterpret_cast<void*>(base + p * ps), ps, done ? posix_prot(prot) : without_write(prot)) != 0)
+      return Watched::Failed;
   }
-  return true;
+  return Watched::Done;
 }
 
 // The protection of the mapping that holds `at`, from /proc/self/maps.
@@ -293,18 +350,23 @@ Result<void*> reserve(usize size, void* at, u32 flags) noexcept {
   }();
   if ((flags & kWriteWatch) && !watch_off) {
     install_segv();
-    const std::lock_guard<std::mutex> guard(g_watch_lock);
-    for (Watch& w : g_watches) {
-      if (w.base.load(std::memory_order_relaxed) != 0) continue;
-      const usize pages = size / page_size();
-      w.size = size;
-      w.written = std::make_unique<std::atomic<u8>[]>(pages);
-      w.prot = std::make_unique<std::atomic<u8>[]>(pages);
-      w.kernel = kernel_watch_range(reinterpret_cast<uptr>(p), size);
-      w.base.store(reinterpret_cast<uptr>(p), std::memory_order_release);
-      return p;
+    bool placed = false;
+    {
+      const std::lock_guard<std::mutex> guard(g_watch_lock);
+      for (Watch& w : g_watches) {
+        if (w.base.load(std::memory_order_relaxed) != 0) continue;
+        const usize pages = size / page_size();
+        w.size = size;
+        w.state = std::make_unique<std::atomic<u8>[]>(pages);
+        w.prot = std::make_unique<std::atomic<u8>[]>(pages);
+        w.kernel = kernel_watch_range(reinterpret_cast<uptr>(p), size);
+        w.base.store(reinterpret_cast<uptr>(p), std::memory_order_seq_cst);
+        placed = true;
+        break;
+      }
     }
-    release(p);
+    if (placed) return p;
+    release(p);                     // after the lock: release() takes it too
     return err(Errc::OutOfMemory);  // more watched reservations than slots
   }
   return p;
@@ -325,7 +387,14 @@ Result<void*> reserve_near(uptr target, usize size, usize reach) noexcept {
 }
 
 Result<void> commit(void* at, usize size, Prot prot) noexcept {
-  if (watched_protect(at, size, prot)) return {};
+  switch (watched_protect(at, size, prot)) {
+    case Watched::Done:
+      return {};
+    case Watched::Failed:
+      return std::unexpected(last_error());
+    case Watched::No:
+      break;
+  }
   if (mprotect(at, size, posix_prot(prot)) != 0) return std::unexpected(last_error());
   return {};
 }
@@ -337,7 +406,7 @@ Result<void> protect(void* at, usize size, Prot prot, Prot* old) noexcept {
       const usize page = (a - w->base.load(std::memory_order_relaxed)) / page_size();
       *old = static_cast<Prot>(w->prot[page].load(std::memory_order_relaxed));
     }
-    watched_protect(at, size, prot);
+    if (watched_protect(at, size, prot) == Watched::Failed) return std::unexpected(last_error());
     return {};
   }
   if (old) *old = mapped_prot(a);
@@ -376,7 +445,7 @@ void decommit(void* at, usize size) noexcept {
     const uptr base = w->base.load(std::memory_order_relaxed);
     for (usize p = (reinterpret_cast<uptr>(at) - base) / ps; p * ps < reinterpret_cast<uptr>(at) - base + size; ++p) {
       w->prot[p].store(static_cast<u8>(Prot::None), std::memory_order_relaxed);
-      w->written[p].store(0, std::memory_order_relaxed);
+      w->state[p].store(kClean, std::memory_order_release);
     }
   }
 }
@@ -395,8 +464,11 @@ void release(void* at) noexcept {
     const std::lock_guard<std::mutex> guard(g_watch_lock);
     for (Watch& w : g_watches) {
       if (w.base.load(std::memory_order_relaxed) != reinterpret_cast<uptr>(at)) continue;
-      w.base.store(0, std::memory_order_release);
-      w.written.reset();
+      w.base.store(0, std::memory_order_seq_cst);
+      // A handler that found the slot before it was unpublished may still read it: wait for every handler inside
+      // the table (each counted itself before its look-up), then free. Handlers never block, so this ends.
+      while (g_in_handler.load(std::memory_order_seq_cst) != 0) sched_yield();
+      w.state.reset();
       w.prot.reset();
       w.size = 0;
     }
@@ -439,13 +511,23 @@ Result<usize> written(void* base, usize size, std::span<void*> pages_out, bool r
     return count;
   }
   for (usize p = (b - wbase) / ps; p * ps < b - wbase + size && p * ps < w->size; ++p) {
-    if (w->written[p].load(std::memory_order_relaxed) == 0) continue;
+    std::atomic<u8>& state = w->state[p];
+    u8 s = state.load(std::memory_order_acquire);
+    while (s == kClaiming) {  // a handler between its mark and its mprotect: count the page once it is through
+      sched_yield();
+      s = state.load(std::memory_order_acquire);
+    }
+    if (s != kWritten) continue;
     if (count == pages_out.size()) break;
     pages_out[count++] = reinterpret_cast<void*>(wbase + p * ps);
-    if (reset) {
-      w->written[p].store(0, std::memory_order_relaxed);
+    // A reset takes the write away while it holds the page: a write before the mprotect is in this answer, one
+    // after it faults and waits until the page is kClean, so it is marked for the next.
+    if (reset && state.compare_exchange_strong(s, kResetting, std::memory_order_acq_rel)) {
       const auto own = static_cast<Prot>(w->prot[p].load(std::memory_order_relaxed));
-      mprotect(reinterpret_cast<void*>(wbase + p * ps), ps, without_write(own));
+      const bool ok = mprotect(reinterpret_cast<void*>(wbase + p * ps), ps, without_write(own)) == 0;
+      const int e = errno;
+      state.store(ok ? kClean : kWritten, std::memory_order_release);
+      if (!ok) return err(Errc::Platform, e);
     }
   }
   if (more) *more = count == pages_out.size();
@@ -540,33 +622,51 @@ Result<MappedFile> MappedFile::open_read(const Path& path) noexcept {
   return m;
 }
 
+// Written to a temp file beside the target, flushed, renamed over it, and the folder flushed: after a crash the
+// target holds either the old bytes or the new ones. The temp file is created exclusively (never through an
+// existing file or link); a replaced file keeps its permissions, a new one gets 0644 less the umask.
 Result<void> write_file_atomic(const Path& path, std::span<const u8> bytes) noexcept {
-  Path tmp = path;
-  tmp += ".tmp";
-  tmp += std::to_string(getpid());
-  tmp += "-";
-  tmp += std::to_string(gettid());
-  const int f = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (f < 0) return std::unexpected(Error{Errc::Io, errno, 0});
+  struct stat old{};
+  const bool replacing = ::stat(path.c_str(), &old) == 0 && S_ISREG(old.st_mode);
+  static std::atomic<u32> serial{0};
+  Path tmp;
+  int f = -1;
+  for (int attempt = 0; attempt < 64 && f < 0; ++attempt) {
+    tmp = path;
+    tmp += ".tmp" + std::to_string(getpid()) + "-" + std::to_string(gettid()) + "-" +
+           std::to_string(serial.fetch_add(1, std::memory_order_relaxed));
+    f = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (f < 0 && errno != EEXIST) return std::unexpected(Error{Errc::Io, errno, 0});
+  }
+  if (f < 0) return std::unexpected(Error{Errc::Io, EEXIST, 0});
+  // Closes and removes the temp file; the error is taken before either can change errno.
+  const auto fail = [&](Error e) -> Result<void> {
+    if (f >= 0) ::close(f);
+    unlink(tmp.c_str());
+    return std::unexpected(e);
+  };
+  if (replacing && fchmod(f, old.st_mode & 07777) != 0) return fail(last_error());
   usize at = 0;
   while (at < bytes.size()) {
     const ssize_t wrote = write(f, bytes.data() + at, bytes.size() - at);
     if (wrote < 0 && errno == EINTR) continue;
-    if (wrote <= 0) {
-      const Error e = last_error();
-      ::close(f);
-      unlink(tmp.c_str());
-      return std::unexpected(e);
-    }
+    if (wrote <= 0) return fail(wrote == 0 ? Error{Errc::Io, EIO, 0} : last_error());
     at += static_cast<usize>(wrote);
   }
-  const bool flushed = fsync(f) == 0;
-  ::close(f);
-  if (!flushed || rename(tmp.c_str(), path.c_str()) != 0) {
-    const Error e = last_error();
-    unlink(tmp.c_str());
-    return std::unexpected(e);
-  }
+  if (fsync(f) != 0) return fail(last_error());
+  const int closed = ::close(f);
+  f = -1;
+  if (closed != 0) return fail(last_error());
+  if (rename(tmp.c_str(), path.c_str()) != 0) return fail(last_error());
+  // The rename is only durable once the folder that holds the name is flushed.
+  Path dir = path.parent_path();
+  if (dir.empty()) dir = ".";
+  const int d = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (d < 0) return std::unexpected(last_error());
+  const bool synced = fsync(d) == 0 || errno == EINVAL;  // EINVAL: a file system without folder flushes
+  const Error e = last_error();
+  ::close(d);
+  if (!synced) return std::unexpected(e);
   return {};
 }
 

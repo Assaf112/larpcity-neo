@@ -103,6 +103,38 @@ Lower::Lower(const Parts& x, Fixed& fixed, const IeeeUses& ieee, const std::map<
     if (own) {
       s.lds_dwords = std::min(s.lds_dwords, *own);
     }
+    // Protect the guest allocation before reserving wave-exchange scratch.
+    // Adapted from larp-more-better 5c6340cd (larp-frontier lineage).
+    guest_lds_words_ = s.lds_dwords;
+    if (*guest_lds_words_ != 0) {
+      for (const auto& [value, input] : x.io.inputs) {
+        if (input.kind == io::Input::GroupId) group_values_.insert(value);
+      }
+      const auto lane_mask = [](ir::Reg reg) {
+        return reg == ir::Reg::s(ir::kExec) || reg == ir::Reg::s(ir::kExec + 1);
+      };
+      // A loop can carry a group-dependent address through a back edge.
+      usize previous = 0;
+      while (previous != group_values_.size()) {
+        previous = group_values_.size();
+        for (const auto& block : p.blocks) {
+          for (const auto& phi : block.phis) {
+            if (!lane_mask(phi.reg) && std::ranges::any_of(phi.args, [&](auto v) { return group_values_.contains(v); }))
+              group_values_.insert(phi.value);
+          }
+          for (const auto& inst : block.insts) {
+            if (!std::holds_alternative<gfx10::fields::Sop>(inst.fields) &&
+                !std::holds_alternative<gfx10::Valu>(inst.fields)) continue;
+            if (!std::ranges::any_of(inst.reads, [&](const auto& read) {
+                  return !lane_mask(read.first) && group_values_.contains(read.second);
+                })) continue;
+            for (const auto& [reg, value] : inst.writes) {
+              if (!lane_mask(reg)) group_values_.insert(value);
+            }
+          }
+        }
+      }
+    }
     // each host wave on its own, with no barrier but the console's (by_hash's own barriers)
     const bool own_barriers = own.has_value() && detail::switches.local_waves;
     // Code reading other lanes needs the console's wave size and

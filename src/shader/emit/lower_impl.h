@@ -499,6 +499,8 @@ struct Lower {
   own_bits::OwnBits own_bits_;
   std::optional<V> clane_;
   std::optional<V> pair_;
+  std::optional<u32> guest_lds_words_;
+  std::set<ir::Value> group_values_;
   std::optional<u32> alternating_base_;
   std::map<usize, usize> exchanges_in_block_;
   std::map<usize, bitcode::Module::Exchanges> exchanges_;

@@ -516,7 +516,7 @@ inline constexpr u8 kNullKindOther = 0, kNullKindCbv = 1, kNullKindBufSrv = 2, k
 template <class Mutex, class Clear>
 std::optional<u32> take_dynamic(Mutex& next_mu, std::vector<bool>& taken, u32& next,
                                  std::atomic<u32>& free_count, std::atomic<u32>& too_long,
-                                 const std::atomic<u8>* kinds, usize kind_offset, u32 n,
+                                 std::atomic<u8>* kinds, usize kind_offset, u32 n,
                                  Clear&& clear) {
   const u32 dynamic = static_cast<u32>(taken.size());
   u32 first = 0;

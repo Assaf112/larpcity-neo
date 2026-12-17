@@ -841,16 +841,16 @@ Hresult XAsyncBegin(AsyncBlock* block, void* context, const void* identity, cons
   call->identity = identity;
   call->block = block;
   {
+    const std::lock_guard state(call->lock);
+    call->active = 1;
+  }
+  {
     Calls& all = calls();
     const std::lock_guard guard(all.lock);
     if (all.map.contains(block)) return kInvalidArg;
     status_word(block).store(status_bits(kPending), std::memory_order_release);
     size_word(block).store(0, std::memory_order_release);
     all.map.emplace(block, call);
-  }
-  {
-    const std::lock_guard state(call->lock);
-    ++call->active;
   }
   // A failed begin fails the call, so the completion routine still runs.
   const Hresult hr = call->invoke(kOpBegin, block, 0, nullptr);

@@ -79,7 +79,7 @@ The XMA decoder follows FFmpeg's `libavcodec/wmaprodec.c`, and its tables are co
 
 ### LarpCity (`third_party/larp`, a git submodule)
 
-The GPU layer, the shader translator and what they need: https://github.com/larpcity/larp at commit `06c7b8573e2062678a3f8ee3e463ee9abffc2d48`. GPL-3.0-or-later. Its credits (CNF's original `larp`, VIctory by Marvisak and contributors, Darner and contributors, and the LarpCity contributors) are in its README.
+The GPU layer, the shader translator and what they need: https://git.larpcity.xyz/larpcity/larp at commit `06c7b8573e2062678a3f8ee3e463ee9abffc2d48`. GPL-3.0-or-later. Its credits (CNF's original `larp`, VIctory by Marvisak and contributors, Darner and contributors, and the LarpCity contributors) are in its README.
 
 ### D3D12 Memory Allocator (`third_party/larp/crates/larp-gpu/d3d12ma`)
 

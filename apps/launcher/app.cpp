@@ -452,7 +452,7 @@ void page_updates(Build& b, const State& s) {
   b.fact("Installed", std::format("{} ({})", s.build.empty() ? std::string("unknown build") : s.build,
                                   s.flavor != Flavor::Nvidia ? "Windows AMD" : "Windows NVIDIA"));
   b.text("The launcher never looks for updates by itself and never downloads or installs anything.");
-  b.dim("The button makes one request to api.github.com for the public list of LarpCity Neo releases. It sends the "
+  b.dim("The button makes one request to git.larpcity.xyz for the public list of LarpCity Neo releases. It sends the "
         "name \"LarpNeo-Launcher\" and nothing about you, this PC or your game.");
   b.button("update:check", s.check == Busy::Yes ? "Checking…" : "Check for a new Neo test", s.check != Busy::Yes,
            true);

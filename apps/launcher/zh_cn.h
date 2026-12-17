@@ -2,7 +2,7 @@
 // Translation happens only after the app has produced its View. IDs, option indexes,
 // settings values, parsers and raw files remain in their original form.
 // Setting catalogue attribution: LarpCity contributors, GPL-3.0-or-later,
-// https://github.com/larpcity/larp/tree/main/locales (en.json / zh-CN.json).
+// https://git.larpcity.xyz/larpcity/larp/src/branch/main/locales (en.json / zh-CN.json).
 // Setting translations are adapted from that catalogue. Launcher translations
 // and matching logic are provided under the same licence.
 #pragma once
@@ -175,7 +175,7 @@ inline constexpr Text kText[] = {
   {L"Installed", L"已安装"},
   {L"unknown build", L"未知版本"},
   {L"The launcher never looks for updates by itself and never downloads or installs anything.", L"启动器不会自动检查、下载或安装更新。"},
-  {L"The button makes one request to api.github.com for the public list of LarpCity Neo releases. It sends the name \"LarpNeo-Launcher\" and nothing about you, this PC or your game.", L"点击按钮会向 api.github.com 请求公开的 LarpCity Neo 发布列表，仅发送“LarpNeo-Launcher”名称，不发送你的个人、电脑或游戏信息。"},
+  {L"The button makes one request to git.larpcity.xyz for the public list of LarpCity Neo releases. It sends the name \"LarpNeo-Launcher\" and nothing about you, this PC or your game.", L"点击按钮会向 git.larpcity.xyz 请求公开的 LarpCity Neo 发布列表，仅发送“LarpNeo-Launcher”名称，不发送你的个人、电脑或游戏信息。"},
   {L"Check for a new Neo test", L"检查 Neo 新版本"},
   {L"The list has no release yet.", L"发布列表中暂无版本。"},
   {L"That is newer than this build.", L"发现更新版本。"},
@@ -570,7 +570,7 @@ inline constexpr Pattern kPatterns[] = {
   {L"could not write {0}", L"无法写入 {0}"},
   {L"{0} is not there", L"未找到 {0}"},
   {L"{0} did not finish in {1} seconds", L"{0} 未能在 {1} 秒内完成"},
-  {L"GitHub answered {0} (try again later)", L"GitHub 返回 {0}，请稍后重试"},
+  {L"Forgejo answered {0} (try again later)", L"Forgejo 返回 {0}，请稍后重试"},
   {L"{0} is default, on or off", L"{0} 的有效值为 default、on 或 off"},
   {L"options.ini: {0}, not {1}", L"options.ini：{0}，当前的 {1} 无效"},
   {L"Newest: {0}", L"最新版本：{0}"},

@@ -87,7 +87,7 @@ enum class RayQueries : u8 { Supported, Partial, Unknown, AllowedWithout, Refuse
 // A tier as it is written, `1.1` for 11.
 [[nodiscard]] std::string tier_text(i32 tier);
 inline constexpr std::string_view SUPPORTED_GPUS =
-    "https://github.com/larpcity/larp/blob/main/docs/troubleshooting-and-crashes.md";
+    "https://git.larpcity.xyz/larpcity/larp/src/branch/main/docs/troubleshooting-and-crashes.md";
 [[nodiscard]] std::string ray_queries_refusal(i32 tier, bool wine);
 [[nodiscard]] std::string ray_queries_partial(bool wine);
 // The exit code of a run on an unsupported GPU.

@@ -1,4 +1,4 @@
-// "Check for a new Neo test": what GitHub's releases list says, read from its JSON. The request itself is
+// "Check for a new Neo test": what Forgejo's releases list says, read from its JSON. The request itself is
 // net.h; this file never touches the network, so the tests give it a saved answer.
 #pragma once
 
@@ -11,10 +11,10 @@
 
 namespace larp::launcher {
 
-inline constexpr std::wstring_view kReleaseHost = L"api.github.com";
-inline constexpr std::wstring_view kReleasePath = L"/repos/larpcity/larpcity-neo/releases?per_page=10";
-inline constexpr std::string_view kReleasePage = "https://github.com/larpcity/larpcity-neo/releases";
-inline constexpr std::string_view kIssuePage = "https://github.com/larpcity/larpcity-neo/issues/new";
+inline constexpr std::wstring_view kReleaseHost = L"git.larpcity.xyz";
+inline constexpr std::wstring_view kReleasePath = L"/api/v1/repos/larpcity/larpcity-neo/releases?limit=10";
+inline constexpr std::string_view kReleasePage = "https://git.larpcity.xyz/larpcity/larpcity-neo/releases";
+inline constexpr std::string_view kIssuePage = "https://git.larpcity.xyz/larpcity/larpcity-neo/issues/new";
 inline constexpr std::wstring_view kUserAgent = L"LarpNeo-Launcher";
 
 struct Release {
@@ -26,7 +26,7 @@ struct Release {
   bool prerelease = false;
 };
 
-// The releases of the answer that are not drafts, in its order (GitHub lists the newest first).
+// The releases of the answer that are not drafts, in its order (Forgejo lists the newest first).
 [[nodiscard]] Result<std::vector<Release>> parse_releases(std::string_view json);
 
 // The one to show: among the Neo tests (tags `neo-t<N>`) the highest N; without any, the first listed.

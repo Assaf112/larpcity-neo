@@ -265,9 +265,11 @@ TEST(gpu_host_planes_main_ring_and_overflow) {
   list.note_views_bound(ring);
   record(ho::kPlaneViews);
   CHECK(list.bound_ring() == ring && list.pass_state_left() && !list.pass_state_left());
+  CHECK(saw("create 256") == 0);
   CHECK(saw("heap") == 0 && saw("table 0x8000") == 1 && saw("table 0x9fe0") == 1);
   record(ho::kPlaneViews);
   CHECK(!list.bound_ring() && list.pass_state_left());
+  CHECK(saw("create 256") == 1);
   CHECK(saw("heap") == 1 && saw("table 0x2000") == 1 && saw("table 0x3fe0") == 1);
   record(2);  // Both rings are still held by this recording.
   CHECK(saw("create 2") == 1 && saw("release 2") == 0);

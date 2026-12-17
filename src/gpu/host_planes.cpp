@@ -40,6 +40,7 @@ struct Made {
 struct PlanePass {
   std::shared_ptr<PlaneRing> ring;
   std::mutex made_mu;
+  std::shared_ptr<PlaneRing> fallback(const PlanesCalls& c);
   std::vector<Made> made;
 
   std::optional<PlanePipeline> pipeline(bool steps, i32 format);
@@ -55,7 +56,16 @@ std::expected<PlaneHeap, WinError> make_views(const PlanesCalls& c, u32 count) {
   return views;
 }
 
-// host.rs's plane_pass(): made once (the Rust's OnceLock), none where there is no host or no heap.
+std::shared_ptr<PlaneRing> PlanePass::fallback(const PlanesCalls& c) {
+  const std::lock_guard lock(made_mu);
+  if (!ring) {
+    if (auto views = make_views(c, kPlaneViews))
+      ring = std::make_shared<PlaneRing>(std::move(*views));
+  }
+  return ring;
+}
+
+// Pipeline state is independent of the optional private descriptor heap.
 std::mutex g_pass_mu;
 bool g_pass_done = false;
 PlanePass* g_pass = nullptr;
@@ -63,15 +73,7 @@ PlanePass* g_pass = nullptr;
 PlanePass* plane_pass() {
   const std::lock_guard lock(g_pass_mu);
   if (g_pass_done) return g_pass;
-  PlanePass* made = nullptr;
-  const PlanesCalls& c = calls();
-  if (c.host()) {
-    if (auto views = make_views(c, kPlaneViews)) {
-      made = new PlanePass;  // lives as long as the process (reset_plane_pass leaks it)
-      made->ring = std::make_shared<PlaneRing>(std::move(*views));
-    }
-  }
-  g_pass = made;
+  if (calls().host()) g_pass = new PlanePass;
   g_pass_done = true;
   return g_pass;
 }
@@ -247,7 +249,7 @@ bool record_pass(const PlanesCalls& c, ID3D12GraphicsCommandList* list, ID3D12Re
   if (!count || count > D3D12_REQ_SUBRESOURCES) return false;
   PlaneLease& lease = held->lease;
   const bool kept = owner && lease.take(owner->bound_ring(), count);
-  if (!kept && !lease.take(pass->ring, count)) {
+  if (!kept && !lease.take(pass->fallback(c), count)) {
     auto overflow = make_views(c, count);
     if (!overflow) {
       host_list_calls().fail(std::format("depth planes: no overflow heap for {} views ({})", count,

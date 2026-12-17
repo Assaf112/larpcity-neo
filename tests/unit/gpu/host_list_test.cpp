@@ -17,9 +17,11 @@
 #include <array>
 #include <atomic>
 #include <barrier>
+#include <cstdlib>
 #include <format>
 #include <functional>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -138,7 +140,32 @@ void put_back() {
   ho::detail::reset_list_said();
 }
 
+std::atomic<bool> g_count_allocations{false};
+std::atomic<usize> g_allocations{0};
+
+struct CountAllocations {
+  CountAllocations() {
+    g_allocations.store(0, std::memory_order_relaxed);
+    g_count_allocations.store(true, std::memory_order_relaxed);
+  }
+  ~CountAllocations() { g_count_allocations.store(false, std::memory_order_relaxed); }
+  [[nodiscard]] usize count() const { return g_allocations.load(std::memory_order_relaxed); }
+};
+
 }  // namespace
+
+void* operator new(std::size_t bytes) {
+  if (g_count_allocations.load(std::memory_order_relaxed)) {
+    g_allocations.fetch_add(1, std::memory_order_relaxed);
+  }
+  void* p = std::malloc(bytes == 0 ? 1 : bytes);
+  if (p == nullptr) throw std::bad_alloc{};
+  return p;
+}
+
+void operator delete(void* p) noexcept { std::free(p); }
+
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 TEST(gpu_water_readback_matches_the_host_texture_that_supplied_the_footprint) {
   namespace cb = larp::gpu::copyback;
@@ -330,6 +357,36 @@ TEST(gpu_host_list_own_back_barriers_use_stack_for_small_batches) {
   }
   CK(barriers == 9);
   put_back();
+}
+
+TEST(gpu_host_small_batch_reserve_allocates_once) {
+  const usize sizes[] = {17, 33};
+  for (const usize n : sizes) {
+    ho::SmallBatch<int, 8> batch;
+    usize allocations = 0;
+    {
+      CountAllocations count;
+      batch.reserve(n);
+      for (usize i = 0; i < n; ++i) batch.push_back(static_cast<int>(i));
+      allocations = count.count();
+    }
+    CHECK(allocations == 1);
+    REQUIRE(batch.size() == n);
+    for (usize i = 0; i < n; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+  }
+  {
+    ho::SmallBatch<int, 8> batch;
+    usize allocations = 0;
+    {
+      CountAllocations count;
+      batch.reserve(8);
+      for (usize i = 0; i < 8; ++i) batch.push_back(static_cast<int>(i));
+      allocations = count.count();
+    }
+    CHECK(allocations == 0);
+    REQUIRE(batch.size() == 8);
+    for (usize i = 0; i < 8; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+  }
 }
 
 TEST(gpu_host_list_twins) {

@@ -119,15 +119,23 @@ V Lower::place_bits(const ir::Inst& inst, ir::Reg reg, V x, u8 sel, u8 unused) {
   return s_.m.bin(c, Bin::Or, old, field);
 }
 
+V Lower::float_scale(V f, u8 omod) {
+  if (omod == 0) return f;
+  constexpr std::array<f32, 4> kFactors{1.0f, 2.0f, 4.0f, 0.5f};
+  if (omod >= kFactors.size()) panic("index out of bounds");
+  const f32 factor = kFactors[omod];
+  const V c = s_.m.f32_const(std::bit_cast<u32>(factor));
+  return s_.m.bin(cur_, Bin::Mul, f, c);
+}
+
 void Lower::write_f(const ir::Inst& inst, V f, std::optional<V> guard) {
   const auto* v = std::get_if<gfx10::Valu>(&inst.fields);
   if (v == nullptr) panic("unreachable");
-  if (v->omod != 0) {
-    constexpr std::array<f32, 4> kFactors{1.0f, 2.0f, 4.0f, 0.5f};
-    if (v->omod >= kFactors.size()) panic("index out of bounds");
-    const f32 factor = kFactors[v->omod];
-    const V c = s_.m.f32_const(std::bit_cast<u32>(factor));
-    f = s_.m.bin(cur_, Bin::Mul, f, c);
+  // GFX10 ignores OMOD when IEEE is set. Runtime MED3 already scaled its disabled arm.
+  if (v->omod != 0 &&
+      !(inst.name() == "v_med3_f32" &&
+        (float_mode_.ieee == IeeeMode::fixed(true) || ieee_.reads.contains(cur_site_)))) {
+    f = float_scale(f, v->omod);
   }
   if (v->clamp) f = unary(7, f);
   if (!v->dst || v->dst->kind != Operand::Vector) fail("a float result outside a VGPR");

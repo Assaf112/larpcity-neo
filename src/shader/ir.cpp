@@ -151,6 +151,13 @@ std::expected<std::optional<Effects>, ShaderError> effects(const Instruction& in
       mask(w, kExec);
     }
     if (writes_scc(inst.encoding, name)) w.push_back(Reg::scc());
+    if (name == "s_setreg_imm32_b32" || name == "s_setreg_b32") {
+      const auto bits = sop->imm ? gfx10::mode_bits(*sop->imm) : std::nullopt;
+      if (bits && bits->contains(gfx10::kModeIeee)) w.push_back(Reg::mode_ieee());
+    } else if (name == "s_getreg_b32") {
+      const auto bits = sop->imm ? gfx10::mode_bits(*sop->imm) : std::nullopt;
+      if (bits && *bits == gfx10::ModeBits{gfx10::kModeIeee, gfx10::kModeIeee + 1}) r.push_back(Reg::mode_ieee());
+    }
   } else if (std::holds_alternative<gf::Sopp>(fields)) {
     if (name == "s_cbranch_scc0" || name == "s_cbranch_scc1") {
       r.push_back(Reg::scc());
@@ -1196,6 +1203,7 @@ std::expected<Program, ShaderError> build(std::span<const u8> code, bool wave64,
   };
   std::vector<Block> blocks;
   for (const usize offset : leaders) blocks.push_back(Block{offset, {}, {}, {}, Exit::end()});
+  bool writes_ieee = false;
   for (usize n = 0; n < list.size(); ++n) {
     Instruction& machine = list[n];
     const gfx10::Flow flow = flows[n];
@@ -1247,7 +1255,16 @@ std::expected<Program, ShaderError> build(std::span<const u8> code, bool wave64,
     }
     auto eff = effects(machine, fields, name, lanes, vgprs);
     if (!eff) return std::unexpected(eff.error());
-    if (*eff) blocks[b].insts.push_back(make_inst(std::move(machine), std::move(fields), std::move(**eff)));
+    if (*eff) {
+      const auto& w = (**eff).second;
+      writes_ieee = writes_ieee || (!w.empty() && w.back() == Reg::mode_ieee());
+      blocks[b].insts.push_back(make_inst(std::move(machine), std::move(fields), std::move(**eff)));
+    }
+  }
+  if (writes_ieee) {
+    for (auto& block : blocks)
+      for (auto& inst : block.insts)
+        if (inst.name() == "v_med3_f32") inst.reads.emplace_back(Reg::mode_ieee(), kNone);
   }
   link(blocks);
   if (!blocks[0].preds.empty()) return unsupported(0, "a branch to the program entry");
@@ -1583,7 +1600,8 @@ std::optional<Program> without_skips(const Program& p, bool deep) {
     // the join sees no scalar the region changed
     const Block& join = p.blocks[target];
     for (const auto& phi : join.phis) {
-      const bool scalar = phi.reg.is_scc() || (phi.reg.is_s() && phi.reg.n() != 126 && phi.reg.n() != 127);
+      const bool scalar = phi.reg.is_scc() || phi.reg.is_mode_ieee() ||
+                          (phi.reg.is_s() && phi.reg.n() != 126 && phi.reg.n() != 127);
       if (!scalar || (deep && !live.contains(phi.value))) continue;
       std::vector<Value> before;
       for (usize i = 0; i < join.preds.size(); ++i)

@@ -90,6 +90,7 @@ TEST(gpu_manifest_reuses_driver_work_across_placement_and_scheduling_changes) {
   changed.emplace_back("LARP_PROFILE_WARMUP", "1");
   changed.emplace_back("LARP_PIPELINE_NEIGHBORS", "family");
   changed.emplace_back("LARP_PIPELINE_SEED", "history");
+  changed.emplace_back("LARP_PIPELINE_HOT", "0");
   changed.emplace_back("LARP_TEXTURE_PACK", "1");
   changed.emplace_back("larp_compact_texheaps", "shared");
   changed.emplace_back("LARP_COLD_SCRATCH", "1");
@@ -100,6 +101,7 @@ TEST(gpu_manifest_reuses_driver_work_across_placement_and_scheduling_changes) {
   changed.front().second = "other";
   CHECK(mf::detail::blob_env(changed) != baseline);
   CHECK(mf::detail::affects_blobs("LARP_PROFILE_WARMUP_EXTRA"));
+  CHECK(mf::detail::affects_blobs("LARP_PIPELINE_HOT_EXTRA"));
   CHECK(mf::detail::affects_blobs("LARP_COMPACT_TEXHEAPS_EXTRA"));
   CHECK(mf::detail::affects_blobs("LARP_BUFFER_HEAP_MB_EXTRA"));
 }

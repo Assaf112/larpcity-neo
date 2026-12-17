@@ -105,6 +105,7 @@ constexpr auto kNeoRuntimeNames = std::to_array<std::string_view>({
     "LARP_PROFILE_WARMUP",
     "LARP_PIPELINE_NEIGHBORS",
     "LARP_PIPELINE_SEED",
+    "LARP_PIPELINE_HOT",
     "LARP_TEXTURE_PACK",
     "LARP_COMPACT_TEXHEAPS",
     "LARP_BUFFER_HEAP_MB",

@@ -423,7 +423,7 @@ void say(std::string_view at) {
            log_arg("queue_now", load(c.queue)), log_arg("queue_peak", load(c.queue_peak)));
   LARP_LOG(Debug, "gpu", "pipeline blobs since the start: the times of writes, GetCachedBlob and reads",
            log_arg("writes", c.write.text()), log_arg("get_cached_blob", c.get_blob.text()),
-           log_arg("reads", c.read.text()));
+           log_arg("reads", c.read.text()), log_arg("hot_list_waits", make::hot_waits()));
   LARP_LOG(Debug, "gpu",
            "pipeline blobs since the start: creation with a blob and without by kind, the MB of the blobs created with",
            log_arg("create_with_blob", by_kind(c.with_blob)), log_arg("create_without", by_kind(c.without)),

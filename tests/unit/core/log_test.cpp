@@ -366,10 +366,15 @@ TEST(log_ring_many_writers_and_a_reader) {
   constexpr unsigned kThreads = 8, kEach = 20000;
   std::atomic<bool> done{false};
   std::atomic<u64> read_lines{0}, torn{0};
-  // A reader the whole time, as a crash report on another thread would be:
-  // every line it is given is a whole one, and their numbers rise.
+  // A reader nearly the whole time, as a crash report on another thread would
+  // be: every line it is given is a whole one, and their numbers rise. It
+  // stops before the last lines: a writer that meets it copying a slot lets
+  // its line go, and read() starts at the oldest line, the slot the writers
+  // take next: with a reader to the end, how many of the last kLines lines
+  // are let go has no bound.
+  constexpr u64 kReadUntil = u64{kThreads} * kEach - 4 * LogRing::kLines;
   std::thread reader([&] {
-    while (!done.load()) {
+    while (!done.load() && ring.noted() < kReadUntil) {
       u64 last = 0;
       bool any = false;
       ring.read([&](u64 number, std::string_view line) {

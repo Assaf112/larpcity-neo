@@ -341,6 +341,26 @@ TEST(log_ring_keeps_the_last_lines_in_order) {
   static_assert(sizeof(LogRing) <= 129 * 1024);
 }
 
+namespace larp::log_ring_detail {
+struct TestAccess {
+  static u64 reserve(LogRing& ring) noexcept { return ring.next_.fetch_add(1, std::memory_order_relaxed); }
+  static void write(LogRing& ring, u64 number, std::string_view line) noexcept { ring.write_number(number, line); }
+};
+}  // namespace larp::log_ring_detail
+
+TEST(log_ring_delayed_line_does_not_overwrite_a_newer_one) {
+  static LogRing ring;
+  const u64 delayed = log_ring_detail::TestAccess::reserve(ring);
+  // A whole ring of newer lines goes by while the first writer is off its
+  // processor; the last one takes the delayed writer's slot.
+  for (usize i = 0; i < LogRing::kLines; ++i) ring.note(ring_line(1, static_cast<unsigned>(i)));
+  log_ring_detail::TestAccess::write(ring, delayed, "delayed");
+  std::vector<std::string> got;
+  CHECK(ring.read([&](u64, std::string_view line) { got.emplace_back(line); }) == LogRing::kLines);
+  REQUIRE(!got.empty());
+  CHECK(got.back() == ring_line(1, static_cast<unsigned>(LogRing::kLines - 1)));
+}
+
 TEST(log_ring_many_writers_and_a_reader) {
   static LogRing ring;
   constexpr unsigned kThreads = 8, kEach = 20000;

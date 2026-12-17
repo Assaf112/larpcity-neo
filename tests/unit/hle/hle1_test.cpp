@@ -357,6 +357,7 @@ TEST(hle1_waits_sleep_direct) {
   hle::set_gpu_hooks(hooks);
   g_sleep_at = 1;
   g_sleeps = 0;
+  g_host_sleeps = 0;  // whatever an earlier test (sleep_from) left
   hle::waits::Sleep(3);
   hle::set_gpu_hooks(before);
   CHECK(g_sleeps == 1);
@@ -384,6 +385,7 @@ TEST(hle1_waits_sleep_from_reports_caller_offset_and_forwards_callback) {
   hle::waits::detail::sleep_from(9, 0xffff, &counting_sleep);
   CHECK(g_sleeps == 2 && g_sleep_at == 0 && g_sleep_ms == 9);
   CHECK(g_host_sleeps == 2);
+  g_host_sleeps = 0;
   hle::runtime::set_main_image(original_base.value_or(0));
   hle::set_gpu_hooks(before);
 }

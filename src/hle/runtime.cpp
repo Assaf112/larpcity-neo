@@ -228,7 +228,13 @@ std::optional<uptr> image_named(std::string_view file) {
   const std::scoped_lock lock(paths.lock);
   for (const auto& [b, p] : paths.list) {
     if (!p.has_filename()) continue;
+#if defined(_WIN32)
     const std::string name = crash::detail::utf8(p.filename().native());
+#elif defined(__linux__)
+    const std::string name = p.filename().string();  // the path is UTF-8 already
+#else
+#error "larpcity builds on Windows and Linux only"
+#endif
     if (equal_ignoring_ascii_case(name, file)) return b;
   }
   return std::nullopt;

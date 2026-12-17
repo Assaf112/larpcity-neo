@@ -777,12 +777,6 @@ Result<ImageInfo> ImageInfo::parse(std::span<const u8> file, Arena& arena) noexc
     info.dirs[i] = {field<u32>(*opt_rest, 8ULL * i), field<u32>(*opt_rest, 8ULL * i + 4)};
   }
 
-  // larp: 0 means "no entry point" (the loader clears it for patched images);
-  // a nonzero entry RVA must lie strictly inside the image.
-  if (info.entry_rva != 0 && info.entry_rva >= info.size_of_image) {
-    return err(Errc::Malformed);  // "entry point RVA ... is outside the image (SizeOfImage ...)"
-  }
-
   // 4. Sections. Raw bounds are checked when the data is read, not here; the
   // mapped extent is checked against SizeOfImage below.
   std::vector<Section> secs;

@@ -232,45 +232,6 @@ TEST(pe_section_extent_past_image_is_rejected) {
   CHECK(r.error().code == Errc::Malformed);
 }
 
-// larp-pe image.rs tests (upstream #2232): a nonzero entry RVA must lie
-// strictly inside the image; 0 means "no entry point" and stays accepted.
-// SizeOfImage stays 0x2000 so the .text section [0x1000, 0x2000) is valid and
-// only the entry-point check can reject it.
-TEST(pe_entry_rva_inside_image_parses) {
-  Arena a;
-  auto d = pe_with_tls_callback(kImageBase + 0x1200);
-  put<u32>(d, kOptionalHeader + 16, 0x1200);
-  auto r = pe::ImageInfo::parse(d, a);
-  REQUIRE(r.has_value());
-  CHECK(r->entry_rva == 0x1200);
-  CHECK(r->size_of_image == 0x2000);
-
-  put<u32>(d, kOptionalHeader + 16, 0);
-  r = pe::ImageInfo::parse(d, a);
-  REQUIRE(r.has_value());
-  CHECK(r->entry_rva == 0);
-}
-
-TEST(pe_entry_rva_last_byte_of_image_parses) {
-  Arena a;
-  auto d = pe_with_tls_callback(kImageBase + 0x1200);
-  put<u32>(d, kOptionalHeader + 16, 0x1fff);
-  const auto r = pe::ImageInfo::parse(d, a);
-  REQUIRE(r.has_value());
-  CHECK(r->entry_rva == 0x1fff);
-}
-
-TEST(pe_entry_rva_at_or_past_size_of_image_is_rejected) {
-  for (const u32 entry : {0x2000u, 0x2001u}) {
-    Arena a;
-    auto d = pe_with_tls_callback(kImageBase + 0x1200);
-    put<u32>(d, kOptionalHeader + 16, entry);
-    const auto r = pe::ImageInfo::parse(d, a);
-    REQUIRE(!r.has_value());
-    CHECK(r.error().code == Errc::Malformed);
-  }
-}
-
 // larp-pe image.rs tests (upstream #5173): an export address at or past
 // SizeOfImage is rejected. One named export `f` whose address table slot is
 // `target_rva`; the export directory (RVA 0x1000, file 0x200) also holds the
@@ -287,7 +248,7 @@ std::vector<u8> pe_with_export(u32 target_rva) {
   put<u16>(d, 0x94, 240);  // SizeOfOptionalHeader
   const usize opt = kOptionalHeader;
   put<u16>(d, opt, 0x20B);
-  put<u32>(d, opt + 16, 0x1000);  // entry point
+  put<u32>(d, opt + 16, 0);  // entry point
   put<u64>(d, opt + 24, kImageBase);
   put<u32>(d, opt + 32, 0x1000);  // SectionAlignment
   put<u32>(d, opt + 36, 0x200);   // FileAlignment

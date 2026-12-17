@@ -13,10 +13,12 @@
 #ifdef _DEBUG
 #include <crtdbg.h>
 #endif
-#else
+#elif defined(__linux__)
 #include <signal.h>
 #include <unistd.h>
 #define _getpid getpid
+#else
+#error "larpcity builds on Windows and Linux only"
 #endif
 #include "check.h"
 
@@ -54,8 +56,10 @@ void drop_dead_runs(const fs::path& under) {
     } else {
       over = GetLastError() == ERROR_INVALID_PARAMETER;
     }
-#else
+#elif defined(__linux__)
     over = ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
+#else
+#error "larpcity builds on Windows and Linux only"
 #endif
     if (over) dead.push_back(it->path());
   }

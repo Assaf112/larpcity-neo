@@ -31,7 +31,7 @@ struct Config {
   Path data_dir;                 // LARP_DATA_DIR: what titles write and must keep
 
   // From the environment; defaults on Windows to
-  // %LOCALAPPDATA%/larp-neo/{cache,data} and on POSIX (XDG) to
+  // %LOCALAPPDATA%/larp-neo/{cache,data} and on Linux (XDG) to
   // $XDG_CACHE_HOME/larp-neo/cache and $XDG_DATA_HOME/larp-neo/data
   // (elsewhere ~/.cache/larp-neo/cache and ~/.local/share/larp-neo/data), so
   // data that titles must keep is never in the cache. The Rust build's

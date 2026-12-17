@@ -1,6 +1,10 @@
 // platform_posix.cpp's own cases: the limits and races of its write watch and of its file replacement. Built on
-// POSIX only (cmake/LinuxTests.cmake). The write watch tests run twice there: with the kernel's watch where the
+// Linux only (cmake/LinuxTests.cmake). The write watch tests run twice there: with the kernel's watch where the
 // kernel has it, and with LARP_WRITE_WATCH=mprotect, the signal way (ctest larp_unit_write_watch_mprotect).
+#if !defined(__linux__)
+#error "platform_posix_test.cpp tests the Linux implementation (cmake/LinuxTests.cmake builds it on Linux only)"
+#endif
+
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>

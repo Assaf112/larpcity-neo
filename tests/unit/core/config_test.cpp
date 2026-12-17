@@ -108,7 +108,7 @@ TEST(config_env_and_subdirs) {
 // (else ~/.cache/larp-neo/cache), with shaders and pipelines under the cache.
 // LARP_DATA_DIR and LARP_CACHE_DIR keep precedence. Windows is unchanged
 // (%LOCALAPPDATA%/larp-neo/{cache,data}) and is covered by the tests above.
-#if !defined(_WIN32)
+#if defined(__linux__)
 TEST(config_xdg_data_and_cache_roots) {
   const Path base = check::temp_dir() / "larp-unit-xdg";
   std::error_code ec;
@@ -286,8 +286,8 @@ TEST(config_ignores_relative_environment_defaults) {
   REQUIRE(_wputenv_s(L"XDG_CACHE_HOME", L"\\relative-to-drive") == 0);
   check_root(L"F:\\home\\.cache");
   REQUIRE(_wputenv_s(L"HOME", L"..\\relative") == 0);
-#else
-  // POSIX roots: XDG_CACHE_HOME and XDG_DATA_HOME, else ~/.cache and
+#elif defined(__linux__)
+  // Linux roots: XDG_CACHE_HOME and XDG_DATA_HOME, else ~/.cache and
   // ~/.local/share; a relative base is no base (the XDG rule).
   const SavedPath xdg_cache(L"XDG_CACHE_HOME"), xdg_data(L"XDG_DATA_HOME"), home(L"HOME");
   REQUIRE(_wputenv_s(L"XDG_CACHE_HOME", L"/xdg") == 0);
@@ -308,6 +308,8 @@ TEST(config_ignores_relative_environment_defaults) {
     CHECK(config->data_dir == Path("/home") / ".local" / "share" / "larp-neo" / "data");
   }
   REQUIRE(_wputenv_s(L"HOME", L"relative") == 0);
+#else
+#error "larpcity builds on Windows and Linux only"
 #endif
   const auto missing = Config::load();
   CHECK(!missing && missing.error().code == Errc::NotFound);

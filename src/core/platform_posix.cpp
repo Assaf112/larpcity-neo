@@ -11,6 +11,10 @@
 // first write; the SIGSEGV handler marks it written and gives it its protection back; a reset takes the write
 // away again. The fallback costs a signal and an mprotect per page and frame: the title ran at 3-7 fps with it.
 
+#if !defined(__linux__)
+#error "platform_posix.cpp is the Linux implementation (CMakeLists.txt builds it on Linux only)"
+#endif
+
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <linux/futex.h>

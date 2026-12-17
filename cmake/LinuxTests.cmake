@@ -1,11 +1,11 @@
 # The Linux build (the linux-gcc presets) before the loader, the HLE and the GPU layer have their POSIX parts:
 # it builds the libraries that are platform-neutral already, and larp_unit with their tests. Included at the end
-# of CMakeLists.txt; nothing here applies to a Windows build.
+# of CMakeLists.txt; nothing here applies to a Windows build (CMakeLists.txt stops on any other system).
 #
 # larp_loader, larp_hle and larp_gpu stay defined, so the lists above need no POSIX branch, but are left out of
 # `all`, and so is every target that links one of them. A later step that ports one of them takes it off
 # kPosixPending and adds its tests to kPosixTestDirs.
-if(WIN32)
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   return()
 endif()
 

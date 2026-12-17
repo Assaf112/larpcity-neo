@@ -1,10 +1,10 @@
 // Force-included (-include) into every C++ file of the Linux GCC build
-// (CMakeLists.txt, `elseif(UNIX)`): the MSVC CRT calls the shared sources make
+// (CMakeLists.txt, `CMAKE_SYSTEM_NAME STREQUAL "Linux"`): the MSVC CRT calls the shared sources make
 // on a path, where a path is `char` here and `wchar_t` on Windows. The sources
 // themselves stay as upstream writes them.
 #pragma once
 
-#if !defined(_WIN32) && defined(__cplusplus)
+#if defined(__linux__) && defined(__cplusplus)
 
 #include <cerrno>
 #include <cstdio>

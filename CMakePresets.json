@@ -14,9 +14,11 @@
       "toolchainFile": "${sourceDir}/cmake/Toolchain-mingw-gcc.cmake",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "LARP_RUST_GPU": "OFF" } },
     { "name": "linux-gcc-debug", "generator": "Ninja", "binaryDir": "${sourceDir}/../larpcity-neo-build/linux-gcc-debug",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++",
                         "CMAKE_CXX_SCAN_FOR_MODULES": "OFF" } },
     { "name": "linux-gcc-release", "generator": "Ninja", "binaryDir": "${sourceDir}/../larpcity-neo-build/linux-gcc-release",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++",
                         "CMAKE_CXX_SCAN_FOR_MODULES": "OFF" } }
   ],

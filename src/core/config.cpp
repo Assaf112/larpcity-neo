@@ -88,8 +88,8 @@ Result<Path> default_dir(std::string_view name) {
   }
   if (!base) return err(Errc::NotFound);  // set LARP_CACHE_DIR and LARP_DATA_DIR
   return *base / "larp-neo" / Path(name);
-#else
-  // POSIX (XDG): data and cache are separate roots, so what a title must
+#elif defined(__linux__)
+  // Linux (XDG): data and cache are separate roots, so what a title must
   // keep is never in the folder a clean-up may delete. LARP_DATA_DIR and
   // LARP_CACHE_DIR (in Config::load) still take precedence over these.
   if (name == "cache") {
@@ -100,6 +100,8 @@ Result<Path> default_dir(std::string_view name) {
   if (auto xdg = absolute("XDG_DATA_HOME")) return *xdg / "larp-neo" / "data";
   if (auto home = absolute("HOME")) return *home / ".local" / "share" / "larp-neo" / "data";
   return err(Errc::NotFound);  // set LARP_CACHE_DIR and LARP_DATA_DIR
+#else
+#error "larpcity builds on Windows and Linux only"
 #endif
 }
 

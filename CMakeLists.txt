@@ -9,6 +9,13 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(LARP_TESTS "Build unit tests" ON)
 option(LARP_TRACY "Build with the Tracy profiler client (zones in include/larp/core/prof.h)" OFF)
 
+# Windows (MSVC, or MinGW-w64 GCC as a cross-build) and Linux. src/core/platform_posix.cpp and the Linux build
+# (cmake/LinuxTests.cmake) use Linux's own interfaces (userfaultfd, PAGEMAP_SCAN, futex), so another Unix
+# (macOS, the BSDs) stops here rather than failing later on a Linux header.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "${CMAKE_SYSTEM_NAME} is not supported: larpcity builds on Windows and Linux")
+endif()
+
 # Inlining (neo): CMake's RelWithDebInfo default, which the step build also passes, is /O2 /Ob1, so the
 # compiler inlines only functions declared inline: small accessors (a lock's constructor, an atomic load, a
 # vector's size) stay calls on the per-draw paths. /Ob2 lets it inline any function it judges worth it, as
@@ -124,7 +131,7 @@ if(MINGW)
   # The assembler makes every aligned vector move an unaligned one (as fast on an aligned address).
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-Wa,-muse-unaligned-vector-move>")
   include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/include/mingw)
-elseif(UNIX AND NOT WIN32)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # The MSVC CRT calls the shared sources make on a path.
   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${PROJECT_SOURCE_DIR}/include/larp/core/posix_compat.h>")
 endif()
@@ -143,7 +150,8 @@ larp_library(larp_core
   src/core/perf_log.cpp
   src/core/config.cpp
   src/core/i18n.cpp
-  $<IF:$<PLATFORM_ID:Windows>,src/core/platform_win.cpp,src/core/platform_posix.cpp>)
+  $<$<PLATFORM_ID:Windows>:src/core/platform_win.cpp>
+  $<$<PLATFORM_ID:Linux>:src/core/platform_posix.cpp>)
 if(LARP_TRACY)
   # Every library, test and tool links larp_core, so the client's headers and compile definitions reach every target
   # that includes include/larp/core/prof.h.
@@ -2275,4 +2283,6 @@ include(cmake/Launcher.cmake)
 include(cmake/MinGW.cmake)
 
 # The Linux build: what it builds and tests until the loader, HLE and GPU layer are ported.
-include(cmake/LinuxTests.cmake)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  include(cmake/LinuxTests.cmake)
+endif()

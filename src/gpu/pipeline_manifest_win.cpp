@@ -115,6 +115,8 @@ constexpr auto kNeoRuntimeNames = std::to_array<std::string_view>({
     "LARP_PLANE_MAIN_HEAP",
     // When new tile mappings go to the graphics queue changes no PSO description.
     "LARP_TILES_AFTER_COPIES",
+    "LARP_COPY_SLABS_MB",
+    "LARP_COPY_SLABS",
     // Recording-thread priority and copy batching/feeding change scheduling, not a PSO description.
     "LARP_OPT_RECORD_PRIORITY",
     "LARP_OPT_COPY_BATCH",

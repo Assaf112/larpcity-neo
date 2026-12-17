@@ -324,6 +324,7 @@ target_sources(larp_gpu PRIVATE src/gpu/output_mode.cpp src/gpu/dof.cpp src/gpu/
   $<$<PLATFORM_ID:Windows>:src/gpu/tdr_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/nvapi_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/ownedslab_win.cpp>
+  $<$<PLATFORM_ID:Windows>:src/gpu/copyslab_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/barriers_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/hudless_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/descriptor_stage_win.cpp>
@@ -955,6 +956,7 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_answers_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_buffers_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_shared_test.cpp)
+  target_sources(larp_unit PRIVATE $<$<PLATFORM_ID:Windows>:tests/unit/gpu/copyslab_test.cpp>)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_card_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_hooks_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/host_memory_test.cpp)

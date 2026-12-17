@@ -12,6 +12,7 @@
 #include <string>
 #include <utility>
 
+#include "larp/gpu/copyslab.h"
 #include "larp/gpu/heaps.h"
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_buffers.h"
@@ -51,6 +52,7 @@ void fill_buffer_hooks() {
   lookup.shared_buffer = [](u64 size) -> shadow::Made {
     Host* h = host();
     if (h == nullptr) return {};
+    if (auto slab = copyslab::take(*h, size); slab.buffer) return slab;
     return made_of(h->shared_buffer(hostmem::Pool::Copies, size));
   };
   lookup.uav_buffer = [](u64 size) -> HostRef {

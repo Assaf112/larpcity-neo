@@ -223,6 +223,25 @@ TEST(gpu_rt_record_an_update_keeps_the_builds_flags_and_geometry) {
   CK(!rt::update_compatible(s, false, 0x25, built));
 }
 
+TEST(gpu_rt_record_a_structure_of_sanitized_positions_is_never_updated) {
+  CK(rt::built_updatable(0x1, false));
+  CK(!rt::built_updatable(0x1, true));
+  CK(!rt::built_updatable(0, false));
+  rt::GeometryDesc g;
+  g.vertex_format = 16;
+  g.vertex_count = 9;
+  g.index_format = 57;
+  g.index_count = 12;
+  const u64 sig = rt::geometry_signature(false, 1, {&g, 1});
+  rt::Structure s;
+  s.build_flags = 0x5;
+  s.geometry = sig;
+  s.updatable = rt::built_updatable(0x5, true);
+  CK(!rt::update_compatible(s, false, 0x25, sig));
+  s.updatable = rt::built_updatable(0x5, false);
+  CK(rt::update_compatible(s, false, 0x25, sig));
+}
+
 TEST(gpu_rt_record_builds_wait_only_where_their_bytes_meet) {
   rt::Writing w;
   CK(!w.needs_barrier({0x1000, 0x2000}, {0x10000, 0x11000}));

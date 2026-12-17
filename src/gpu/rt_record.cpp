@@ -169,6 +169,10 @@ bool update_compatible(const Structure& s, bool top, u32 flags, u64 geometry) no
   return s.top == top && s.updatable && s.build_flags == (flags & ~u32{0x20}) && s.geometry == geometry;
 }
 
+bool built_updatable(u32 flags, bool sanitized_positions) noexcept {
+  return (flags & 0x1) != 0 && !sanitized_positions;
+}
+
 bool Writing::needs_barrier(std::pair<u64, u64> build_scratch, std::pair<u64, u64> build_dest) {
   const auto meets = [](const std::vector<std::pair<u64, u64>>& written, std::pair<u64, u64> r) {
     return std::ranges::any_of(written, [r](const auto& w) { return r.first < w.second && w.first < r.second; });
@@ -471,7 +475,7 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
       s.lease = lease;
       s.span = span;
       s.top = job.top;
-      s.updatable = (flags & 0x1) != 0;
+      s.updatable = built_updatable(flags, !job.positions.empty());
       s.build_flags = flags & ~u32{0x20};
       s.geometry = geometry;
       s.holds = holds;

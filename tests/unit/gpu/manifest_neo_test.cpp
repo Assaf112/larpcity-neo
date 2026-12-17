@@ -113,3 +113,18 @@ TEST(gpu_manifest_near_names_of_the_copy_switches_still_count) {
     CHECK(mf::detail::blob_env(with) != base);
   }
 }
+
+TEST(gpu_manifest_oom_retry_switch_does_not_change_blob_identity) {
+  using Vars = std::vector<std::pair<std::string, std::string>>;
+  const Vars base{{"LARP_DXIL_LAYOUT", "sdk"}, {"LARP_SHADER_OPT", "saturate"}};
+  for (const char* value : {"0", "1"}) {
+    auto with = base;
+    with.emplace_back("LARP_PIPELINE_OOM_RETRY", value);
+    CHECK(!mf::detail::affects_blobs("LARP_PIPELINE_OOM_RETRY"));
+    CHECK(mf::detail::blob_env(with) == base);
+  }
+  auto near_name = base;
+  near_name.emplace_back("LARP_PIPELINE_OOM_RETRY_EXTRA", "1");
+  CHECK(mf::detail::affects_blobs("LARP_PIPELINE_OOM_RETRY_EXTRA"));
+  CHECK(mf::detail::blob_env(near_name) != base);
+}

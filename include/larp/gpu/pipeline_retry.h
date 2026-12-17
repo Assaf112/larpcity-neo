@@ -1,11 +1,27 @@
 #pragma once
 
 #include <atomic>
+#include <optional>
+#include <string_view>
 #include <utility>
 
 #include "larp/core/base.h"
 
 namespace larp::gpu::pipeline::retry {
+
+// Retrying is opt-in because this path can run on a synchronous caller. With
+// the platform's 250 ms wait, the shared 20-poll budget can add up to 5 s,
+// plus driver time. Set LARP_PIPELINE_OOM_RETRY=1 to enable it.
+[[nodiscard]] inline bool enabled(std::optional<std::string_view> value) noexcept {
+  if (!value) return false;
+  while (!value->empty() && (value->front() == ' ' || value->front() == '\t' || value->front() == '\r' ||
+                             value->front() == '\n'))
+    value->remove_prefix(1);
+  while (!value->empty() && (value->back() == ' ' || value->back() == '\t' || value->back() == '\r' ||
+                             value->back() == '\n'))
+    value->remove_suffix(1);
+  return *value == "1";
+}
 
 // A run-wide cap keeps repeated driver refusals from creating an unbounded
 // queue of work. The count records admitted pipelines, including retries that

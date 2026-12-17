@@ -2070,6 +2070,14 @@ TEST(gpu_pipeline_created_later_saves_preserve_other_writers_and_retry_contentio
 
 // ---- pipeline/make.rs ----
 
+TEST(gpu_pipeline_oom_retry_is_opt_in_for_synchronous_callers) {
+  CHECK(!pl::retry::enabled(std::nullopt));
+  CHECK(!pl::retry::enabled("0"));
+  CHECK(!pl::retry::enabled(" 0 \r\n"));
+  CHECK(pl::retry::enabled("1"));
+  CHECK(!pl::retry::enabled("true"));
+}
+
 TEST(gpu_pipeline_oom_retry_retries_live_device_after_room_and_obeys_admission_cap) {
   using pl::retry::Admissions;
   Admissions admission(1);

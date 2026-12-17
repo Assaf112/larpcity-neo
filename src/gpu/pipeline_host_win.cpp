@@ -113,15 +113,7 @@ namespace {
 bool pipeline_oom_retry_enabled() {
   static const bool enabled = [] {
     const auto value = detail::env("LARP_PIPELINE_OOM_RETRY");
-    if (!value) return true;
-    std::string_view setting = *value;
-    while (!setting.empty() && (setting.front() == ' ' || setting.front() == '\t' || setting.front() == '\r' ||
-                                setting.front() == '\n'))
-      setting.remove_prefix(1);
-    while (!setting.empty() && (setting.back() == ' ' || setting.back() == '\t' || setting.back() == '\r' ||
-                                setting.back() == '\n'))
-      setting.remove_suffix(1);
-    return setting != "0";
+    return retry::enabled(value ? std::optional<std::string_view>(*value) : std::nullopt);
   }();
   return enabled;
 }

@@ -323,7 +323,7 @@ TEST(relocate_dir64_slot_straddling_the_image_end_refuses_the_layout) {
   CHECK(layout_refused(bytes));
 }
 
-TEST(relocate_odd_sized_relocation_block_is_not_walked) {
+TEST(relocate_odd_sized_relocation_block_refuses_the_layout) {
   std::vector<u8> bytes(0x2000, 0);
   const usize optional = headers(bytes, 0x2000);
   const usize d = optional + kDirectories + 8 * 5;
@@ -332,7 +332,7 @@ TEST(relocate_odd_sized_relocation_block_is_not_walked) {
   put<u32>(bytes, 0x1000, 0x1000);
   put<u32>(bytes, 0x1004, 9);
   put<u16>(bytes, 0x1008, 0xAFFC);
-  CHECK(layout_ok(bytes));
+  CHECK(layout_refused(bytes));
 }
 
 TEST(relocate_exception_entries_past_the_image_are_dropped_valid_ones_kept) {

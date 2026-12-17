@@ -96,7 +96,8 @@ bool layout(uptr base, Layout& l) noexcept {
     u32 page, block32;
     if (!u32_at(at, page) || !u32_at(at + 4, block32)) return false;
     const usize block = block32;
-    if (block < 8 || (block & 1) != 0 || at + block > end) break;  // a block may not run past the directory
+    if ((block & 1) != 0) return false;
+    if (block < 8 || at + block > end) break;  // a block may not run past the directory
     for (usize e = at + 8; e < at + block; e += 2) {
       u16 entry;
       if (!u16_at(e, entry)) return false;

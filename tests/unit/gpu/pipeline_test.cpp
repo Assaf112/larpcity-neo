@@ -3033,6 +3033,29 @@ TEST(gpu_pipeline_hot_list_ages_and_drops_zero_entries) {
   drop_scratch();
 }
 
+TEST(gpu_pipeline_hot_list_lock_timeout_keeps_pending_and_writes_once) {
+  const std::string key(32, 'a');
+  const Path dir = scratch("hot-lock-timeout");
+  const auto catalog = cr::detail::make_catalog();
+  cr::detail::note_hot_in(*catalog, key, 900, 1);
+  const HANDLE held = CreateFileW((dir / L"hot-pipelines.txt.lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  REQUIRE(held != INVALID_HANDLE_VALUE);
+  const ULONGLONG started = GetTickCount64();
+  const auto failed = cr::detail::save_in(*catalog, dir);
+  const ULONGLONG elapsed = GetTickCount64() - started;
+  CHECK(failed.has_value() && !failed->has_value());
+  CHECK(elapsed < 3000);
+  CHECK(cr::detail::read_hot(dir).empty());
+  CloseHandle(held);
+  const auto saved = cr::detail::save_in(*catalog, dir);
+  REQUIRE(saved.has_value() && saved->has_value());
+  const auto loaded = cr::detail::read_hot(dir);
+  REQUIRE(loaded.size() == 1);
+  CHECK((loaded[0] == cr::HotEntry{key, 900, 1}));
+  drop_scratch();
+}
+
 TEST(gpu_pipeline_hot_list_queue_priority_and_switch) {
   using namespace pl::make;
   namespace d = pl::make::detail;

@@ -72,14 +72,20 @@ struct File {
 // Serializes the hot-list read/merge/replace across game processes sharing the
 // same pipeline directory. The handle releases the lock if its process exits.
 struct ExclusiveFile {
+  static constexpr ULONGLONG kLockRetryDeadlineMs = 100;
   HANDLE handle = INVALID_HANDLE_VALUE;
   explicit ExclusiveFile(const Path& path) {
+    const ULONGLONG started = GetTickCount64();
     for (;;) {
       handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                            FILE_ATTRIBUTE_HIDDEN, nullptr);
       if (handle != INVALID_HANDLE_VALUE) return;
       const DWORD why = GetLastError();
       if (why != ERROR_SHARING_VIOLATION && why != ERROR_LOCK_VIOLATION) return;
+      if (GetTickCount64() - started >= kLockRetryDeadlineMs) {
+        SetLastError(why);
+        return;
+      }
       Sleep(1);
     }
   }

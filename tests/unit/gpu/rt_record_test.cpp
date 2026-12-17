@@ -349,7 +349,7 @@ TEST(gpu_rt_record_quantised_positions_are_never_updated) {
   rt::with_map([&](std::optional<rt::Map>& m) { map_saved.swap(m); });
   rt::JobCalls j;
   j.list4 = [](const ls::HostList*) -> void* { return &g_said; };
-  j.barriers = [](void*, std::span<const rt::Barrier>) {};
+  j.barriers = [](void*, std::span<const rt::Barrier>) { g_said += 'b'; };
   rt::set_job_calls(j);
   static std::vector<std::pair<u32, u64>> seen;
   rt::RecordCalls r;

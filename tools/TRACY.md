@@ -40,8 +40,10 @@ cmake --build /tmp/tracy-tools/csvexport -j4
 ```
 
 `tracy-capture` connects to the client's localhost port 8086. Because the
-client is built `TRACY_ON_DEMAND`, it costs little and sends nothing until a
-capture connects; start the capture while the game is flying (or just before):
+client is built `TRACY_ON_DEMAND`, it does not collect or send profiling data
+until a capture connects, though it still sends UDP discovery broadcasts on
+port 8086 while running. Start the capture while the game is flying (or just
+before):
 
 ```sh
 /tmp/tracy-tools/capture/tracy-capture -o run.tracy -a 127.0.0.1 -s 60

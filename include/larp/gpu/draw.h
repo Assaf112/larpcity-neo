@@ -840,6 +840,9 @@ struct Scratch {
   std::vector<u32> words;
   std::vector<Placed> starts;
   std::vector<u32> selected;
+  // Per-table descriptor classifications and the twin kinds in table_lists.
+  std::vector<std::pair<u32, ViewKind>> viewed;
+  std::vector<std::optional<ViewKind>> kinds;
   void clear();
 };
 
@@ -900,6 +903,9 @@ template <class F>
 // Brings a root shader resource view at `address` in `copy` up to date for
 // a draw (`size` from the engine's setter: that many bytes, exactly).
 void refresh_root_srv(const HostList* list, const ShadowRef& copy, u64 address, u64 size, u64 len);
+// Binds host address `gpu` as the root CBV at `param`, or with none the
+// buffer of zeros. False if there is nothing to bind.
+bool root_cbv_at(Sent& sent, const HostList* list, std::optional<u64> gpu, u32 param, bool compute);
 // Binds host address `gpu` as the root SRV at `param`, or with none the
 // buffer of zeros. False if there is nothing to bind.
 bool root_srv_at(Sent& sent, const HostList* list, std::optional<u64> gpu, u32 param, bool compute);

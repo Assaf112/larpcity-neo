@@ -57,6 +57,13 @@ void wrapped(std::string& out, std::string_view name, i64 v) {
   num(out, v);
   out += ')';
 }
+// A D3D12 enum: the windows crate's newtype holds an i32. MSVC gives an unfixed enum int, GCC unsigned int when
+// no enumerator is negative, so the value goes through i32 (D3D12_BLEND(-1), not D3D12_BLEND(4294967295)).
+template <class E>
+  requires std::is_enum_v<E>
+void wrapped(std::string& out, std::string_view name, E v) {
+  wrapped(out, name, i64{static_cast<i32>(v)});
+}
 void boolean(std::string& out, BOOL v) { wrapped(out, "BOOL", v); }
 
 void target_blend(std::string& out, const D3D12_RENDER_TARGET_BLEND_DESC& t) {

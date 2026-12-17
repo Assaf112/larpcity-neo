@@ -356,8 +356,6 @@ using Packs = std::span<const std::pair<u8, std::optional<u8>>>;
 // The free functions after `impl Lower` (lower.rs 15166 on).
 [[nodiscard]] std::optional<u8> interp_mode(io::Barycentric kind);
 [[nodiscard]] bool operand_has_reg(const gfx10::Operand& op, ir::Reg r);
-[[nodiscard]] bool is_type_neutral_passthrough(const ir::Inst& u, std::span<const ir::Reg> regs);
-[[nodiscard]] bool is_int_only_consumer(const ir::Inst& u, std::span<const ir::Reg> regs);
 
 // The largest exponent field Lower::rcp_rounded corrects: above it the reciprocal is
 // near or below the smallest normal, where a host that flushes denormals may return zero.

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <format>
 #include <mutex>
+#include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -154,6 +155,18 @@ std::optional<T> parse_whole(std::string_view text, int base) noexcept {
   return value;
 }
 
+// A manifest's TitleId as hex: whitespace anywhere in it dropped and an
+// optional `0x` prefix stripped (`0x0000 1234`), then the digits as a u32.
+std::optional<u32> parse_title_id(std::string_view text) noexcept {
+  std::string digits;
+  for (const char c : text) {
+    if (c != ' ' && (c < '\t' || c > '\r')) digits += c;
+  }
+  std::string_view body = digits;
+  if (body.starts_with("0x") || body.starts_with("0X")) body.remove_prefix(2);
+  return parse_whole<u32>(body, 16);
+}
+
 // Rust's `Path::with_file_name`: the last component replaced by `name`,
 // joined as Rust's `push` joins (the host's separator, whichever one stood
 // before the replaced component).
@@ -266,11 +279,14 @@ Title Title::from_manifest(std::string_view text) {
     return std::nullopt;
   };
   Title out;
-  if (const auto v = get("Game/TitleId")) out.id = parse_whole<u32>(*v, 16).value_or(0);
+  if (const auto v = get("Game/TitleId")) out.id = parse_title_id(*v).value_or(0);
   if (const auto v = get("Game/StoreId")) out.store_id = std::string(*v);
   u64 storage_mb = 0;
   if (const auto v = get("Game/PersistentLocalStorage/SizeMB")) storage_mb = parse_whole<u64>(*v, 10).value_or(0);
-  out.storage_bytes = storage_mb << 20;
+  // Saturating: `SizeMB << 20` wraps in u64 once SizeMB >= 2^44 (2^44 wraps to
+  // 0). An overflowing manifest gets the largest MiB-aligned value.
+  constexpr u64 kMaxStorageMb = ~u64{0} >> 20;
+  out.storage_bytes = storage_mb > kMaxStorageMb ? kMaxStorageMb << 20 : storage_mb << 20;
   return out;
 }
 

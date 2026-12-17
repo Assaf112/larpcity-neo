@@ -361,7 +361,7 @@ bool record_jobs(const Ready& ready, const list::HostList* l, std::vector<Job> j
     u32 flags = job.flags;
     const bool update = (flags & 0x20) != 0;
     // (An update of other flags or geometry than the structure there was built with is made a full build.)
-    if (update && !(mapped && mapped->updatable)) {
+    if (update && (!(mapped && mapped->updatable) || !job.positions.empty())) {
       add(kCUpdateWithout);
       flags &= ~u32{0x20};
     }

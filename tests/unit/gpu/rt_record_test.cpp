@@ -342,6 +342,64 @@ TEST(gpu_rt_record_updates_of_another_shape_are_built_in_full) {
   rt::set_job_calls(jobs_saved);
 }
 
+TEST(gpu_rt_record_quantised_positions_are_never_updated) {
+  const rt::JobCalls jobs_saved = rt::job_calls();
+  const rt::RecordCalls record_saved = rt::record_calls();
+  std::optional<rt::Map> map_saved;
+  rt::with_map([&](std::optional<rt::Map>& m) { map_saved.swap(m); });
+  rt::JobCalls j;
+  j.list4 = [](const ls::HostList*) -> void* { return &g_said; };
+  j.barriers = [](void*, std::span<const rt::Barrier>) {};
+  rt::set_job_calls(j);
+  static std::vector<std::pair<u32, u64>> seen;
+  rt::RecordCalls r;
+  static u64 room;
+  room = 0x1000;
+  r.build_room = [](u64, const rt::HostRef&) { return room; };
+  r.buffer = [](u64, u32, const char*) { return res(9); };
+  r.gpu = [](const rt::HostRef&) { return u64{0x90000}; };
+  r.build = [](void*, const rt::BuildDesc& d, const rt::PostbuildDesc*) {
+    seen.emplace_back(static_cast<u32>(d.inputs.flags), d.source);
+    g_said += (d.inputs.flags & 0x20) != 0 ? 'U' : d.source == 0 ? 'B' : '?';
+  };
+  rt::set_record_calls(r);
+  const auto job = [](u64 dest, u32 flags, bool quantised) {
+    rt::Job b;
+    b.dest = dest;
+    b.flags = flags;
+    b.count = 1;
+    rt::GeometryDesc g;
+    g.vertex_format = 6;
+    g.vertex_count = 9;
+    g.index_format = 57;
+    g.index_count = 12;
+    b.geometries.push_back(g);
+    if (quantised) b.positions.push_back(rt::Positions{0, {0x1000, 0}, 9, 12});
+    b.info = {0x1000, 0x100, 0x80};
+    b.block = res(7);
+    b.scratch = std::pair<u64, u64>{0x100, 0x100};
+    return b;
+  };
+  const auto build_at = [&](usize at) {
+    CK(seen.size() == at + 1 && seen[at].first == 0x1 && seen[at].second == 0);
+  };
+  seen.clear();
+  CK(said_of({job(0x10000, 0x1, false)}) == "bBb");
+  build_at(0);
+  CK(said_of({job(0x10000, 0x21, true)}) == "bBb");
+  build_at(1);
+  seen.clear();
+  CK(said_of({job(0x20000, 0x1, true)}) == "bBb");
+  build_at(0);
+  CK(said_of({job(0x20000, 0x21, true)}) == "bBb");
+  build_at(1);
+  CK(said_of({job(0x20000, 0x21, true)}) == "bBb");
+  build_at(2);
+  rt::with_map([&](std::optional<rt::Map>& m) { map_saved.swap(m); });
+  rt::set_record_calls(record_saved);
+  rt::set_job_calls(jobs_saved);
+}
+
 TEST(gpu_rt_record_install_fills_its_entries) {
   const rt::JobCalls saved_jobs = rt::job_calls();
   const rt::PoolCalls saved_pool = rt::pool_calls();

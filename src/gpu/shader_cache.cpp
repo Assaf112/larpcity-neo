@@ -78,6 +78,7 @@ struct Translate final : larp::pipeline::Converter {
   std::string_view name;
   mutable std::atomic<bool> ran{false};
   mutable std::string error;
+  mutable std::optional<HostShader> converted;
   explicit Translate(std::string_view id) : name(id) {}
   std::string_view id() const noexcept override { return name; }
   u32 version() const noexcept override { return kVersion; }
@@ -89,7 +90,8 @@ struct Translate final : larp::pipeline::Converter {
       return err(Errc::Unsupported);
     }
     LARP_ZONE("shader cache: encode");
-    return detail::encode(*translated);
+    converted = std::move(*translated);
+    return detail::encode(*converted);
   }
 };
 
@@ -126,7 +128,8 @@ std::optional<Translation> packed(Store& store, const Translate& converter, std:
     std::shared_ptr<pso_pack::SingleFlight::Slot> slot;
     Blob record;
     ~Leader() { flights.finish(index, slot, std::move(record)); }
-  } leader{store.flights, index, ticket.slot, store.pack->read(index).blob};
+  } leader{store.flights, index, ticket.slot, {}};
+  leader.record = store.pack->read(index).blob;
   if (auto shader = unpack(leader.record, key)) return hit(std::move(*shader));
 
   const auto path = store.files.path_for(key);
@@ -174,6 +177,11 @@ Translation cached(Store& store, std::string_view id, const std::array<u8, 32>& 
   for (int tries = 0; tries < 2; ++tries) {
     const auto path = cache.get_or_convert(converter, input);
     if (!path) {
+      if (converter.converted) {
+        g_misses.fetch_add(1, std::memory_order_relaxed);
+        LARP_LOG(Warn, "gpu", "shader cache: could not persist translation", log_arg("error", path.error().hr));
+        return std::move(*converter.converted);
+      }
       // (the Rust's `{e:#}`: the converter and its version, then the cause)
       if (!converter.error.empty())
         return std::unexpected("converter " + std::string(id) + " v" + std::to_string(kVersion) + ": " +

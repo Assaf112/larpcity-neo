@@ -480,6 +480,16 @@ TEST(gpu_shader_cache_pack_preserves_loose_entries_and_recovers_damage) {
   REQUIRE(sc::host_shader(fresh));
   CHECK(g_translations == 5);
   sc::detail::reset();
+  // Make both the archive and all loose entry directories unwritable, even as administrator.
+  std::filesystem::remove_all(root, ec);
+  REQUIRE(!ec);
+  sc::detail::open_cache(root, false);
+  std::filesystem::remove_all(root, ec);
+  REQUIRE(!ec);
+  REQUIRE(std::ofstream(root).good());
+  REQUIRE(sc::host_shader(fresh));
+  CHECK(g_translations == 6);
+  sc::detail::reset();
   std::filesystem::remove_all(root, ec);
   CHECK(!ec);
 }

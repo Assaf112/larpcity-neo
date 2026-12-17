@@ -107,9 +107,14 @@ else()
   add_compile_options(-Wall -Wextra -Werror "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>")
 endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-  # GCC (16.2 or later): the MinGW-w64 cross-build (cmake/Toolchain-mingw-gcc.cmake).
-  if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16.2)
-    message(FATAL_ERROR "GCC ${CMAKE_CXX_COMPILER_VERSION}: GCC 16.2 or later is needed")
+  # GCC (15 or later): the MinGW-w64 cross-build (cmake/Toolchain-mingw-gcc.cmake) and the Linux build. 14 lacks
+  # std::format's debug specifier ({:?}). The Linux build is tested with 15 and 16; the cross-build with 16 only.
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+    message(FATAL_ERROR "GCC ${CMAKE_CXX_COMPILER_VERSION}: GCC 15 or later is needed")
+  endif()
+  # GCC before 16 warns falsely inside libstdc++'s inlined allocators (std::vector, std::string) at -O2 (seen with 14).
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wno-free-nonheap-object;-Wno-stringop-overflow>")
   endif()
   # -fno-strict-aliasing and -ffp-contract=off as design/ARCHITECTURE.md §1.2 sets them (bit-exact floats against
   # the Rust); off the warnings GCC has and MSVC/clang do not (MSVC pragmas, false positives in libstdc++,

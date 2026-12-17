@@ -152,6 +152,8 @@ bool hold_place(const HostRef& buffer, ownedslab::Placed placed) {
 struct DirectPool {
   std::mutex lock;
   std::weak_ptr<void> current;
+  // Bound pinned backings to 128 MiB per class, including COM-only descriptor references.
+  std::array<std::weak_ptr<void>, 32> backings;
   u64 next = 0;
 };
 DirectPool g_uploaded, g_taken;
@@ -166,18 +168,33 @@ ShadowRef direct_copy(DirectPool& pool, u64 start, u64 len) {
   const u64 capacity = (len + align - 1) / align * align;
   HostRef resource;
   u64 at = 0;
+  std::shared_ptr<void> ticket;
+  std::weak_ptr<void>* slot = nullptr;
   {
     std::lock_guard lock(pool.lock);
     if (pool.next <= slab - capacity) resource = pool.current.lock();
     if (resource) {
       at = pool.next;
       pool.next += capacity;
+    } else {
+      for (auto& weak : pool.backings) {
+        if (!weak.expired()) continue;
+        ticket = std::make_shared<u8>(0);
+        weak = ticket;
+        slot = &weak;
+        break;
+      }
+      if (!slot) return {};
     }
   }
   if (!resource) {
     if (!may_place(slab)) return {};
     auto made = h.card_mapped_buffer(slab);
     if (!made.buffer || !made.data || !gpu_of(made.buffer)) return {};
+    if (h.slab_hold && !com::ComHold<HostRef>::hold(ticket, [&](void* unknown) {
+          return h.slab_hold(made.buffer, unknown);
+        }))
+      return {};
     std::memset(made.data, 0, static_cast<usize>(slab));
 #if defined(_M_X64) || defined(__x86_64__)
     _mm_sfence();
@@ -191,6 +208,7 @@ ShadowRef direct_copy(DirectPool& pool, u64 start, u64 len) {
       pool.next += capacity;
     } else {
       resource = std::move(made.buffer);
+      if (!h.slab_hold) *slot = resource;
       pool.current = resource;
       pool.next = capacity;
     }

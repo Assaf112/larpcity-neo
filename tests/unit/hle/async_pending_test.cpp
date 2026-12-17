@@ -135,9 +135,10 @@ TEST(xasync_cleanup_waits_for_a_cancel_callback_in_flight) {
   auto* context = new CancelContext{&state};
   REQUIRE(xasync::XAsyncBegin(&block, context, &identity, nullptr, &cancel_provider) == xgameruntime::kOk);
   std::thread canceler([&] { xasync::XAsyncCancel(&block); });
+  bool entered = false;
   {
     std::unique_lock guard(state.lock);
-    REQUIRE(state.cv.wait_for(guard, std::chrono::seconds(5), [&] { return state.entered; }));
+    entered = state.cv.wait_for(guard, std::chrono::seconds(5), [&] { return state.entered; });
   }
   xasync::XAsyncComplete(&block, xgameruntime::kOk, 0);
   {
@@ -146,6 +147,7 @@ TEST(xasync_cleanup_waits_for_a_cancel_callback_in_flight) {
   }
   state.cv.notify_all();
   canceler.join();
+  REQUIRE(entered);
   CHECK(!state.cleaned_during_cancel);
   CHECK(state.cleaned);
   CHECK(xasync::XAsyncGetStatus(&block, false) == xgameruntime::kOk);

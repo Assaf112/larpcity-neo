@@ -510,7 +510,12 @@ Result<void> parse_exports(ImageInfo& info, View file, Arena& arena) noexcept {
     e.address = field<u32>(addresses, 4ULL * i);
     // target_from_address: an address inside the export data is a forwarder.
     const u64 fo = static_cast<u32>(e.address - d.rva);
-    if (fo >= data.size()) continue;  // ExportTarget::Address
+    if (fo >= data.size()) {  // ExportTarget::Address
+      // larp: an export address is an RVA into the image, so a target at or
+      // past SizeOfImage cannot be real. An address of 0 is an unused slot.
+      if (e.address >= info.size_of_image) return err(Errc::Malformed);  // "export #{} address ... is outside the image"
+      continue;
+    }
     const auto fwd = str_at(data, fo);
     if (!fwd) return err(Errc::Malformed);  // "Invalid PE forwarded export address"
     usize dot = fwd->size();

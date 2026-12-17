@@ -114,6 +114,8 @@ constexpr auto kNeoRuntimeNames = std::to_array<std::string_view>({
     "LARP_OPT_RECORD_PRIORITY",
     "LARP_OPT_COPY_BATCH",
     "LARP_OPT_COPY_FEEDER",
+    // The reverb multiply-add path changes audio math, not a PSO description.
+    "LARP_OPT_DSP_FMA",
     // The copy-volume diagnostic changes only what the meter logs.
     "LARP_COPY_SAME",
     "LARP_COPY_SAME_EVERY",

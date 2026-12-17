@@ -342,3 +342,36 @@ TEST(draw_tables_twin_kind_uses_slot_index) {
     ++converted;
   }
 }
+
+// Two descriptor classes can name the same slot. The table index records
+// the last class, but twin classification has always used the first one.
+TEST(draw_tables_twin_kind_keeps_first_class_for_a_repeated_slot) {
+  struct Tables : Fake {
+    std::vector<Twin> half_twins(const H&, u64, std::span<const u32>) { return {{0, 0, 0}}; }
+    bool stand(const dr::HostList*, const HH&, const H&, usize, bool, u64, u32, const dr::Described&,
+               const dr::Counts&, const dr::Reads&, dr::Built& built) {
+      built.words = {42};
+      built.entries = {dr::kTableSrv << dr::kTableClassShift, dr::kTableUav << dr::kTableClassShift};
+      built.at = {2};
+      built.repeated_slots = true;
+      built.count = 1;
+      built.chunk = 0x10;
+      built.made = true;
+      return true;
+    }
+    std::optional<dr::ViewKind> seen;
+    std::optional<u32> twin_entry(const dr::HostList*, const HH&, usize, int, int, dr::ViewKind kind) {
+      seen = kind;
+      return 1;
+    }
+  } f;
+  dr::State st;
+  bound(st);
+  gpu::pipeline::Plan plan;
+  auto& table = plan.tables.emplace_back();
+  table.named = {shader::ResourceType::Srv};
+  table.half_dwords = {0};
+  std::vector<std::pair<u8, u32>> made;
+  REQUIRE(dr::table_lists_by(f, st, nullptr, false, plan, false, made).has_value());
+  CHECK(f.seen == dr::ViewKind::Srv);
+}

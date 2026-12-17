@@ -477,3 +477,33 @@ TEST(draw_lists_snapshot_carry_stops_at_recording_boundaries) {
   ++s.now.moved;
   rebuild();
 }
+
+TEST(draw_lists_repeated_slot_is_tracked_until_reuse) {
+  struct Repeated : Fake {
+    std::optional<u32> entries(const dr::Described&, std::vector<u32>& out) {
+      out.push_back(0);
+      out.push_back(dr::kTableUav << dr::kTableClassShift);
+      return 1;
+    }
+  } f;
+  dr::Built built;
+  dr::StandAt s;
+  s.part = 1;
+  s.list = 2;
+  s.live = 3;
+  s.heap_key = 4;
+  s.table = 0;
+  s.described = dr::Described{dr::Described::Kind::Transient, 9};
+  s.in_heap = 8;
+  s.title_null = 0x3ff;
+  const std::array<std::optional<shader::ResourceType>, 1> named{shader::ResourceType::Srv};
+  const std::array<u64, 1> bits{1};
+  const dr::Reads reads{named, bits, {}};
+  REQUIRE(dr::stand_by(f, s, reads, built));
+  CK(built.repeated_slots && built.at[0] == 2);
+  built.reuse();
+  CK(!built.repeated_slots);
+  Fake distinct;
+  REQUIRE(dr::stand_by(distinct, s, reads, built));
+  CK(!built.repeated_slots);
+}

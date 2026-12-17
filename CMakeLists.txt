@@ -242,6 +242,34 @@ target_sources(larp_gpu PRIVATE src/gpu/shader_cache.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/pipeline_make_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/pipeline_samplers_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/pipeline_manifest_win.cpp>)
+# pipeline::manifest::description_sources(): the GPU sources that turn a title pipeline into a host pipeline
+# description, root signature and blob name, embedded for the warm manifest's identity.
+set(LARP_PIPELINE_DESC_SOURCES
+  include/larp/gpu/formats.h
+  include/larp/gpu/host_shader.h
+  include/larp/gpu/mesh_pair.h
+  include/larp/gpu/pipeline.h
+  include/larp/gpu/pipeline_parts.h
+  include/larp/gpu/pipeline_state.h
+  include/larp/gpu/root.h
+  src/gpu/formats.cpp
+  src/gpu/pipeline_blobs_win.cpp
+  src/gpu/pipeline_host_win.cpp
+  src/gpu/pipeline_samplers_win.cpp
+  src/gpu/pipeline_state_win.cpp
+  src/gpu/pipeline_translate_win.cpp
+  src/gpu/root_win.cpp)
+list(SORT LARP_PIPELINE_DESC_SOURCES)
+list(JOIN LARP_PIPELINE_DESC_SOURCES "\n" LARP_PIPELINE_DESC_SOURCE_LINES)
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.txt
+  CONTENT "${LARP_PIPELINE_DESC_SOURCE_LINES}\n" @ONLY)
+list(TRANSFORM LARP_PIPELINE_DESC_SOURCES PREPEND ${PROJECT_SOURCE_DIR}/ OUTPUT_VARIABLE LARP_PIPELINE_DESC_SOURCE_PATHS)
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.cpp
+  COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DLIST=${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.txt
+          -DOUT=${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.cpp -P ${PROJECT_SOURCE_DIR}/cmake/PipelineSources.cmake
+  DEPENDS ${LARP_PIPELINE_DESC_SOURCE_PATHS} ${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.txt
+          ${PROJECT_SOURCE_DIR}/cmake/PipelineSources.cmake)
+target_sources(larp_gpu PRIVATE ${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.cpp)
 target_link_libraries(larp_gpu PUBLIC larp_shader larp_pipeline)
 # The leaves the release added and what is ported after them (design/PROGRESS.md rows 17t on).
 target_sources(larp_gpu PRIVATE src/gpu/output_mode.cpp src/gpu/dof.cpp src/gpu/submitzones.cpp

@@ -51,6 +51,21 @@ TEST(deflate_zlib_exact_requires_the_whole_stream_and_exact_output) {
   CHECK(!deflate::zlib_inflate_exact(bad_checksum, out, 3));
 }
 
+TEST(deflate_accepts_empty_output_without_null_pointer_arithmetic) {
+  const auto raw = inf({0x03, 0x00}, 0);
+  REQUIRE(raw.has_value());
+  CHECK(raw->empty());
+
+  const std::array<u8, 8> stream = {0x78, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01};
+  std::span<u8> out{};
+  const auto size = deflate::zlib_inflate(stream, out);
+  REQUIRE(size.has_value());
+  CHECK(*size == 0);
+  const auto exact_size = deflate::zlib_inflate_exact(stream, out, 0);
+  REQUIRE(exact_size.has_value());
+  CHECK(*exact_size == 0);
+}
+
 TEST(sgd5_finds_records_by_marker) {
   std::vector<u8> f = {'S', 'G', 'D', '5', 5, 'P', 'S', '_', 'x', 0, 0x32};
   const u8 tail[] = {14, 0, 0, 0, 0xE7, 0xDC, 0x0D, 0x00, 14, 0, 0, 0, 0, 0, 0, 0, 0x03, 0x00};

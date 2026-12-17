@@ -274,7 +274,7 @@ Shadow::~Shadow() {
 }
 
 u64 Shadow::room(u64 address) const noexcept {
-  const u64 width = owned_memory ? lines64(len) : len;
+  const u64 width = slice_bytes ? slice_bytes : owned_memory ? lines64(len) : len;
   return start + width > address ? start + width - address : 0;
 }
 
@@ -323,6 +323,7 @@ void Shadow::refresh_exact(const ShadowRef& self, void* list, u64 address, u64 l
 
 std::pair<u64, u32> Shadow::host_shape() {
   std::call_once(shape_once_, [this] { shape_ = g_hooks.shape ? g_hooks.shape(buffer) : std::pair<u64, u32>{0, 0}; });
+  if (slice_bytes) return {std::min(shape_.first, slice_at + slice_bytes), shape_.second};
   return shape_;
 }
 

@@ -25,6 +25,7 @@
 #include "larp/gpu/perf_flags.h"
 #include "larp/gpu/poolheap.h"
 #include "larp/gpu/regions.h"
+#include "perf_flags_host.h"
 
 namespace larp::gpu::shadow {
 
@@ -141,6 +142,58 @@ bool hold_place(const HostRef& buffer, ownedslab::Placed placed) {
 }
 
 // The copy of memory the GPU owns.
+// larp-more-better af6892c directslab.rs, derived from CuddlyBlanket's larp-frontier.
+// Descriptors can outlive a Shadow. Never recycle ranges within a resource: the
+// last list, descriptor or shadow drops the backing resource by normal COM lifetime.
+struct DirectPool {
+  std::mutex lock;
+  std::weak_ptr<void> current;
+  u64 next = 0;
+};
+DirectPool g_uploaded, g_taken;
+
+ShadowRef direct_copy(DirectPool& pool, u64 start, u64 len) {
+  constexpr u64 slab = 4ull << 20;
+  constexpr u64 align = 1536;  // 512-byte footprints, 256-byte CBVs and 12-byte typed elements.
+  const auto& h = g_hooks;
+  if (!len || len > (48u << 10) || !h.direct_slab || !h.direct_slab() || !h.card_mapped_buffer ||
+      !h.card_ready || !h.card_ready() || !h.gpu_address || regions::pool_range_of(start))
+    return {};
+  const u64 capacity = (len + align - 1) / align * align;
+  HostRef resource;
+  u64 at = 0;
+  {
+    std::lock_guard lock(pool.lock);
+    if (pool.next <= slab - capacity) resource = pool.current.lock();
+    if (resource) {
+      at = pool.next;
+      pool.next += capacity;
+    }
+  }
+  if (!resource) {
+    if (!may_place(slab)) return {};
+    auto made = h.card_mapped_buffer(slab);
+    if (!made.buffer || !made.data || !gpu_of(made.buffer)) return {};
+    std::memset(made.data, 0, static_cast<usize>(slab));
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    std::lock_guard lock(pool.lock);
+    if (pool.next <= slab - capacity) resource = pool.current.lock();
+    if (resource) {
+      at = pool.next;
+      pool.next += capacity;
+    } else {
+      resource = std::move(made.buffer);
+      pool.current = resource;
+      pool.next = capacity;
+    }
+  }
+  const u64 gpu = gpu_of(resource) + at;
+  auto s = Shadow::make(std::move(resource), nullptr, gpu, start, len);
+  s->slice_at = at;
+  s->slice_bytes = capacity;
+  return s;
+}
+
 ShadowRef owned_copy(u64 start, u64 len, bool window) {
   const u64 size = lines64(len);
   auto& h = g_hooks;
@@ -163,7 +216,11 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
     }
     let_go(heap);
   }
-  if (!buffer && h.slab_place) {
+  const bool taken = !window && h.in_taken && h.in_taken(static_cast<usize>(start), static_cast<usize>(len));
+  auto readback = taken && h.readback_of ? h.readback_of(static_cast<usize>(start), static_cast<usize>(len)) : nullptr;
+  ShadowRef s;
+  if (!buffer && taken && !readback) s = direct_copy(g_taken, start, len);
+  if (!s && !buffer && h.slab_place) {
     ownedslab::Placed placed;
     if (h.slab_place(size, &heap, &offset, &placed)) {
       if (h.owned_title_buffer) {
@@ -175,18 +232,20 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
       let_go(heap);
     }
   }
-  if (!buffer) {
+  if (!s && !buffer) {
     if (!h.owned_title_buffer) return nullptr;
     buffer = h.owned_title_buffer(size, nullptr, 0);
     if (!buffer) return nullptr;
   }
-  name(buffer, std::format("title memory {}+{}, the GPU's", hex(start), hex(len)));
-  const u64 gpu = gpu_of(buffer);
-  ShadowRef s = Shadow::make(std::move(buffer), nullptr, gpu, start, len);
+  if (!s) {
+    name(buffer, std::format("title memory {}+{}, the GPU's", hex(start), hex(len)));
+    const u64 gpu = gpu_of(buffer);
+    s = Shadow::make(std::move(buffer), nullptr, gpu, start, len);
+  }
   s->watched.store(kNotWatched, kRelaxed);
   s->window = window;
   s->owned_memory = true;
-  s->taken = !window && h.in_taken && h.in_taken(static_cast<usize>(start), static_cast<usize>(len));
+  s->taken = taken;
   auto& c = counters();
   c.owned_live[0].fetch_add(1, kRelaxed);
   c.owned_live[1].fetch_add(size, kRelaxed);
@@ -194,7 +253,7 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
   if (s->taken) {
     c.taken_live[0].fetch_add(1, kRelaxed);
     c.taken_live[1].fetch_add(size, kRelaxed);
-    if (h.readback_of) s->readback_object = h.readback_of(static_cast<usize>(start), static_cast<usize>(len));
+    s->readback_object = std::move(readback);
     s->readback = s->readback_object != nullptr;
   }
   return s;
@@ -231,11 +290,17 @@ ShadowRef uploaded_copy(const bufobj::ObjectRef& object, bool* placed = nullptr)
     buffer = g_hooks.card_heap_buffer(size);
     *placed = buffer != nullptr;
   }
-  if (!buffer) buffer = g_hooks.uav_buffer(size);
-  if (!buffer) return nullptr;
-  name(buffer, std::format("buffer object {}+{}, uploaded", hex(start), hex(len)));
-  const u64 gpu = gpu_of(buffer);
-  ShadowRef s = Shadow::make(std::move(buffer), nullptr, gpu, start, len);
+  ShadowRef s;
+  if (!buffer && len <= (48u << 10) && g_hooks.direct_slab && g_hooks.direct_slab() &&
+      (!g_hooks.readback_of || !g_hooks.readback_of(start, len)))
+    s = direct_copy(g_uploaded, start, len);
+  if (!s) {
+    if (!buffer) buffer = g_hooks.uav_buffer(size);
+    if (!buffer) return nullptr;
+    name(buffer, std::format("buffer object {}+{}, uploaded", hex(start), hex(len)));
+    const u64 gpu = gpu_of(buffer);
+    s = Shadow::make(std::move(buffer), nullptr, gpu, start, len);
+  }
   s->watched.store(kNotWatched, kRelaxed);
   s->owned_memory = true;
   s->uploaded = object;
@@ -272,7 +337,7 @@ void owned_upload_held(std::unique_lock<std::mutex> held, staging::Piece piece, 
   const bool same_on = !s->readback && perf_flags::copy_same();
   const usize dst = reinterpret_cast<usize>(s->buffer.get());
   const usize cls = static_cast<usize>(s->uploaded ? host::CopyClass::Object : host::CopyClass::Taken);
-  const bool watched = same_on && copy_same::watched(dst, 0);
+  const bool watched = same_on && copy_same::watched(dst, s->slice_at);
   const std::span<u8> up(piece.data, static_cast<usize>(len));
   std::span<u8> into = watched ? copy_same::scratch(static_cast<usize>(len)) : up;
   if (s->uploaded) {
@@ -298,12 +363,12 @@ void owned_upload_held(std::unique_lock<std::mutex> held, staging::Piece piece, 
   // the piece and let its arena be reused.
   const u64 hash = watched ? copy_same::hash_bytes(into) : 0;
   if (watched) std::memcpy(up.data(), into.data(), into.size());
-  g_sends.sends.push_back(OwnedSend{s, std::move(piece.buffer), piece.offset, len, piece.arena});
+  g_sends.sends.push_back(OwnedSend{s, std::move(piece.buffer), piece.offset, len, piece.arena, s->slice_at});
   g_owned_waiting.store(true, std::memory_order_release);
   held.unlock();
   if (same_on) {
     copy_same::count(cls, len);
-    if (watched) copy_same::record(dst, 0, len, cls, hash);
+    if (watched) copy_same::record(dst, s->slice_at, len, cls, hash);
   }
 }
 
@@ -546,7 +611,7 @@ ShadowRef lookup(u64 address, u64 len, u64 end) {
       if (old) stage_changed(key.first, entry->end);
       entry->shadow = copy;
       table.guard.unlock();
-      if (copy->uploaded && g_hooks.card_heap_buffer) {
+      if (copy->uploaded && !copy->slice_bytes && g_hooks.card_heap_buffer) {
         auto& storage = placed_upload ? g_upload_placed
                                      : (copy->len == lines64(copy->len) ? g_upload_fallback : g_upload_padded);
         storage.fetch_add(1, kRelaxed);
@@ -791,6 +856,10 @@ std::vector<std::pair<std::pair<u64, u64>, ShadowRef>> windows_alive() {
 
 void install() {
   LookupHooks h = g_hooks;
+  h.direct_slab = [] {
+    static const bool on = perf_flags::opted_in(perf_flags::host::environment("LARP_NEO_DIRECT_SLAB"));
+    return on;
+  };
   h.owned = [](usize at, usize len) { return regions::owned(at, len); };
   h.in_taken = [](usize at, usize len) { return regions::in_taken(at, len); };
   h.touches_taken = [](usize at, usize len) { return regions::touches_taken(at, len); };

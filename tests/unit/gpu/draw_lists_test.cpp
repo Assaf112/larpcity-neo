@@ -477,3 +477,95 @@ TEST(draw_lists_snapshot_carry_stops_at_recording_boundaries) {
   ++s.now.moved;
   rebuild();
 }
+
+namespace {
+
+// One SRV entry whose texture has bloom bit 1, and the list's texture writes (each its bloom bit). Writes in
+// `during_query` are published while texture_writes_bloom runs, after it sampled its range: an ordering the
+// recording thread can meet when another thread changes a texture's use.
+struct TexFake : Fake {
+  std::vector<u64> tex_bits;
+  std::vector<u64> during_query;
+  u32 resolves = 0, reads_done = 0;
+
+  std::optional<u32> entries(const dr::Described&, std::vector<u32>& out) {
+    out.push_back(0);
+    return 1;
+  }
+  std::optional<dr::Entry> list_entry(std::optional<u32>, u64, dr::ViewKind, bool,
+                                      std::optional<std::pair<dr::Own, u32>>) {
+    ++resolves;
+    dr::Entry e;
+    e.word = 0x100;
+    e.lasts = dr::Lasts::Textures;
+    e.tex_bloom = u64{1} << 1;
+    return e;
+  }
+  std::optional<dr::Lasts> read_entry(std::optional<u32>, u32, u64, dr::ViewKind) {
+    ++reads_done;
+    return dr::Lasts::Textures;
+  }
+  u64 texture_writes_now() const { return tex_bits.size(); }
+  u64 texture_writes_bloom(u64 from, u64 to) {
+    u64 mask = 0;
+    if (to - from > 64) {
+      mask = ~u64{0};
+    } else {
+      for (u64 i = from; i < to; ++i) mask |= tex_bits[i];
+    }
+    tex_bits.insert(tex_bits.end(), during_query.begin(), during_query.end());
+    during_query.clear();
+    return mask;
+  }
+};
+
+// Binds the table again: found standing, or (`carry`) after a new fill of the same layout.
+void bind_again(TexFake& f, const dr::StandAt& s, dr::Built& built, bool carry) {
+  if (carry) {
+    built.prior = built.made;
+    built.made = false;
+  }
+  REQUIRE(dr::stand_by(f, s, snapshot_reads, built));
+}
+
+}  // namespace
+
+// The cursor saved for the bloom query is the reading the query used: a write published after the range was
+// sampled is checked at the next bind, and the SRV it touches is read again.
+TEST(draw_lists_texture_cursor_keeps_a_write_published_during_the_query) {
+  for (const bool carry : {false, true}) {
+    TexFake f;
+    dr::Built built;
+    auto s = snapshot_table();
+    REQUIRE(dr::stand_by(f, s, snapshot_reads, built));
+    CK(f.resolves == 1 && f.reads_done == 0 && built.owed == 0 && built.tex_writes == 0);
+    // Write 0 touches bit 2, not the SRV's; write 1 (bit 1) lands while [0, 1) is checked.
+    f.tex_bits.push_back(u64{1} << 2);
+    f.during_query.push_back(u64{1} << 1);
+    s.now.textures = 1;
+    bind_again(f, s, built, carry);
+    CK(f.resolves == 1 && f.reads_done == 0 && built.tex_writes == 1 && f.tex_bits.size() == 2);
+    // The list's Seen notices write 1: the query covers [1, 2) and the SRV is read again.
+    s.now.textures = 2;
+    bind_again(f, s, built, carry);
+    CK(f.reads_done == 1 && built.tex_writes == 2);
+  }
+}
+
+// A bind where only the buffers moved checks no texture range, so it keeps the cursor: a texture write the
+// list's Seen has not counted yet is still checked once it does.
+TEST(draw_lists_texture_cursor_stays_when_only_buffers_moved) {
+  for (const bool carry : {false, true}) {
+    TexFake f;
+    dr::Built built;
+    auto s = snapshot_table();
+    REQUIRE(dr::stand_by(f, s, snapshot_reads, built));
+    f.tex_bits.push_back(u64{1} << 1);
+    s.now.buffers = 1;
+    bind_again(f, s, built, carry);
+    CK(f.reads_done == 0 && built.tex_writes == 0);
+    s.now.textures = 1;
+    bind_again(f, s, built, carry);
+    CK(f.reads_done == 1 && built.tex_writes == 1);
+  }
+}

@@ -259,7 +259,30 @@ template <class A>
     }
   };
   const Counts now = s.now;
+  // The list's texture-write count, read once before any entry is checked or resolved: the bloom query
+  // and the cursor saved in built.tex_writes use the same reading, and the cursor moves only over writes
+  // that were checked (or that entries resolved afterwards already see). A write published after the
+  // reading stays ahead of the cursor, so the next query covers it.
+  constexpr bool kTexCursor = requires { a.texture_writes_now(); };
+  const auto tex_reading = [&]() -> u64 {
+    if constexpr (kTexCursor) {
+      return a.texture_writes_now();
+    } else {
+      return 0;
+    }
+  };
+  // Whether the writes since built.tex_writes touch none of the list's textures, by the bloom; false
+  // where `a` cannot tell.
+  const auto tex_untouched = [&](u64 tex_now) {
+    if constexpr (requires { a.texture_writes_bloom(u64{}, u64{}); }) {
+      return (a.texture_writes_bloom(built.tex_writes, tex_now) & built.tex_bloom) == 0;
+    } else {
+      (void)tex_now;
+      return false;
+    }
+  };
   if (!stands) {
+    const u64 tex_now = tex_reading();
     const u64 layout = s.described.kind == Described::Kind::Transient ? s.described.value : 0;
     const bool prior = std::exchange(built.prior, false);
     bool from_before = prior && layout != 0 && built.layout == layout && built.part == s.part &&
@@ -294,14 +317,8 @@ template <class A>
       built.taken.assign(built.entries.size(), std::nullopt);
     }
     const bool buf_emptied = built.counts.buffers != now.buffers;
-    bool tex_emptied = built.counts.textures != now.textures;
-    if (tex_emptied) {
-      if constexpr (requires { a.texture_writes_now(); a.texture_writes_bloom(u64{}, u64{}); }) {
-        if ((a.texture_writes_bloom(built.tex_writes, a.texture_writes_now()) & built.tex_bloom) == 0) {
-          tex_emptied = false;
-        }
-      }
-    }
+    const bool tex_checked = built.counts.textures != now.textures;
+    const bool tex_emptied = tex_checked && !tex_untouched(tex_now);
     const bool opened = built.counts.objects != now.objects;
     bool changed = !from_before;
     u64 carried = 0;
@@ -380,7 +397,9 @@ template <class A>
     built.heap = s.heap_key;
     built.writes = writes;
     built.counts = now;
-    if constexpr (requires { a.texture_writes_now(); }) built.tex_writes = a.texture_writes_now();
+    // A fresh build resolved every entry after the reading; a carry checked [tex_writes, tex_now) only
+    // when the texture count moved, and otherwise keeps its cursor.
+    if (!from_before || tex_checked) built.tex_writes = tex_now;
     built.count = count;
     built.layout = layout;
     built.made = true;
@@ -431,20 +450,15 @@ template <class A>
       built.chunk = placed->first;
       built.offset = placed->second;
     }
+    // No texture range is checked here: the cursor stays, and the next query covers the writes since.
     built.counts = now;
-    if constexpr (requires { a.texture_writes_now(); }) built.tex_writes = a.texture_writes_now();
     return true;
   }
   if (built.counts != now) {
     const bool buf_emptied = built.counts.buffers != now.buffers;
-    bool tex_emptied = built.counts.textures != now.textures;
-    if (tex_emptied) {
-      if constexpr (requires { a.texture_writes_now(); a.texture_writes_bloom(u64{}, u64{}); }) {
-        if ((a.texture_writes_bloom(built.tex_writes, a.texture_writes_now()) & built.tex_bloom) == 0) {
-          tex_emptied = false;
-        }
-      }
-    }
+    const bool tex_checked = built.counts.textures != now.textures;
+    const u64 tex_now = tex_checked ? tex_reading() : built.tex_writes;
+    const bool tex_emptied = tex_checked && !tex_untouched(tex_now);
     const bool opened = built.counts.objects != now.objects;
     if (buf_emptied || tex_emptied) a.add(filled::kEmptied, 1);
     if (opened) a.add(filled::kOpened, 1);
@@ -458,7 +472,7 @@ template <class A>
       built.owe();
     }
     built.counts = now;
-    if constexpr (requires { a.texture_writes_now(); }) built.tex_writes = a.texture_writes_now();
+    built.tex_writes = tex_now;
   }
   if (built.owed == 0) {
     built.found.clear();

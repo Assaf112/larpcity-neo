@@ -32,6 +32,7 @@
 #include "larp/formats/xma.h"
 #include "larp/hle/gpu_hooks.h"
 #include "larp/hle/modules/xasync.h"
+#include "larp/hle/modules/placement.h"
 #include "larp/hle/sound_class.h"
 #include "audio_host.h"
 
@@ -464,9 +465,43 @@ struct Trace {
   std::optional<u64> ended_ms;
 };
 
+// Decoded XMA frames are appended in large chunks and the mixer drains them
+// in 128-sample blocks. Keep the unread range contiguous without moving its
+// prefix after every block; compact only when the next frame will not fit.
+struct PcmQueue {
+  std::vector<i16> samples;
+  usize read = 0;
+
+  [[nodiscard]] usize size() const noexcept { return samples.size() - read; }
+  [[nodiscard]] bool empty() const noexcept { return read == samples.size(); }
+  [[nodiscard]] i16 operator[](usize index) const noexcept { return samples[read + index]; }
+
+  void reserve(usize capacity) { samples.reserve(capacity); }
+
+  void append(std::span<const i16> incoming) {
+    if (incoming.empty()) return;
+    if (read == samples.size()) {
+      samples.clear();
+      read = 0;
+    } else if (samples.capacity() - samples.size() < incoming.size()) {
+      samples.erase(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(read));
+      read = 0;
+    }
+    samples.insert(samples.end(), incoming.begin(), incoming.end());
+  }
+
+  void consume(usize count) noexcept {
+    read += count;
+    if (read == samples.size()) {
+      samples.clear();
+      read = 0;
+    }
+  }
+};
+
 struct Voice {
   std::optional<xma::Decoder> decoder;
-  std::deque<i16> pcm;
+  PcmQueue pcm;
   // Buffers kept across decoded frames and flushes.
   std::vector<i16> scratch;
   std::vector<u8> frame_buf;
@@ -602,6 +637,7 @@ void Xma::enable(u32 index) const {
       voice.decoder.reset();
     }
   }
+  voice.pcm.reserve(kSamplesPerBlock + xma::kFrameSamples * channels);
   voice.scratch.reserve(xma::kFrameSamples * channels);
   voice.frame_buf.reserve(xma::kPacketBytes);
   voice.skip = static_cast<usize>(words.field(1, 24, 3)) * xma::kSubframeSamples;
@@ -762,7 +798,7 @@ bool decode(DecoderContext& context, Voice& voice) {
       if (voice.decoder && !save_carry(context.words, *voice.decoder)) {
         voice.scratch.clear();
         voice.decoder->flush(voice.scratch);
-        voice.pcm.insert(voice.pcm.end(), voice.scratch.begin(), voice.scratch.end());
+        voice.pcm.append(voice.scratch);
       }
       voice.ended = true;
       voice.trace.ended_ms = elapsed_ms(voice.trace.since);
@@ -826,7 +862,7 @@ bool decode(DecoderContext& context, Voice& voice) {
   // first when it is its last too).
   const usize skip = std::min(voice.skip * channels, voice.scratch.size());
   voice.skip -= skip / channels;
-  voice.pcm.insert(voice.pcm.end(), voice.scratch.begin() + static_cast<std::ptrdiff_t>(skip), voice.scratch.end());
+  voice.pcm.append(std::span<const i16>(voice.scratch).subspan(skip));
   if (looping) {
     // The loop's own skip is of its first frame, decoded next: not of this
     // one, its last.
@@ -882,7 +918,7 @@ bool step(Context context, Voice& voice, std::mutex& ring) {
   }
   if (take < kSamplesPerBlock) std::memset(out->bytes.data() + 2 * take, 0, 2 * (kSamplesPerBlock - take));
   voice.trace.peak = peak;
-  voice.pcm.erase(voice.pcm.begin(), voice.pcm.begin() + static_cast<std::ptrdiff_t>(take));
+  voice.pcm.consume(take);
   voice.trace.produced += kSamplesPerBlock / decoding.channels();
   publish(context, size, (write + 1) % size, ring);
   return true;
@@ -899,6 +935,7 @@ int g_decoder_priority = 1;
 
 void decoder_main() {
   thread::set_name("larp XMA decoder");
+  placement::audio_thread();
   // This thread's own priority.
   if (g_decoder_priority != 0) host::set_thread_priority(g_decoder_priority);
   // After its priority, so the class keeps it (LARP_SOUND_THREADS).

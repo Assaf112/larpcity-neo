@@ -216,6 +216,9 @@ void run_reads_for_tests(std::span<const Request> requests, bool transient, std:
 // the file opens more of them.
 [[nodiscard]] usize readers_for_tests(void* file);
 [[nodiscard]] bool side_by_side_for_tests(void* file);
+// Exercises the bounded file-block zlib recovery after a simulated first
+// decoder failure; it bypasses the opt-in environment switch.
+[[nodiscard]] bool retry_zlib_file_block_for_tests(const Request& request, std::span<u8> out, Hresult failed);
 // Exercises the opt-in diagnostic predicate for all-zero zlib file blocks.
 [[nodiscard]] bool all_zero_zlib_file_source_for_tests(const Request& request, std::span<const u8> source,
                                                         bool enabled);

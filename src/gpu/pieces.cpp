@@ -595,7 +595,8 @@ void go_up(u64 address, u64 id, usize system, usize len, u64 at) {
   // copy_same::scratch).
   const std::span<u8> bytes = watched ? copy_same::scratch(len) : std::span<u8>(cut->data, len);
   const bool read = g_calls.read_title && g_calls.read_title(reinterpret_cast<const u8*>(system), bytes);
-  if (watched && !read) std::fill(bytes.begin(), bytes.end(), u8{0});
+  // A failed read can leave part or none of `bytes` written: upload zeros, never stale upload memory.
+  if (!read) std::fill(bytes.begin(), bytes.end(), u8{0});
   const u64 hash = watched ? copy_same::hash_bytes(bytes) : 0;
   if (watched) std::memcpy(cut->data, bytes.data(), len);
   {

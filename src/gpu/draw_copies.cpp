@@ -120,6 +120,8 @@ void Scratch::clear() {
   reuse_vec(words);
   reuse_vec(starts);
   reuse_vec(selected);
+  reuse_vec(viewed);
+  reuse_vec(kinds);
 }
 
 bool in_blocks(std::span<const UploadBlock> blocks, u64 address) noexcept {

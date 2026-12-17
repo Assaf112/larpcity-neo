@@ -677,10 +677,12 @@ struct ScratchBuf {
 struct WorkerScratch {
   ScratchBuf source;
   ScratchBuf packed;
+  ScratchBuf retry;
 
   void trim() {
     source.release_if_large();
     packed.release_if_large();
+    retry.release_if_large();
   }
 };
 
@@ -763,6 +765,30 @@ Res<usize> unpack(const Request& r, u8 bc, const bcpack::Tables* tables, std::sp
   const auto n = inflate(source, out);
   if (!n) return std::unexpected(fail(r, n.error(), "zlib"));
   return *n;
+}
+
+std::optional<usize> retry_zlib_file_block(const Request& r, std::span<u8> out, Hresult hr, WorkerScratch& scratch,
+                                           bool enabled) {
+  constexpr usize kMaxRetryBytes = 4u << 20;
+  if (!enabled || hr != kInvalidData || r.options != kZlib || r.source == nullptr || out.empty() ||
+      r.destination_size != out.size() ||
+      out.size() > kMaxRetryBytes || r.source_size == 0 || r.source_size > kMaxRetryBytes ||
+      r.offset > ~u64{0} - r.source_size)
+    return std::nullopt;
+  std::span<u8> packed = scratch.retry.acquire(r.source_size);
+  if (!read_into(r, packed)) return std::nullopt;
+  std::span<u8> decoded = scratch.packed.acquire(out.size() + 1);
+  const auto n = deflate::zlib_inflate_exact(packed, decoded, out.size());
+  if (!n) return std::nullopt;
+  std::memcpy(out.data(), decoded.data(), *n);
+  LARP_LOG(Info, "dstorage", "dstorage: recovered a zlib file block", log_arg("offset", r.offset),
+           log_arg("bytes", *n));
+  return n;
+}
+
+bool arc_zlib_retry_enabled() {
+  const char* const raw = std::getenv("LARP_DSTORAGE_ARC_ZLIB_RETRY");
+  return raw != nullptr && std::string_view(raw) == "1";
 }
 
 bool zero_zlib_file_report_enabled() {
@@ -903,6 +929,10 @@ Res<> execute(const Request& r, const std::optional<MipDestination>& into, Worke
   std::optional<store::Kept> kept;
   auto done = into_destination(r, into, size, [&](std::span<u8> out) -> Res<usize> {
     auto n = unpack(r, bc, tables, *source, out);
+    if (!n) {
+      const auto retried = retry_zlib_file_block(r, out, n.error(), scratch, arc_zlib_retry_enabled());
+      if (retried) n = *retried;
+    }
     if (!n && all_zero_zlib_file_source(r, *source, zero_zlib_file_report_enabled()))
       LARP_LOG(Warn, "dstorage", "dstorage: file returned only zeros for a zlib block; game files may be damaged",
                log_arg("offset", r.offset), log_arg("bytes", source->size()));
@@ -1308,6 +1338,11 @@ void run_reads_for_tests(std::span<const Request> requests, bool transient, std:
     scratch.trim();
     retained[i] = scratch.source.cap + scratch.packed.cap;
   }
+}
+
+bool retry_zlib_file_block_for_tests(const Request& request, std::span<u8> out, Hresult failed) {
+  WorkerScratch scratch;
+  return retry_zlib_file_block(request, out, failed, scratch, true).has_value();
 }
 
 bool all_zero_zlib_file_source_for_tests(const Request& request, std::span<const u8> source, bool enabled) {

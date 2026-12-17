@@ -9,6 +9,7 @@
 
 #include "larp/core/hash.h"
 #include "larp/core/log.h"
+#include "larp/core/prof.h"
 #include "larp/gpu/frame.h"
 #include "larp/gpu/list.h"
 #include "larp/gpu/pipeline_parts.h"
@@ -312,11 +313,13 @@ void bound(This self) {
 }
 
 const HostPipeline* host_pipeline(This self) {
+  LARP_ZONE("pipeline lookup");
   if (self == nullptr) return nullptr;
   return make::ready(pipeline_of(self).host);
 }
 
 const HostPipeline* quad_pipeline(This self) {
+  LARP_ZONE("quad pipeline lookup");
   if (self == nullptr) return nullptr;
   auto& p = const_cast<Pipeline&>(pipeline_of(self));
   return make::ready(p.quad.get_or_init([&] { return make::shared(make::Pending::quad_of(p.host)); }));

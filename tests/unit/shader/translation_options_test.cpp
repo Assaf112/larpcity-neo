@@ -39,6 +39,7 @@ std::expected<std::vector<u8>, sh::ShaderError> translate_result(Words words, Op
   sh::NativeProgram native;
   native.stage = mesh ? sh::HwStage::Ms : sh::HwStage::Ps;
   native.vgprs = 8;
+  native.wave64 = wave64;
   std::vector<em::container::SigElement> inputs, outputs;
   if (mesh) {
     native.io = sh::MeshIo{.outputs = {}, .threads = threads, .max_vertices = 128,

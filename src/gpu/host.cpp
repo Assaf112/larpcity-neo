@@ -200,7 +200,7 @@ std::expected<std::unique_ptr<Host>, WinError> create() {
   const bool streamline = c.streamline();
   if (streamline) c.slfg_init();
   const std::string_view build = c.build_name();
-  say(Level::Info, std::format("LarpCity (github.com/larpcity/larp): larp build {} build={}", build, debug_str(build)));
+  say(Level::Info, std::format("LarpCity (git.larpcity.xyz/larpcity/larp): larp build {} build={}", build, debug_str(build)));
   const bool native = !c.on_wine();
   // PIX can also launch this process with the GPU capturer already loaded.
   const bool pix = native && (c.pix_capturing() || c.module_loaded(L"WinPixGpuCapturer.dll"));

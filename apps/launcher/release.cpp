@@ -200,20 +200,20 @@ class Reader {
 Result<std::vector<Release>> parse_releases(std::string_view json) {
   Json root;
   Reader reader(without_bom(json));
-  if (!reader.value(root, 0) || !reader.at_end()) return fail("GitHub's answer is not JSON");
+  if (!reader.value(root, 0) || !reader.at_end()) return fail("Forgejo's answer is not JSON");
   if (root.type == Json::Type::Object) {
     // An error answer (`{"message": ...}`), or one release alone.
     if (root.find("tag_name") == nullptr) {
       const std::string message = root.string_of("message");
-      return fail(message.empty() ? std::string("GitHub's answer lists no releases")
-                                  : std::format("GitHub says: {}", message.substr(0, 200)));
+      return fail(message.empty() ? std::string("Forgejo's answer lists no releases")
+                                  : std::format("Forgejo says: {}", message.substr(0, 200)));
     }
     Json list;
     list.type = Json::Type::Array;
     list.items.push_back(std::move(root));
     root = std::move(list);
   }
-  if (root.type != Json::Type::Array) return fail("GitHub's answer lists no releases");
+  if (root.type != Json::Type::Array) return fail("Forgejo's answer lists no releases");
   std::vector<Release> out;
   for (const Json& item : root.items) {
     if (item.type != Json::Type::Object || item.bool_of("draft")) continue;

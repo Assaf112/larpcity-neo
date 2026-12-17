@@ -953,6 +953,10 @@ TEST(hle1_a_prefixed_or_spaced_title_id_is_the_id_it_names) {
   CHECK(id("0X00001234") == 0x1234);
   CHECK(id("00001234") == 0x1234);
   CHECK(id("not hex") == 0);
+  CHECK(id("0x") == 0);
+  CHECK(id(" 0X ff ff ff ff ") == 0xFFFF'FFFFu);
+  CHECK(id("0x100000000") == 0);
+  CHECK(id("0x1234tail") == 0);
 }
 
 // larp-hle runtime.rs `tests` (upstream #3327): SizeMB times 1 MiB saturates

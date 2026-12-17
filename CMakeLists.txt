@@ -638,7 +638,7 @@ target_include_directories(larp_hle PRIVATE "${PROJECT_BINARY_DIR}/generated")
 # one place the GPU layer behind the runtime is chosen.
 if(WIN32)
   add_executable(larp apps/larp/main.cpp apps/larp/main_win.cpp apps/larp/cli.cpp apps/larp/run.cpp apps/larp/gpu.cpp
-    apps/larp/console_utf8.cpp)
+    apps/larp/console_utf8.cpp apps/larp/imports_report.cpp)
   target_link_libraries(larp PRIVATE larp_hle larp_gpu larp_loader larp_game larp_core)
   # Use the compiler target even with Ninja, where the generator platform can be empty.
   if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64")
@@ -976,6 +976,8 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/app/hooks_test.cpp apps/larp/hooks.cpp apps/larp/pieces.cpp apps/larp/copyback.cpp)
   # `larp inspect` on made images.
   target_sources(larp_unit PRIVATE tests/unit/apps/inspect_test.cpp apps/larp/inspect.cpp)
+  # `larp run --imports-report`: the text, the sum over images, the file and the option.
+  target_sources(larp_unit PRIVATE tests/unit/apps/imports_report_test.cpp apps/larp/imports_report.cpp)
   # neo_shader_dump fails when a native program's GFX10 code does not decode.
   target_sources(larp_unit PRIVATE tests/unit/apps/neo_shader_dump_test.cpp)
   # apps/larp mips, subrender and heap_events (a stand-in layer in the tests).

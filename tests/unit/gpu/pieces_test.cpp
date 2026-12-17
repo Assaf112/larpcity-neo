@@ -159,6 +159,35 @@ TEST(pieces_whole_geometry_retries_with_tiles) {
   calls.clear();
 }
 
+TEST(pieces_failed_unwatched_read_uploads_zeros) {
+  namespace pf = larp::gpu::perf_flags;
+  const auto before = gp::pieces_calls();
+  gp::PiecesCalls c;
+  c.host_present = [] { return true; };
+  c.uav_buffer = [](u64) -> gp::HostRef { return std::make_shared<int>(1); };
+  c.upload_buffer = [](u64 size) -> std::optional<std::pair<gp::HostRef, u8*>> {
+    auto mem = std::make_shared<std::vector<u8>>(size, 0xcc);
+    return std::pair{gp::HostRef(mem, mem->data()), mem->data()};
+  };
+  c.in_arena = [](usize, usize) { return true; };
+  c.read_title = [](const u8*, std::span<u8> bytes) {
+    std::fill_n(bytes.data(), bytes.size() / 2, u8{0xab});
+    return false;
+  };
+  gp::set_pieces_calls(c);
+  gp::detail::reset_for_tests();
+  pf::detail::force(pf::Flag::CopySame, false);
+  gp::open(0x40'0000'0000ull, gp::kLarge);
+  CK(gp::make(1, 0, 0x1000, 64, 0));
+  const auto copies = gp::take();
+  CK(copies.size() == 1 && copies[0].len == 64);
+  const auto* bytes = static_cast<const u8*>(copies[0].from.get()) + copies[0].offset;
+  CK(std::all_of(bytes, bytes + 64, [](u8 b) { return b == 0; }));
+  pf::detail::force(pf::Flag::CopySame, std::nullopt);
+  gp::detail::reset_for_tests();
+  gp::set_pieces_calls(before);
+}
+
 TEST(pieces_copy_same_does_not_upload_stale_scratch_on_failed_read) {
   namespace pf = larp::gpu::perf_flags;
   namespace cs = larp::gpu::copy_same;

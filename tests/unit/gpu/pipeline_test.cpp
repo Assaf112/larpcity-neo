@@ -542,6 +542,11 @@ TEST(gpu_pipeline_objects_through_the_device) {
   graphics.stages[0] = {v.data(), v.size()};
   REQUIRE(at<Graphics>(dev, 10)(dev, &graphics, &pl::kPipelineIids[0], &g) == 0 && g != nullptr);
   CHECK(pl::shaders_of(g).size() == 1 && pl::shaders_of(g)[0]->stage == "vertex");
+  // The published list applies to pipelines already created, and is replaced whole.
+  pl::detail::set_skip_hashes({shaders[0]->hash});
+  CHECK(pl::is_skipped(a) && pl::is_skipped(b) && pl::is_skipped(s) && !pl::is_skipped(g));
+  pl::detail::set_skip_hashes({});
+  CHECK(!pl::is_skipped(a));
   // The device is the parent; the last release frees.
   ob::This parent = nullptr;
   CHECK(at<ob::Hresult (*)(ob::This, const ob::Iid*, ob::This*)>(a, 7)(a, &gpu::device::kIid, &parent) == 0);
@@ -551,6 +556,35 @@ TEST(gpu_pipeline_objects_through_the_device) {
   CHECK(pl::detail::alive() == alive);
   const auto counts = pl::make::detail::counts();
   CHECK(counts.created_compute >= 3 && counts.created_graphics >= 1 && counts.workers >= 2);
+}
+
+TEST(gpu_pipeline_skip_reads_do_not_take_the_lock) {
+  const auto c = container(0x0300'0011);
+  const pl::Shaders shaders{pl::shader("compute", c)};
+  const auto other = pl::shader("compute", container(0x0300'0012));
+  REQUIRE(shaders.size() == 1);
+  pl::detail::set_skip_hashes({});
+  CHECK(!pl::detail::skipped(shaders).has_value());
+  pl::detail::set_skip_hashes({shaders[0]->hash});
+  CHECK(pl::detail::skipped(shaders) == shaders[0]->hash);
+  pl::detail::set_skip_hashes({other->hash});
+  CHECK(!pl::detail::skipped(shaders).has_value());
+  pl::detail::set_skip_hashes({shaders[0]->hash});
+  std::atomic<bool> done{false};
+  bool matched = false;
+  {
+    auto held = pl::detail::lock_skip_hashes_for_tests();
+    std::jthread reader([&] {
+      matched = pl::detail::skipped(shaders) == shaders[0]->hash;
+      done.store(true, std::memory_order_release);
+    });
+    // Before the snapshot, skipped() waited on this lock; it must finish now.
+    CHECK(until([&] { return done.load(std::memory_order_acquire); }, 5'000));
+    held.unlock();
+    reader.join();
+  }
+  CHECK(matched);
+  pl::detail::set_skip_hashes({});
 }
 
 TEST(gpu_pipeline_live_ownership_and_retry) {

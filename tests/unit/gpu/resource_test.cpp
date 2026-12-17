@@ -662,6 +662,43 @@ TEST(gpu_resource_at_addresses_and_placed_views) {
   rs::set_resource_hooks({});
 }
 
+TEST(gpu_resource_same_address_writers_keep_previous) {
+  const ob::This dev = gpu::device::device();
+  auto hooks = seeing();
+  hooks.formatviews_pair = [](u32 written, u32 read) { return written == 41 && read == 67; };
+  rs::set_resource_hooks(hooks);
+  const u64 here = reinterpret_cast<u64>(title_memory(1));
+  const auto written = tex2d(32, 32, 41, 1, 4);  // R32_FLOAT, unordered access
+  const rs::Words read = words(tex2d(32, 32, 67, 1));  // R9G9B9E5
+  const ob::This alias = rs::texture_at(here, read);
+  REQUIRE(alias != nullptr);
+
+  // Two live writers at the same address: the newer answers until it is released.
+  ob::This older = nullptr, newer = nullptr;
+  CHECK(at<CreateAtAddress>(dev, 133)(dev, here, D1(written), 0, nullptr, &rs::kResourceIids[0], &older) == ob::kOk);
+  REQUIRE(older != nullptr);
+  CHECK(rs::object_at(here) == rs::ObjectAt::HostWritten && rs::alias_of(alias) == older);
+  CHECK(at<CreateAtAddress>(dev, 133)(dev, here, D1(written), 0, nullptr, &rs::kResourceIids[0], &newer) == ob::kOk);
+  REQUIRE(newer != nullptr && newer != older);
+  CHECK(rs::object_at(here) == rs::ObjectAt::HostWritten && rs::alias_of(alias) == newer);
+  CHECK(drop(newer) == 0);
+  CHECK(rs::object_at(here) == rs::ObjectAt::HostWritten && rs::alias_of(alias) == older);
+
+  // Releasing an older writer leaves the newer one; a creation probe at the
+  // address registers and deletes a temporary writer, restoring the live one.
+  ob::This third = nullptr;
+  CHECK(at<CreateAtAddress>(dev, 133)(dev, here, D1(written), 0, nullptr, &rs::kResourceIids[0], &third) == ob::kOk);
+  REQUIRE(third != nullptr);
+  CHECK(drop(older) == 0);
+  CHECK(rs::object_at(here) == rs::ObjectAt::HostWritten && rs::alias_of(alias) == third);
+  CHECK(at<CreateAtAddress>(dev, 133)(dev, here, D1(written), 0, nullptr, &rs::kResourceIids[0], nullptr) ==
+        ob::kFalse);
+  CHECK(rs::object_at(here) == rs::ObjectAt::HostWritten && rs::alias_of(alias) == third);
+  CHECK(drop(third) == 0);
+  CHECK(!rs::object_at(here) && rs::alias_of(alias) == nullptr);
+  rs::set_resource_hooks({});
+}
+
 // ---- Through the host's d3d12.dll ----
 
 namespace {

@@ -733,6 +733,9 @@ endif()
 if(LARP_TESTS)
   enable_testing()
   if(WIN32)
+    add_library(larp_test_fake_dxc SHARED tests/unit/shader/fake_dxc.cpp)
+    target_compile_definitions(larp_test_fake_dxc PRIVATE LARP_FAKE_DXC_EXPORT)
+    add_library(larp_test_fake_dll SHARED tests/unit/shader/fake_dxc.cpp)
     add_executable(shader_index tools/shader_index.cpp)
     target_link_libraries(shader_index PRIVATE larp_shader)
     add_executable(pipeline_index EXCLUDE_FROM_ALL tools/pipeline_index.cpp)
@@ -834,6 +837,7 @@ if(LARP_TESTS)
     tests/unit/shader/emit_test.cpp
     tests/unit/shader/opt_soundness_test.cpp
     tests/unit/shader/translation_options_test.cpp
+    $<$<PLATFORM_ID:Windows>:tests/unit/shader/validator_test.cpp>
     tests/unit/pe/image_test.cpp
     tests/unit/formats/bcpack_test.cpp
     tests/unit/formats/xma_test.cpp
@@ -844,6 +848,11 @@ if(LARP_TESTS)
   target_include_directories(larp_unit PRIVATE tests/unit)
   target_compile_definitions(larp_unit PRIVATE LARP_SOURCE_ROOT="${PROJECT_SOURCE_DIR}")
   target_link_libraries(larp_unit PRIVATE larp_core larp_pe larp_formats larp_loader larp_game larp_pipeline larp_hle larp_gpu larp_shader Zydis)
+  if(WIN32)
+    add_dependencies(larp_unit larp_test_fake_dxc larp_test_fake_dll)
+    target_compile_definitions(larp_unit PRIVATE LARP_FAKE_DXC_PATH="$<TARGET_FILE:larp_test_fake_dxc>"
+      LARP_FAKE_DLL_PATH="$<TARGET_FILE:larp_test_fake_dll>")
+  endif()
   # larp-gpu: the release's small leaves and the modules ported after them.
   target_sources(larp_unit PRIVATE tests/unit/gpu/small_leaves_test.cpp tests/unit/gpu/ownedslab_test.cpp
     tests/unit/gpu/barriers_test.cpp tests/unit/gpu/hudless_test.cpp

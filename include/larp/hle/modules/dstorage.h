@@ -150,6 +150,8 @@ inline constexpr usize kPriorityClasses = 4;
 // workers: the test starts and finishes the reads); and the process's
 // scheduler held still around one read.
 [[nodiscard]] std::span<const void* const> queue_table_for_tests() noexcept;
+// How many lanes the process's scheduler has registered.
+[[nodiscard]] usize lanes_for_tests();
 class TestLanes {
  public:
   struct Started {

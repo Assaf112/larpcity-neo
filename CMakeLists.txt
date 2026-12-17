@@ -72,7 +72,33 @@ if(MSVC)
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/d1trimfile:${PROJECT_SOURCE_DIR}/>")
   add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/PDBALTPATH:%_PDB%>")
 else()
-  add_compile_options(-Wall -Wextra -Werror -fno-rtti)
+  add_compile_options(-Wall -Wextra -Werror "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>")
+endif()
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # GCC (16.2 or later): the MinGW-w64 cross-build (cmake/Toolchain-mingw-gcc.cmake).
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16.2)
+    message(FATAL_ERROR "GCC ${CMAKE_CXX_COMPILER_VERSION}: GCC 16.2 or later is needed")
+  endif()
+  # -fno-strict-aliasing and -ffp-contract=off as design/ARCHITECTURE.md §1.2 sets them (bit-exact floats against
+  # the Rust); off the warnings GCC has and MSVC/clang do not (MSVC pragmas, false positives in libstdc++,
+  # FARPROC casts).
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-strict-aliasing;-ffp-contract=off>"
+    "$<$<COMPILE_LANGUAGE:CXX>:-Wno-unknown-pragmas;-Wno-maybe-uninitialized;-Wno-cast-function-type;-Wno-range-loop-construct>"
+    "$<$<COMPILE_LANGUAGE:CXX>:-Wno-array-bounds;-Wno-class-memaccess;-Wno-missing-field-initializers>"
+    "$<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-function;-Wno-unused-variable;-Wno-unused-but-set-variable>")
+  # No path of the build machine in what is built, as /d1trimfile does for MSVC: `__FILE__`, `std::source_location`
+  # and the debug information name a file from the tree's root (`src/core/log.cpp`).
+  add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${PROJECT_SOURCE_DIR}/=>")
+  # A false positive of GCC 16 in libstdc++'s inlined std::vector<std::string> destructor at -O2.
+  set_source_files_properties(tests/unit/gpu/slfg_test.cpp PROPERTIES COMPILE_OPTIONS -Wno-free-nonheap-object)
+endif()
+if(MINGW)
+  # The MSVC intrinsics MinGW lacks; include/mingw has the system headers it lacks or spells in lower case.
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${PROJECT_SOURCE_DIR}/include/larp/core/mingw_compat.h>")
+  # GCC keeps 32-byte AVX values on a stack Win64 aligns to 16 only (GCC bug 54412): aligned moves of them fault.
+  # The assembler makes every aligned vector move an unaligned one (as fast on an aligned address).
+  add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-Wa,-muse-unaligned-vector-move>")
+  include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/include/mingw)
 endif()
 
 include(cmake/LarpTarget.cmake)
@@ -156,10 +182,13 @@ larp_library(larp_loader
   src/loader/hooks.cpp
   src/loader/thunks.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/thunks_win.cpp>
+  src/loader/crash.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/crash_win.cpp>
+  src/loader/crash_report.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/crash_report_win.cpp>
   src/loader/stacks.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/stacks_win.cpp>
+  src/loader/image.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/image_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/threads_win.cpp>
   src/loader/after.cpp
@@ -170,7 +199,8 @@ larp_library(larp_loader
   $<$<PLATFORM_ID:Windows>:src/loader/replay_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/loader/replay_thunk.asm>
   $<$<PLATFORM_ID:Windows>:src/loader/tls_watch_win.cpp>
-  $<$<PLATFORM_ID:Windows>:src/loader/console_insn_win.cpp>)
+  $<$<PLATFORM_ID:Windows>:src/loader/console_insn_win.cpp>
+  $<$<PLATFORM_ID:Windows>:src/loader/fault_guard_win.cpp>)
 target_link_libraries(larp_loader PUBLIC larp_pe PRIVATE Zydis $<$<PLATFORM_ID:Windows>:ntdll>)
 
 # larp-gpu: the graphics layer (pure parts so far).
@@ -187,6 +217,7 @@ larp_library(larp_gpu
   $<$<PLATFORM_ID:Windows>:src/gpu/resource_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/heaps_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/residency_win.cpp>
+  src/gpu/perf_flags.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/perf_flags_win.cpp>
   # skinstat.rs: the peds' sun-tan textures.
   $<$<PLATFORM_ID:Windows>:src/gpu/skinstat_win.cpp>
@@ -211,6 +242,34 @@ target_sources(larp_gpu PRIVATE src/gpu/shader_cache.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/pipeline_make_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/pipeline_samplers_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/pipeline_manifest_win.cpp>)
+# pipeline::manifest::description_sources(): the GPU sources that turn a title pipeline into a host pipeline
+# description, root signature and blob name, embedded for the warm manifest's identity.
+set(LARP_PIPELINE_DESC_SOURCES
+  include/larp/gpu/formats.h
+  include/larp/gpu/host_shader.h
+  include/larp/gpu/mesh_pair.h
+  include/larp/gpu/pipeline.h
+  include/larp/gpu/pipeline_parts.h
+  include/larp/gpu/pipeline_state.h
+  include/larp/gpu/root.h
+  src/gpu/formats.cpp
+  src/gpu/pipeline_blobs_win.cpp
+  src/gpu/pipeline_host_win.cpp
+  src/gpu/pipeline_samplers_win.cpp
+  src/gpu/pipeline_state_win.cpp
+  src/gpu/pipeline_translate_win.cpp
+  src/gpu/root_win.cpp)
+list(SORT LARP_PIPELINE_DESC_SOURCES)
+list(JOIN LARP_PIPELINE_DESC_SOURCES "\n" LARP_PIPELINE_DESC_SOURCE_LINES)
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.txt
+  CONTENT "${LARP_PIPELINE_DESC_SOURCE_LINES}\n" @ONLY)
+list(TRANSFORM LARP_PIPELINE_DESC_SOURCES PREPEND ${PROJECT_SOURCE_DIR}/ OUTPUT_VARIABLE LARP_PIPELINE_DESC_SOURCE_PATHS)
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.cpp
+  COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DLIST=${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.txt
+          -DOUT=${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.cpp -P ${PROJECT_SOURCE_DIR}/cmake/PipelineSources.cmake
+  DEPENDS ${LARP_PIPELINE_DESC_SOURCE_PATHS} ${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.txt
+          ${PROJECT_SOURCE_DIR}/cmake/PipelineSources.cmake)
+target_sources(larp_gpu PRIVATE ${CMAKE_BINARY_DIR}/gen/pipeline_desc_sources.cpp)
 target_link_libraries(larp_gpu PUBLIC larp_shader larp_pipeline)
 # The leaves the release added and what is ported after them (design/PROGRESS.md rows 17t on).
 target_sources(larp_gpu PRIVATE src/gpu/output_mode.cpp src/gpu/dof.cpp src/gpu/submitzones.cpp
@@ -379,7 +438,8 @@ target_sources(larp_gpu PRIVATE src/gpu/fillclose.cpp)
 # formatviews.rs (gpu-mods-a-6): views of a texture in another format.
 target_sources(larp_gpu PRIVATE src/gpu/formatviews.cpp $<$<PLATFORM_ID:Windows>:src/gpu/formatviews_win.cpp>)
 # shader_replace.rs (gpu-mods-d-1): the replacements' declarations (.views, .interface, keys, texts).
-target_sources(larp_gpu PRIVATE src/gpu/shader_replace.cpp $<$<PLATFORM_ID:Windows>:src/gpu/shader_replace_win.cpp>)
+target_sources(larp_gpu PRIVATE src/gpu/shader_replace.cpp src/gpu/shader_replace_calls.cpp
+  $<$<PLATFORM_ID:Windows>:src/gpu/shader_replace_win.cpp>)
 # shader_replace.rs's folder (gpu-mods-d-2): paths, reading and checks, identity, open.
 target_sources(larp_gpu PRIVATE src/gpu/shader_replace_folder.cpp)
 # shader_replace.rs's use of it (gpu-mods-d-3): apply, without_translation, install().
@@ -430,6 +490,7 @@ target_sources(larp_gpu PRIVATE src/gpu/mfg.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/overlay_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/overlay_font_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/overlay_perf_win.cpp>
+  src/gpu/reflex.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/reflex_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/ffx_win.cpp>
   )  # larp_gpu: presentation
@@ -565,8 +626,11 @@ larp_library(larp_hle
   src/hle/modules/audio.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/audio_win.cpp>
   src/hle/modules/xsystem.cpp
+  src/hle/modules/xgame.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgame_win.cpp>
+  src/hle/modules/lifecycle.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/lifecycle_win.cpp>
+  src/hle/modules/storage.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/storage_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/display_win.cpp>
   src/hle/modules/xgamesave.cpp
@@ -580,7 +644,9 @@ larp_library(larp_hle
   src/hle/modules/xpackage.cpp
   src/hle/modules/xnetworking.cpp
   src/hle/modules/speech.cpp
+  src/hle/modules/xmem.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xmem_win.cpp>
+  src/hle/modules/d3d12x.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/d3d12x_win.cpp>
   src/hle/modules/xg.cpp
   src/hle/modules/apu.cpp
@@ -600,7 +666,8 @@ target_include_directories(larp_hle PRIVATE "${PROJECT_BINARY_DIR}/generated")
 # larp: the command-line front end (`run`, `config`). apps/larp/gpu.cpp is the
 # one place the GPU layer behind the runtime is chosen.
 if(WIN32)
-  add_executable(larp apps/larp/main.cpp apps/larp/cli.cpp apps/larp/run.cpp apps/larp/gpu.cpp)
+  add_executable(larp apps/larp/main.cpp apps/larp/main_win.cpp apps/larp/cli.cpp apps/larp/run.cpp apps/larp/gpu.cpp
+    apps/larp/console_utf8.cpp apps/larp/imports_report.cpp)
   target_link_libraries(larp PRIVATE larp_hle larp_gpu larp_loader larp_game larp_core)
   # Use the compiler target even with Ninja, where the generator platform can be empty.
   if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64")
@@ -695,6 +762,9 @@ endif()
 if(LARP_TESTS)
   enable_testing()
   if(WIN32)
+    add_library(larp_test_fake_dxc SHARED tests/unit/shader/fake_dxc.cpp)
+    target_compile_definitions(larp_test_fake_dxc PRIVATE LARP_FAKE_DXC_EXPORT)
+    add_library(larp_test_fake_dll SHARED tests/unit/shader/fake_dxc.cpp)
     add_executable(shader_index tools/shader_index.cpp)
     target_link_libraries(shader_index PRIVATE larp_shader)
     add_executable(pipeline_index EXCLUDE_FROM_ALL tools/pipeline_index.cpp)
@@ -741,6 +811,7 @@ if(LARP_TESTS)
     tests/unit/loader/console_insn_test.cpp
     tests/unit/loader/tls_relocate_test.cpp
     tests/unit/loader/detour_test.cpp
+    tests/unit/loader/fault_guard_test.cpp
     tests/unit/loader/crash_test.cpp
     tests/unit/loader/crash_report_test.cpp
     tests/unit/loader/loader_test.cpp
@@ -795,6 +866,7 @@ if(LARP_TESTS)
     tests/unit/shader/emit_test.cpp
     tests/unit/shader/opt_soundness_test.cpp
     tests/unit/shader/translation_options_test.cpp
+    $<$<PLATFORM_ID:Windows>:tests/unit/shader/validator_test.cpp>
     tests/unit/pe/image_test.cpp
     tests/unit/formats/bcpack_test.cpp
     tests/unit/formats/xma_test.cpp
@@ -805,6 +877,11 @@ if(LARP_TESTS)
   target_include_directories(larp_unit PRIVATE tests/unit)
   target_compile_definitions(larp_unit PRIVATE LARP_SOURCE_ROOT="${PROJECT_SOURCE_DIR}")
   target_link_libraries(larp_unit PRIVATE larp_core larp_pe larp_formats larp_loader larp_game larp_pipeline larp_hle larp_gpu larp_shader Zydis)
+  if(WIN32)
+    add_dependencies(larp_unit larp_test_fake_dxc larp_test_fake_dll)
+    target_compile_definitions(larp_unit PRIVATE LARP_FAKE_DXC_PATH="$<TARGET_FILE:larp_test_fake_dxc>"
+      LARP_FAKE_DLL_PATH="$<TARGET_FILE:larp_test_fake_dll>")
+  endif()
   # larp-gpu: the release's small leaves and the modules ported after them.
   target_sources(larp_unit PRIVATE tests/unit/gpu/small_leaves_test.cpp tests/unit/gpu/ownedslab_test.cpp
     tests/unit/gpu/barriers_test.cpp tests/unit/gpu/hudless_test.cpp
@@ -886,6 +963,7 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_memory_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_ready_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_decode_test.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/gpu/indirect_split_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_map_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_show_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/rt_jobs_test.cpp)
@@ -936,6 +1014,8 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/app/hooks_test.cpp apps/larp/hooks.cpp apps/larp/pieces.cpp apps/larp/copyback.cpp)
   # `larp inspect` on made images.
   target_sources(larp_unit PRIVATE tests/unit/apps/inspect_test.cpp apps/larp/inspect.cpp)
+  # `larp run --imports-report`: the text, the sum over images, the file and the option.
+  target_sources(larp_unit PRIVATE tests/unit/apps/imports_report_test.cpp apps/larp/imports_report.cpp)
   # neo_shader_dump fails when a native program's GFX10 code does not decode.
   target_sources(larp_unit PRIVATE tests/unit/apps/neo_shader_dump_test.cpp)
   # apps/larp mips, subrender and heap_events (a stand-in layer in the tests).
@@ -950,6 +1030,8 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/hle/taskqueue_delay_test.cpp)
   # `.` and `..` in a path of a virtual drive (larpcity-neo#6).
   target_sources(larp_unit PRIVATE tests/unit/hle/files_paths_test.cpp)
+  # `disk_free` and the `X:\` virtual-drive path of persistent storage.
+  target_sources(larp_unit PRIVATE $<$<PLATFORM_ID:Windows>:tests/unit/hle/storage_test.cpp>)
   # The `exposure` option and the layer's part for it (larpcity-neo#8).
   target_sources(larp_unit PRIVATE tests/unit/hle/settings_exposure_test.cpp)
   # `larp zip-logs` on made folders.
@@ -974,6 +1056,16 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/gpu/dlssfg_streamline_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/gpu/dlssfg_present_test.cpp)
   add_test(NAME larp_unit COMMAND larp_unit)
+  # larp.exe's text in a console (apps/larp/console_utf8.h), in a pseudoconsole of its own (no window): a path
+  # with letters outside the console's code page shows as written, and the code page is the same afterwards.
+  if(TARGET larp)
+    add_executable(larp_console_check tests/console/console_utf8_check.cpp)
+    # Its wmain: MinGW's Unicode start-up code (as cmake/MinGW.cmake gives larp).
+    if(MINGW)
+      target_link_options(larp_console_check PRIVATE -municode)
+    endif()
+    add_test(NAME larp_console_utf8 COMMAND larp_console_check $<TARGET_FILE:larp>)
+  endif()
   if(WIN32)
     # gpu::switch_on fills process-global tables: a process of its own per test, never inside larp_unit.
     add_executable(larp_switch_test tests/unit/main.cpp tests/unit/gpu/switch_on_test.cpp
@@ -2124,6 +2216,11 @@ if(LARP_TESTS)
     -DOUT=${PROJECT_BINARY_DIR}/game_dump_out.txt
     -DGOLDEN=${PROJECT_SOURCE_DIR}/tests/unit/game_dump_golden.txt
     -P ${PROJECT_SOURCE_DIR}/cmake/RefdiffGolden.cmake)
+  # larp.exe's own output, to a file as the Rust writes it: lines end in \n alone (cmake/LarpOutputLf.cmake).
+  if(TARGET larp)
+    add_test(NAME larp_output_lf COMMAND ${CMAKE_COMMAND} -DLARP=$<TARGET_FILE:larp>
+      -DOUT=${PROJECT_BINARY_DIR}/larp_output_lf -P ${PROJECT_SOURCE_DIR}/cmake/LarpOutputLf.cmake)
+  endif()
 endif()
 
 # The Rust GPU layer behind a C ABI for larp.exe (LARP_RUST_GPU, design/HYBRID.md).
@@ -2140,3 +2237,6 @@ include(cmake/HlePerf.cmake)
 
 # LarpNeo.exe, the launcher of the package (apps/launcher), and its tests.
 include(cmake/Launcher.cmake)
+
+# The MinGW-w64 GCC cross-build: GNU counterparts of MASM, #pragma comment(lib) and /DELAYLOAD.
+include(cmake/MinGW.cmake)

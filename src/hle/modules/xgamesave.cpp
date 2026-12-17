@@ -812,7 +812,7 @@ std::optional<std::vector<std::string>> parse_manifest(std::span<const u8> bytes
 
 std::optional<Hresult> no_room(u64 written, u64 replaced, u64 used, u64 free) noexcept {
   const u64 left = kQuota > used ? kQuota - used : 0;
-  if (written > left + replaced) return kQuotaExceeded;
+  if (written > replaced && written - replaced > left) return kQuotaExceeded;
   if (written > free) return kOutOfLocalStorage;
   return std::nullopt;
 }

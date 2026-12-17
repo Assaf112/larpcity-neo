@@ -428,6 +428,13 @@ void refresh_root_srv(const HostList* list, const ShadowRef& copy, u64 address, 
   shadow::Shadow::refresh(copy, as_list(list), address, len, kAsk);
 }
 
+bool root_cbv_at(Sent& sent, const HostList* list, std::optional<u64> gpu, u32 param, bool compute) {
+  if (!gpu && draw_hooks().shadow_zeros != nullptr) gpu = draw_hooks().shadow_zeros();
+  if (!gpu) return false;
+  sent.set(list, compute, param, Arg::Cbv, *gpu);
+  return true;
+}
+
 bool root_srv_at(Sent& sent, const HostList* list, std::optional<u64> gpu, u32 param, bool compute) {
   if (!gpu && draw_hooks().shadow_zeros != nullptr) gpu = draw_hooks().shadow_zeros();
   if (!gpu) return false;

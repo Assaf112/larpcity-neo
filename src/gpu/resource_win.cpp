@@ -830,6 +830,34 @@ Made hosted(This self, bool make) {
   return r.host.made;
 }
 
+// The raw resources of a made host side, borrowed from it.
+HostResources borrow_of(const Made& made) {
+  if (!made) return {};
+  HostResources out;
+  out.host = made.host->texture;
+  if (made.twin != nullptr) {
+    out.twin = made.twin->colour != nullptr ? made.twin->colour->texture : nullptr;
+    out.plane = made.twin->plane != nullptr ? made.twin->plane->texture : nullptr;
+  }
+  return out;
+}
+
+// The host resources of title texture `self`, borrowed: made now if `make`
+// says so. A made host side is read under the shared lock without copying
+// its shared ownership; otherwise the owning path makes it.
+HostResources borrowed(This self, bool make) {
+  if (self == nullptr) return {};
+  Resource& r = res(self);
+  if (r.desc.dimension == kBuffer) return {};
+  {
+    std::shared_lock lock(r.host.mu);
+    if (r.host.made) return borrow_of(r.host.made);
+    if (!make || r.host.refused.load(std::memory_order_relaxed)) return {};
+  }
+  const Made made = hosted(self, true);
+  return borrow_of(made);
+}
+
 // ---- Creation ----
 
 constexpr HeapProperties kDefaultHeap = {1, 0, 0, 1, 1};
@@ -1744,12 +1772,12 @@ bool host_waits(This self) {
   return !r.host.made && !r.host.refused.load(std::memory_order_relaxed);
 }
 
+HostResources host_resources(This self) { return borrowed(self, true); }
+
 ID3D12Resource* host_resource(This self) {
-  if (self == nullptr) return nullptr;
-  const Made made = hosted(self, true);
   // The resource holds the host copy until the title releases it (lists
   // and slots that name the texture hold it past that).
-  return made ? made.host->texture : nullptr;
+  return host_resources(self).host;
 }
 
 std::shared_ptr<HostTexture> host_copy(This self) {
@@ -1776,18 +1804,12 @@ bool host_copy_stated(This self) {
 }
 
 ID3D12Resource* twin_resource(This self) {
-  if (self == nullptr) return nullptr;
-  const Made made = hosted(self, true);
   // As in host_resource: the twin lives as long as the host copy, which a
   // depth texture keeps until the title releases it.
-  return made && made.twin != nullptr ? made.twin->colour->texture : nullptr;
+  return host_resources(self).twin;
 }
 
-ID3D12Resource* twin_plane_resource(This self) {
-  if (self == nullptr) return nullptr;
-  const Made made = hosted(self, true);
-  return made && made.twin != nullptr && made.twin->plane != nullptr ? made.twin->plane->texture : nullptr;
-}
+ID3D12Resource* twin_plane_resource(This self) { return host_resources(self).plane; }
 
 bool stands_in(This self) {
   if (self == nullptr) return false;

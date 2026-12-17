@@ -557,6 +557,8 @@ Calls& calls() {
   return instance;
 }
 
+std::function<void(AsyncBlock*)> begin_published_hook;
+
 std::shared_ptr<Call> find_call(AsyncBlock* block) {
   Calls& all = calls();
   const std::lock_guard guard(all.lock);
@@ -852,11 +854,16 @@ Hresult XAsyncBegin(AsyncBlock* block, void* context, const void* identity, cons
     size_word(block).store(0, std::memory_order_release);
     all.map.emplace(block, call);
   }
+  if (begin_published_hook) begin_published_hook(block);
   // A failed begin fails the call, so the completion routine still runs.
   const Hresult hr = call->invoke(kOpBegin, block, 0, nullptr);
   end_provider_call(*call);
   if (hr < 0) complete_call(*call, hr, 0);
   return kOk;
+}
+
+void set_begin_published_hook_for_tests(std::function<void(AsyncBlock*)> hook) {
+  begin_published_hook = std::move(hook);
 }
 
 Hresult XAsyncSchedule(AsyncBlock* block, u32 delay_ms) {

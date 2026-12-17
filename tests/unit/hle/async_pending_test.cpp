@@ -156,9 +156,9 @@ struct HeldBeginState {
   std::mutex lock;
   std::condition_variable cv;
   bool entered = false;
-  bool cancel_returned = false;
+  bool released = false;
   bool cleaned = false;
-  bool cleaned_during_begin = false;
+  bool cleaned_at_begin = false;
 };
 
 namespace {
@@ -166,11 +166,8 @@ namespace {
 xgameruntime::Hresult held_begin_provider(u32 op, const xasync::ProviderData* data) {
   HeldBeginState* state = static_cast<HeldBeginState*>(data->context);
   if (op == xasync::kOpBegin) {
-    std::unique_lock guard(state->lock);
-    state->entered = true;
-    state->cv.notify_all();
-    state->cv.wait(guard, [&] { return state->cancel_returned; });
-    state->cleaned_during_begin = state->cleaned;
+    const std::lock_guard guard(state->lock);
+    state->cleaned_at_begin = state->cleaned;
   } else if (op == xasync::kOpCleanup) {
     const std::lock_guard guard(state->lock);
     state->cleaned = true;
@@ -180,33 +177,44 @@ xgameruntime::Hresult held_begin_provider(u32 op, const xasync::ProviderData* da
 
 }  // namespace
 
-TEST(xasync_cancel_during_held_begin_waits_for_begin_to_return) {
+TEST(xasync_cancel_after_publication_waits_for_begin_to_return) {
   xasync::Queue* queue = nullptr;
   REQUIRE(xasync::XTaskQueueCreate(0, 0, &queue) == xgameruntime::kOk);
   HeldBeginState state;
   xasync::AsyncBlock block{};
   block.queue = queue;
   const char identity = 0;
+  xasync::set_begin_published_hook_for_tests([&state](xasync::AsyncBlock*) {
+    std::unique_lock guard(state.lock);
+    state.entered = true;
+    state.cv.notify_all();
+    state.cv.wait(guard, [&] { return state.released; });
+  });
   std::thread beginner([&] {
     CHECK(xasync::XAsyncBegin(&block, &state, &identity, nullptr, &held_begin_provider) == xgameruntime::kOk);
   });
+  bool entered = false;
   {
     std::unique_lock guard(state.lock);
-    REQUIRE(state.cv.wait_for(guard, std::chrono::seconds(5), [&] { return state.entered; }));
+    entered = state.cv.wait_for(guard, std::chrono::seconds(5), [&] { return state.entered; });
   }
-  xasync::XAsyncCancel(&block);
+  CHECK(entered);
+  if (entered) {
+    xasync::XAsyncCancel(&block);
+    {
+      const std::lock_guard guard(state.lock);
+      CHECK(!state.cleaned);
+    }
+    CHECK(xasync::XAsyncGetStatus(&block, false) == xasync::kPending);
+  }
   {
     const std::lock_guard guard(state.lock);
-    CHECK(!state.cleaned);
-  }
-  CHECK(xasync::XAsyncGetStatus(&block, false) == xasync::kPending);
-  {
-    const std::lock_guard guard(state.lock);
-    state.cancel_returned = true;
+    state.released = true;
   }
   state.cv.notify_all();
   beginner.join();
-  CHECK(!state.cleaned_during_begin);
+  xasync::set_begin_published_hook_for_tests(nullptr);
+  CHECK(!state.cleaned_at_begin);
   CHECK(state.cleaned);
   CHECK(xasync::XAsyncGetStatus(&block, false) == xasync::kAbort);
   xasync::XTaskQueueCloseHandle(queue);

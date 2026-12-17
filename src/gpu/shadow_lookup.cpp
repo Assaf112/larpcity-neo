@@ -225,11 +225,17 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
     let_go(heap);
   }
   ShadowRef s;
-  const auto taken = [&] {
-    return !window && h.in_taken && h.in_taken(static_cast<usize>(start), static_cast<usize>(len));
+  std::optional<bool> taken;
+  HostRef readback;
+  const auto classify = [&] {
+    if (!taken) {
+      taken = !window && h.in_taken && h.in_taken(static_cast<usize>(start), static_cast<usize>(len));
+      if (*taken && h.readback_of)
+        readback = h.readback_of(static_cast<usize>(start), static_cast<usize>(len));
+    }
+    return *taken;
   };
-  if (!buffer && len <= (48u << 10) && h.direct_slab && h.direct_slab() && taken() &&
-      (!h.readback_of || !h.readback_of(static_cast<usize>(start), static_cast<usize>(len))))
+  if (!buffer && len <= (48u << 10) && h.direct_slab && h.direct_slab() && classify() && !readback)
     s = direct_copy(g_taken, start, len);
   if (!s && !buffer && h.slab_place) {
     ownedslab::Placed placed;
@@ -256,16 +262,16 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
   s->watched.store(kNotWatched, kRelaxed);
   s->window = window;
   s->owned_memory = true;
-  s->taken = s->slice_bytes != 0 || taken();
+  s->taken = classify();
+  const u64 charge = s->slice_bytes ? s->slice_bytes : size;
   auto& c = counters();
   c.owned_live[0].fetch_add(1, kRelaxed);
-  c.owned_live[1].fetch_add(size, kRelaxed);
+  c.owned_live[1].fetch_add(charge, kRelaxed);
   if (window) c.owned_live[2].fetch_add(1, kRelaxed);
   if (s->taken) {
     c.taken_live[0].fetch_add(1, kRelaxed);
-    c.taken_live[1].fetch_add(size, kRelaxed);
-    if (!s->slice_bytes && h.readback_of)
-      s->readback_object = h.readback_of(static_cast<usize>(start), static_cast<usize>(len));
+    c.taken_live[1].fetch_add(charge, kRelaxed);
+    s->readback_object = std::move(readback);
     s->readback = s->readback_object != nullptr;
   }
   return s;
@@ -317,7 +323,7 @@ ShadowRef uploaded_copy(const bufobj::ObjectRef& object, bool* placed = nullptr)
   s->owned_memory = true;
   s->uploaded = object;
   counters().uploaded_live[0].fetch_add(1, kRelaxed);
-  counters().uploaded_live[1].fetch_add(size, kRelaxed);
+  counters().uploaded_live[1].fetch_add(s->slice_bytes ? s->slice_bytes : size, kRelaxed);
   return s;
 }
 

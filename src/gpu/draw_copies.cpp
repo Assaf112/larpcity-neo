@@ -351,6 +351,20 @@ std::optional<u64> root_view(const HostList* list, Memo& memo, u64 address, u64 
     if (!shadow) return std::nullopt;
   }
   const u64 len = std::min<u64>(shadow->left(address), u64{1} << 16);
+  // Root CBVs have no descriptor length. A 64-KiB load window must never
+  // include the next slice, even for an aligned address in the first one.
+  if (shadow->slice_bytes) {
+    if (!list || !len || !shadow->buffer) return std::nullopt;
+    shadow::Shadow::refresh(shadow, as_list(list), address, len, kAsk);
+    auto* const source = static_cast<ID3D12Resource*>(shadow->buffer.get());
+    auto padded = list->padded_constants(source, shadow->offset(address), len, u64{1} << 16);
+    if (padded) {
+      std::lock_guard reads(list->card_reads_mu);
+      list->card_reads.emplace_back(reinterpret_cast<usize>(shadow.get()), static_cast<usize>(address),
+                                    static_cast<usize>(address + len));
+    }
+    return padded;
+  }
   const u64 gpu = shadow->gpu(address);
   if (gpu % 256 == 0) {
     shadow::Shadow::refresh(shadow, as_list(list), address, len, kAsk);

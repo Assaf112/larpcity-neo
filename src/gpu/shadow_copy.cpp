@@ -254,15 +254,15 @@ Shadow::~Shadow() {
   if (mapped) c.mapped[0].fetch_sub(len, kRelaxed);
   if (uploaded) {
     c.uploaded_live[0].fetch_sub(1, kRelaxed);
-    c.uploaded_live[1].fetch_sub(lines64(len), kRelaxed);
+    c.uploaded_live[1].fetch_sub(slice_bytes ? slice_bytes : lines64(len), kRelaxed);
   } else if (fed_heap) {
   } else if (owned_memory) {
     c.owned_live[0].fetch_sub(1, kRelaxed);
-    c.owned_live[1].fetch_sub(lines64(len), kRelaxed);
+    c.owned_live[1].fetch_sub(slice_bytes ? slice_bytes : lines64(len), kRelaxed);
     if (window) c.owned_live[2].fetch_sub(1, kRelaxed);
     if (taken) {
       c.taken_live[0].fetch_sub(1, kRelaxed);
-      c.taken_live[1].fetch_sub(lines64(len), kRelaxed);
+      c.taken_live[1].fetch_sub(slice_bytes ? slice_bytes : lines64(len), kRelaxed);
     }
   } else if (!card && !window && !mapped && lines64(len) < kCardLeast) {
     c.small[0].fetch_sub(1, kRelaxed);

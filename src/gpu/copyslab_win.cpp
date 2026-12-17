@@ -229,11 +229,21 @@ void maintain(Pool& pool, Bucket& bucket, u64 width) {
   }
   {
     const std::lock_guard guard(bucket.lock);
-    if (!std::exchange(bucket.wanted, false) || bucket.ready.size() > count / 4) return;
+    if (!bucket.wanted) return;
+    if (bucket.ready.size() > count / 4 || Clock::now() - bucket.last_request >= std::chrono::seconds(60)) {
+      bucket.wanted = false;
+      return;
+    }
+    // Leave the request pending while capped so repeated misses do not signal the worker.
+    if (width * count > pool.limit - pool.bytes || Clock::now() < bucket.retry_after) return;
+    bucket.wanted = false;
   }
-  if (width * count > pool.limit - pool.bytes || Clock::now() < bucket.retry_after) return;
   if (!grow(pool, bucket, width)) {
-    bucket.retry_after = Clock::now() + std::chrono::seconds(1);
+    {
+      const std::lock_guard guard(bucket.lock);
+      bucket.retry_after = Clock::now() + std::chrono::seconds(1);
+      bucket.wanted = true;
+    }
     LARP_LOG_ONCE(Warn, "gpu", "copy slab creation failed, using committed buffers", log_arg("size", width));
   }
 }
@@ -243,10 +253,19 @@ DWORD WINAPI worker(void* context) {
   SetThreadDescription(GetCurrentThread(), L"larp-copy-slabs");
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
   try {
+    bool pending = false;
     for (;;) {
-      const DWORD result = WaitForSingleObject(pool.wake, pool.bytes ? 50 : INFINITE);
+      const DWORD result = WaitForSingleObject(pool.wake, pool.bytes ? 50 : pending ? 1000 : INFINITE);
       if (result == WAIT_FAILED) break;
-      for (usize i = 0; i < kClasses; ++i) maintain(pool, pool.classes[i], (i + 1) * kStep);
+      pending = false;
+      for (usize i = 0; i < kClasses; ++i) {
+        auto& bucket = pool.classes[i];
+        maintain(pool, bucket, (i + 1) * kStep);
+        if (!pool.bytes) {
+          const std::lock_guard guard(bucket.lock);
+          pending |= bucket.wanted;
+        }
+      }
     }
   } catch (const std::bad_alloc&) {
     // An interrupted retirement cannot be made reusable. Leave its backing with the process host.

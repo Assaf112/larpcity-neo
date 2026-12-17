@@ -231,12 +231,13 @@ TEST(gpu_host_sends_clock_observes_only_outstanding_graphics_copy_waits) {
 
 TEST(gpu_host_sends_card_sent_does_not_publish_a_failed_signal) {
   ho::detail::reset_card_clock();
-  with_stand_ins([](ho::Host& host) {
+  ho::CardClock* clock = nullptr;
+  with_stand_ins([&clock](ho::Host& host) {
     auto calls = lists();
     calls.create_fence = [](ID3D12Device*) { return reinterpret_cast<ID3D12Fence*>(&g_graphics); };
     calls.spawn = [](std::string, std::function<void()>) -> std::optional<std::string> { return std::nullopt; };
     ho::set_lists_calls(calls);
-    auto* clock = ho::card_clock(host);
+    clock = ho::card_clock(host);
     REQUIRE(clock && clock == ho::current_card_clock());
     auto sends = ho::send_calls();
     sends.signal = [](void* queue, void* fence, u64 value) -> std::expected<void, ho::WinError> {
@@ -266,6 +267,7 @@ TEST(gpu_host_sends_card_sent_does_not_publish_a_failed_signal) {
     CK(clock->state.sent[0] == 1 && !clock->state.idle[0] && clock->state.gaps.sends == 1);
   });
   ho::detail::reset_card_clock();
+  delete clock;
 }
 
 TEST(gpu_host_sends_no_list) {

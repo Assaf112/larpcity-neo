@@ -1154,6 +1154,7 @@ void enqueue(const std::shared_ptr<Pending>& p) {
 // is short. LARP_PRELOAD_FLUSH_S (default 120): how long it waits at most for
 // the blob writer before leaving.
 void preload_done(u64 made) {
+  shader_cache::checkpoint();
   blobs::save_created();
   // The blobs are written by their own thread: until it has none left.
   const Duration limit = seconds(detail::flush_limit_s(view(env("LARP_PRELOAD_FLUSH_S"))));

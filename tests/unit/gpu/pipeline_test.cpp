@@ -542,6 +542,11 @@ TEST(gpu_pipeline_objects_through_the_device) {
   graphics.stages[0] = {v.data(), v.size()};
   REQUIRE(at<Graphics>(dev, 10)(dev, &graphics, &pl::kPipelineIids[0], &g) == 0 && g != nullptr);
   CHECK(pl::shaders_of(g).size() == 1 && pl::shaders_of(g)[0]->stage == "vertex");
+  // The published list applies to pipelines already created, and is replaced whole.
+  pl::detail::set_skip_hashes({shaders[0]->hash});
+  CHECK(pl::is_skipped(a) && pl::is_skipped(b) && pl::is_skipped(s) && !pl::is_skipped(g));
+  pl::detail::set_skip_hashes({});
+  CHECK(!pl::is_skipped(a));
   // The device is the parent; the last release frees.
   ob::This parent = nullptr;
   CHECK(at<ob::Hresult (*)(ob::This, const ob::Iid*, ob::This*)>(a, 7)(a, &gpu::device::kIid, &parent) == 0);
@@ -551,6 +556,35 @@ TEST(gpu_pipeline_objects_through_the_device) {
   CHECK(pl::detail::alive() == alive);
   const auto counts = pl::make::detail::counts();
   CHECK(counts.created_compute >= 3 && counts.created_graphics >= 1 && counts.workers >= 2);
+}
+
+TEST(gpu_pipeline_skip_reads_do_not_take_the_lock) {
+  const auto c = container(0x0300'0011);
+  const pl::Shaders shaders{pl::shader("compute", c)};
+  const auto other = pl::shader("compute", container(0x0300'0012));
+  REQUIRE(shaders.size() == 1);
+  pl::detail::set_skip_hashes({});
+  CHECK(!pl::detail::skipped(shaders).has_value());
+  pl::detail::set_skip_hashes({shaders[0]->hash});
+  CHECK(pl::detail::skipped(shaders) == shaders[0]->hash);
+  pl::detail::set_skip_hashes({other->hash});
+  CHECK(!pl::detail::skipped(shaders).has_value());
+  pl::detail::set_skip_hashes({shaders[0]->hash});
+  std::atomic<bool> done{false};
+  bool matched = false;
+  {
+    auto held = pl::detail::lock_skip_hashes_for_tests();
+    std::jthread reader([&] {
+      matched = pl::detail::skipped(shaders) == shaders[0]->hash;
+      done.store(true, std::memory_order_release);
+    });
+    // Before the snapshot, skipped() waited on this lock; it must finish now.
+    CHECK(until([&] { return done.load(std::memory_order_acquire); }, 5'000));
+    held.unlock();
+    reader.join();
+  }
+  CHECK(matched);
+  pl::detail::set_skip_hashes({});
 }
 
 TEST(gpu_pipeline_live_ownership_and_retry) {
@@ -960,11 +994,13 @@ TEST(gpu_pipeline_sampler_generation_separates_blob_names) {
 TEST(gpu_pipeline_warm_manifest) {
   namespace mf = pl::manifest;
   using mf::detail::Parts;
+  static_assert(![]<class T>(const T*) { return requires(const T& p) { p.exe; }; }(static_cast<const Parts*>(nullptr)));
   const auto parts = [] {
     Parts p;
     const std::string_view dir = "C:/cache/pipelines/blobs-windows-v1-x";
     p.dir.assign(dir.begin(), dir.end());
-    p.exe.fill(1);
+    p.translator.fill(1);
+    p.description.fill(4);
     p.translation.fill(2);
     p.replacements.fill(3);
     p.driver = 61664;
@@ -977,7 +1013,8 @@ TEST(gpu_pipeline_warm_manifest) {
   // Every part changes the identity.
   const std::vector<void (*)(Parts&)> flips = {
       [](Parts& p) { p.dir.push_back('2'); },
-      [](Parts& p) { p.exe[31] ^= 1; },
+      [](Parts& p) { p.translator[31] ^= 1; },
+      [](Parts& p) { p.description[0] ^= 1; },
       [](Parts& p) { p.translation[0] ^= 1; },
       [](Parts& p) { p.diagnostics = true; },
       [](Parts& p) { p.replacements[5] ^= 1; },
@@ -1034,8 +1071,12 @@ TEST(gpu_pipeline_warm_manifest) {
   identity.fill(7);
   const mf::Entries entries = {{name(1), name(2)}, {name(3), name(4)}, {name(5), name(6)}};
   const auto bytes = mf::detail::encode(identity, entries);
-  CHECK(bytes.size() == mf::kHeader + 3 * mf::kRecord && std::memcmp(bytes.data(), "VICMAN01", 8) == 0);
+  CHECK(mf::kFile == "warm-manifest-v2.bin");
+  CHECK(bytes.size() == mf::kHeader + 3 * mf::kRecord && std::memcmp(bytes.data(), "VICMAN02", 8) == 0);
   CHECK(mf::detail::decode(bytes, identity) == std::optional(entries));
+  auto v1 = bytes;
+  std::memcpy(v1.data(), "VICMAN01", 8);
+  CHECK(!mf::detail::decode(v1, identity));
   auto torn = bytes;
   torn.insert(torn.end(), mf::kRecord - 1, u8{9});
   CHECK(mf::detail::decode(torn, identity) == std::optional(entries));
@@ -1097,9 +1138,30 @@ TEST(gpu_pipeline_warm_manifest) {
   CHECK(mf::detail::parse_mode(std::nullopt) == mf::Mode::On);
   for (const std::string_view on : {"1", "", " ", "on", "TRUE", "yes", "2", "disabled", "verify-all", "\"0\""})
     CHECK(mf::detail::parse_mode(on) == mf::Mode::On);
-  // Without a loaded manifest nothing is listed, noted or written.
+  // Without a loaded manifest nothing is listed, noted or written. An earlier test's workers may have loaded
+  // one (its load no longer reads the executable, so it can finish first): detach it.
+  mf::detail::detach_loaded();
   CHECK(mf::mode() == mf::Mode::Off && !mf::expected(key) && !mf::flush());
   drop_scratch();
+}
+
+TEST(gpu_pipeline_description_sources) {
+  const auto sources = pl::manifest::description_sources();
+  REQUIRE(!sources.empty());
+  bool has_host = false, has_state = false, has_samplers = false, has_root = false, has_formats = false;
+  for (usize i = 0; i < sources.size(); ++i) {
+    CHECK(!sources[i].path.empty() && !sources[i].text.empty());
+    if (i > 0) CHECK(sources[i - 1].path < sources[i].path);
+    if (sources[i].path == "src/gpu/pipeline_host_win.cpp") has_host = true;
+    if (sources[i].path == "src/gpu/pipeline_state_win.cpp") has_state = true;
+    if (sources[i].path == "src/gpu/pipeline_samplers_win.cpp") has_samplers = true;
+    if (sources[i].path == "src/gpu/root_win.cpp") has_root = true;
+    if (sources[i].path == "src/gpu/formats.cpp") has_formats = true;
+  }
+  CHECK(has_host && has_state && has_samplers && has_root && has_formats);
+  const fs::path root = LARP_SOURCE_ROOT;
+  REQUIRE(!root.empty() && fs::exists(root / "src/gpu"));
+  for (const auto& s : sources) CHECK(read_text(root / fs::path(s.path)) == s.text);
 }
 
 // ---- pipeline/blobs.rs (blobs/tests.rs) ----

@@ -865,10 +865,12 @@ bool mapped_pages(usize from, usize to, std::vector<std::pair<usize, std::pair<u
 
 }  // namespace detail
 
-void* XMemVirtualAlloc(void* base, usize size, u32 kind, u64 flags, u32 protect) {
+namespace {
+
+void* virtual_alloc(void* base, usize size, u32 kind, u64 flags, u32 protect, usize alignment) {
   const u32 asked_kind = kind, asked_protect = protect;
   const auto [lowest, highest] = detail::address_range(flags);
-  const usize alignment = (kind & (kPages2M | kPages64KBit)) == kPages2M ? 2 * kMiB : 0;
+  if ((kind & (kPages2M | kPages64KBit)) == kPages2M) alignment = std::max(alignment, 2 * kMiB);
   protect = (protect & kHostProtection) == 0 ? kPageNoAccess : protect & kHostProtection;
   // A reservation of 64 KiB pages takes physical pages later
   // (XMemMapPhysicalPages); on the host only a placeholder can.
@@ -932,6 +934,12 @@ void* XMemVirtualAlloc(void* base, usize size, u32 kind, u64 flags, u32 protect)
   return at;
 }
 
+}  // namespace
+
+void* XMemVirtualAlloc(void* base, usize size, u32 kind, u64 flags, u32 protect) {
+  return virtual_alloc(base, size, kind, flags, protect, 0);
+}
+
 // shortcut: every committed page reports graphics memory and no tag, since
 // all of it is GPU-reachable here; remember the flags of XMemVirtualAlloc
 // regions if a title tells CPU-only memory apart.
@@ -958,8 +966,13 @@ void XMemFree(void* address, u64 attributes) {
 }
 
 void* XMemAllocDefault(usize size, u64 attributes) {
-  if (attributes & kAlloc32Bit)
-    return XMemVirtualAlloc(nullptr, size, kMemReserve | kMemCommit, kGraphics | kAddress32Bit, kPageReadWrite);
+  if (attributes & kAlloc32Bit) {
+    const usize alignment = usize{1} << std::max<u64>(attributes >> kAlignmentShift & 0x1f, 4);
+    // The host aligns below 4 GiB to its 64 KiB allocation granularity;
+    // finer requests hold already, and both attempts take any coarser one.
+    return virtual_alloc(nullptr, size, kMemReserve | kMemCommit, kGraphics | kAddress32Bit, kPageReadWrite,
+                         alignment > kPage ? alignment : usize{0});
+  }
   usize block_size = 0, align = 0;
   if (!detail::layout(size, attributes, &block_size, &align)) return nullptr;
   // shortcut: the host heap's addresses lie above 2^40, unlike the

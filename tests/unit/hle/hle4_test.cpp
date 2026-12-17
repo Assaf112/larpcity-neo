@@ -1352,6 +1352,31 @@ TEST(audio_xma_contexts_decode_into_their_output_rings) {
   CHECK(!audio::detail::produced(1).has_value());
 }
 
+TEST(audio_xma_pcm_queue_survives_single_block_refills) {
+  XmaRig rig(4 * audio::detail::kBlockBytes);
+  REQUIRE(rig.ok);
+  const audio::detail::Context context = rig.context(1);
+  // Six silent frames plus the final overlap tail require repeated small
+  // ring refills while decoded samples remain queued between mixer blocks.
+  context.set(0, 2u | 1u << 20 | 4u << 22);
+  context.set(1, 1u << 31 | 3u << 27);
+  context.set(2, 32);
+  context.set(5, rig.input_apu);
+  context.set(7, rig.output_apu);
+  rig.submit(audio::detail::kEnableXma, {1});
+  audio::detail::pump_once();
+  for (int i = 0; i < 40 && !(context.field(2, 31, 1) == 1 && context.field(1, 31, 1) == 1); ++i) {
+    rig.submit(audio::detail::kAdvanceXmaRead, {1, 1});
+    audio::detail::pump_once();
+  }
+  CHECK(context.field(2, 31, 1) == 1);
+  CHECK(context.field(1, 31, 1) == 1);
+  CHECK(context.field(2, 26, 5) == audio::detail::kInputInvalid);
+  CHECK(audio::detail::produced(1) == std::optional<usize>(26 * audio::detail::kSamplesPerBlock));
+  CHECK(rig.bytes_are(0, rig.ring_bytes, 0));
+  rig.submit(audio::detail::kDisableXma, {1});
+}
+
 TEST(audio_xma_queued_input_stays_ahead_of_a_refill) {
   for (const u32 first : {0u, 1u}) {
     XmaRig rig(4 * audio::detail::kBlockBytes);

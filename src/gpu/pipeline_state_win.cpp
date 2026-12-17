@@ -393,6 +393,9 @@ bool GraphicsState::read(u32 kind, const u8* at) {
   return true;
 }
 
+// Everything this description depends on must come from a file in LARP_PIPELINE_DESC_SOURCES (CMakeLists.txt): the warm
+// manifest's identity hashes those files, and one missing from the list only leaves a stale manifest (pipelines
+// compiled in play again, never a wrong one).
 std::string GraphicsState::describe() const {
   std::string out;
   blend_desc(out, blend);

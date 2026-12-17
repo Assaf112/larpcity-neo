@@ -127,6 +127,7 @@ std::vector<u8> pe_with_tls_callback(u64 first_callback_va) {
   put<u32>(d, kSectionHeader + 12, 0x1000);  // VirtualAddress
   put<u32>(d, kSectionHeader + 16, 0x200);   // SizeOfRawData
   put<u32>(d, kSectionHeader + 20, 0x200);   // PointerToRawData
+  put<u32>(d, kSectionHeader + 36, 0x6000'0020);  // code, execute, read
   put<u64>(d, 0x200 + 24, kImageBase + 0x1100);  // AddressOfCallbacks: file offset 0x300
   put<u64>(d, 0x300, first_callback_va);
   return d;
@@ -140,9 +141,62 @@ TEST(pe_tls_callback_rva_outside_image_is_rejected) {
   CHECK(r.error().code == Errc::Malformed);
 }
 
+TEST(pe_entry_rva_outside_image_is_rejected) {
+  Arena a;
+  // A nonzero entry RVA at or past SizeOfImage.
+  auto d = pe_with_tls_callback(0);
+  put<u32>(d, kOptionalHeader + 16, 0x2000);
+  auto r = pe::ImageInfo::parse(d, a);
+  REQUIRE(!r.has_value());
+  CHECK(r.error().code == Errc::Malformed);
+
+  d = pe_with_tls_callback(0);
+  put<u32>(d, kOptionalHeader + 16, 0xF000'0000);
+  r = pe::ImageInfo::parse(d, a);
+  REQUIRE(!r.has_value());
+  CHECK(r.error().code == Errc::Malformed);
+
+  // Zero still means no entry point.
+  d = pe_with_tls_callback(0);
+  put<u32>(d, kOptionalHeader + 16, 0);
+  r = pe::ImageInfo::parse(d, a);
+  REQUIRE(r.has_value());
+  CHECK(r->entry_rva == 0);
+}
+
+TEST(pe_entry_rva_must_be_in_an_executable_section) {
+  Arena a;
+  // Inside the image, but the entry's section is not executable.
+  auto d = pe_with_tls_callback(0);
+  put<u32>(d, kSectionHeader + 36, 0xC000'0040);  // data, read, write
+  auto r = pe::ImageInfo::parse(d, a);
+  REQUIRE(!r.has_value());
+  CHECK(r.error().code == Errc::Malformed);
+
+  // Inside the image, but in the headers rather than a section.
+  d = pe_with_tls_callback(0);
+  put<u32>(d, kOptionalHeader + 16, 0x100);
+  r = pe::ImageInfo::parse(d, a);
+  REQUIRE(!r.has_value());
+  CHECK(r.error().code == Errc::Malformed);
+}
+
 TEST(pe_tls_callback_rva_inside_image_parses) {
   Arena a;
   const auto d = pe_with_tls_callback(kImageBase + 0x1200);
+  const auto r = pe::ImageInfo::parse(d, a);
+  REQUIRE(r.has_value());
+  REQUIRE(r->tls.has_value());
+  REQUIRE(r->tls->callback_vas.size() == 1);
+  CHECK(r->tls->callback_vas[0] == kImageBase + 0x1200);
+}
+
+// Upstream #5386: a section whose VirtualSize is 0 is mapped over its
+// SizeOfRawData, so a TLS directory in one is found.
+TEST(pe_tls_in_a_section_with_virtual_size_zero_parses) {
+  Arena a;
+  auto d = pe_with_tls_callback(kImageBase + 0x1200);
+  put<u32>(d, kSectionHeader + 8, 0);  // VirtualSize
   const auto r = pe::ImageInfo::parse(d, a);
   REQUIRE(r.has_value());
   REQUIRE(r->tls.has_value());

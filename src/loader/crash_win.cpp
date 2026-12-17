@@ -86,10 +86,11 @@ DWORD64& gpr(CONTEXT& context, u8 n) noexcept {
 }
 
 // SSE4a's extrq/insertq (register forms, the only ones there are) on the
-// saved XMM registers; returns the instruction's length. The caller's code
-// bytes are readable up to the instruction's end.
-std::optional<usize> sse4a(const u8* code, M128A* xmm) noexcept {
+// saved XMM registers; returns the instruction's length. `code` are the
+// faulting instruction's readable bytes, inside its page.
+std::optional<usize> sse4a(std::span<const u8> code, M128A* xmm) noexcept {
   const auto b = [code](usize i) -> u32 { return code[i]; };
+  if (code.size() < 2) return std::nullopt;
   const u32 prefix = b(0);
   u32 rex = 0;
   usize at = 1;
@@ -97,9 +98,11 @@ std::optional<usize> sse4a(const u8* code, M128A* xmm) noexcept {
     rex = b(1);
     at = 2;
   }
-  if (!(prefix == 0x66 || prefix == 0xf2) || b(at) != 0x0f || !(b(at + 1) == 0x78 || b(at + 1) == 0x79)) {
+  if (!(prefix == 0x66 || prefix == 0xf2) || code.size() < at + 2 || b(at) != 0x0f ||
+      !(b(at + 1) == 0x78 || b(at + 1) == 0x79)) {
     return std::nullopt;
   }
+  if (code.size() < at + 3) return std::nullopt;
   const u32 modrm = b(at + 2);
   if ((modrm >> 6) != 3) return std::nullopt;
   const usize dst = ((modrm >> 3) & 7) | ((rex & 4) << 1);
@@ -108,6 +111,7 @@ std::optional<usize> sse4a(const u8* code, M128A* xmm) noexcept {
   u32 field_len = 0, field_index = 0;
   usize len = 0;
   if (immediate) {
+    if (code.size() < at + 5) return std::nullopt;
     field_len = b(at + 3);
     field_index = b(at + 4);
     len = at + 5;
@@ -145,21 +149,19 @@ bool emulate_amd_only(EXCEPTION_POINTERS* info) noexcept {
   CONTEXT& context = *info->ContextRecord;
   if (record.ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION) return false;
   const u8* code = reinterpret_cast<const u8*>(context.Rip);
-  u8 head[3];
-  std::memcpy(head, code, 3);
-  if (head[0] == 0x0f && head[1] == 0x01 && head[2] == 0xfc) {
+  // Only bytes inside the faulting instruction's page are read: the next
+  // page may not be mapped.
+  const usize room = 0x1000 - static_cast<usize>(context.Rip & 0xfff);
+  u8 bytes[32] = {};
+  const usize n = room < sizeof bytes ? room : sizeof bytes;
+  std::memcpy(bytes, code, n);
+  if (n >= 3 && bytes[0] == 0x0f && bytes[1] == 0x01 && bytes[2] == 0xfc) {
     std::memset(reinterpret_cast<void*>(context.Rax & ~u64{63}), 0, 64);
-  } else if (head[0] == 0x0f && head[1] == 0x01 && head[2] == 0xfa) {
+  } else if (n >= 3 && bytes[0] == 0x0f && bytes[1] == 0x01 && bytes[2] == 0xfa) {
     // nothing to do
-  } else if (head[0] == 0x0f && head[1] == 0x01 && head[2] == 0xfb) {
+  } else if (n >= 3 && bytes[0] == 0x0f && bytes[1] == 0x01 && bytes[2] == 0xfb) {
     SwitchToThread();
   } else {
-    // Only bytes inside the faulting instruction's page are read: the next
-    // page may not be mapped.
-    const usize room = 0x1000 - static_cast<usize>(context.Rip & 0xfff);
-    u8 bytes[32] = {};
-    const usize n = room < sizeof bytes ? room : sizeof bytes;
-    std::memcpy(bytes, code, n);
     if (const auto pass = detail::clwb_loop(std::span<const u8>(bytes, n))) {
       // A whole write-back loop in one exception (see clwb_loop).
       const u64 limit = gpr(context, pass->limit);
@@ -177,7 +179,7 @@ bool emulate_amd_only(EXCEPTION_POINTERS* info) noexcept {
         return true;
       }
     }
-    const auto len = sse4a(code, context.FltSave.XmmRegisters);
+    const auto len = sse4a(std::span<const u8>(bytes, n), context.FltSave.XmmRegisters);
     if (!len) return false;
     context.Rip += *len;
     return true;

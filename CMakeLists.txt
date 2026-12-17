@@ -217,6 +217,7 @@ larp_library(larp_gpu
   $<$<PLATFORM_ID:Windows>:src/gpu/resource_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/heaps_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/residency_win.cpp>
+  src/gpu/perf_flags.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/perf_flags_win.cpp>
   # skinstat.rs: the peds' sun-tan textures.
   $<$<PLATFORM_ID:Windows>:src/gpu/skinstat_win.cpp>
@@ -638,7 +639,7 @@ target_include_directories(larp_hle PRIVATE "${PROJECT_BINARY_DIR}/generated")
 # one place the GPU layer behind the runtime is chosen.
 if(WIN32)
   add_executable(larp apps/larp/main.cpp apps/larp/main_win.cpp apps/larp/cli.cpp apps/larp/run.cpp apps/larp/gpu.cpp
-    apps/larp/console_utf8.cpp)
+    apps/larp/console_utf8.cpp apps/larp/imports_report.cpp)
   target_link_libraries(larp PRIVATE larp_hle larp_gpu larp_loader larp_game larp_core)
   # Use the compiler target even with Ninja, where the generator platform can be empty.
   if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64")
@@ -733,6 +734,9 @@ endif()
 if(LARP_TESTS)
   enable_testing()
   if(WIN32)
+    add_library(larp_test_fake_dxc SHARED tests/unit/shader/fake_dxc.cpp)
+    target_compile_definitions(larp_test_fake_dxc PRIVATE LARP_FAKE_DXC_EXPORT)
+    add_library(larp_test_fake_dll SHARED tests/unit/shader/fake_dxc.cpp)
     add_executable(shader_index tools/shader_index.cpp)
     target_link_libraries(shader_index PRIVATE larp_shader)
     add_executable(pipeline_index EXCLUDE_FROM_ALL tools/pipeline_index.cpp)
@@ -834,6 +838,7 @@ if(LARP_TESTS)
     tests/unit/shader/emit_test.cpp
     tests/unit/shader/opt_soundness_test.cpp
     tests/unit/shader/translation_options_test.cpp
+    $<$<PLATFORM_ID:Windows>:tests/unit/shader/validator_test.cpp>
     tests/unit/pe/image_test.cpp
     tests/unit/formats/bcpack_test.cpp
     tests/unit/formats/xma_test.cpp
@@ -844,6 +849,11 @@ if(LARP_TESTS)
   target_include_directories(larp_unit PRIVATE tests/unit)
   target_compile_definitions(larp_unit PRIVATE LARP_SOURCE_ROOT="${PROJECT_SOURCE_DIR}")
   target_link_libraries(larp_unit PRIVATE larp_core larp_pe larp_formats larp_loader larp_game larp_pipeline larp_hle larp_gpu larp_shader Zydis)
+  if(WIN32)
+    add_dependencies(larp_unit larp_test_fake_dxc larp_test_fake_dll)
+    target_compile_definitions(larp_unit PRIVATE LARP_FAKE_DXC_PATH="$<TARGET_FILE:larp_test_fake_dxc>"
+      LARP_FAKE_DLL_PATH="$<TARGET_FILE:larp_test_fake_dll>")
+  endif()
   # larp-gpu: the release's small leaves and the modules ported after them.
   target_sources(larp_unit PRIVATE tests/unit/gpu/small_leaves_test.cpp tests/unit/gpu/ownedslab_test.cpp
     tests/unit/gpu/barriers_test.cpp tests/unit/gpu/hudless_test.cpp
@@ -976,6 +986,8 @@ if(LARP_TESTS)
   target_sources(larp_unit PRIVATE tests/unit/app/hooks_test.cpp apps/larp/hooks.cpp apps/larp/pieces.cpp apps/larp/copyback.cpp)
   # `larp inspect` on made images.
   target_sources(larp_unit PRIVATE tests/unit/apps/inspect_test.cpp apps/larp/inspect.cpp)
+  # `larp run --imports-report`: the text, the sum over images, the file and the option.
+  target_sources(larp_unit PRIVATE tests/unit/apps/imports_report_test.cpp apps/larp/imports_report.cpp)
   # neo_shader_dump fails when a native program's GFX10 code does not decode.
   target_sources(larp_unit PRIVATE tests/unit/apps/neo_shader_dump_test.cpp)
   # apps/larp mips, subrender and heap_events (a stand-in layer in the tests).

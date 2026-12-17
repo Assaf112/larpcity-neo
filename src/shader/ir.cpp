@@ -55,13 +55,17 @@ constexpr std::string_view kDropped[] = {
 };
 
 // Appends the register dwords an operand names; reading vccz, execz, scc or
-// lds_direct reads the register behind it. False: out of range.
-bool add_regs(const Operand& op, u8 lanes, std::vector<Reg>& out) {
+// lds_direct reads the register behind it. Scalar codes from kParked up name
+// parked scalars only where allow_parked says so. False: out of range.
+bool add_regs(const Operand& op, u8 lanes, bool allow_parked, std::vector<Reg>& out) {
   switch (op.kind) {
     case Operand::Scalar: {
       if (op.code == gfx10::kNull) return true;
       const u32 end = u32{op.code} + op.dwords;
-      // A machine operand ends within the machine's codes, a parked scalar within those past them.
+      // A machine operand ends within the machine's codes, a parked scalar
+      // within those past them. An 8-bit VALU scalar destination can encode
+      // a code past the machine's, which names no register.
+      if (op.code >= kParked && !allow_parked) return false;
       const u32 limit = op.code < kParked ? 128 : 256;
       if (end > limit) return false;
       for (u32 c = op.code; c < end; ++c) out.push_back(Reg::s(c));
@@ -117,8 +121,10 @@ std::expected<std::optional<Effects>, ShaderError> effects(const Instruction& in
     for (u32 i = 0; i < lanes; ++i) out.push_back(Reg::s(code + i));
   };
   bool bad = false;
+  // build writes parked codes only into the scalar ALU moves unspill makes.
+  const bool allow_parked = std::holds_alternative<gf::Sop>(fields);
   const auto regs = [&](const Operand& op, std::vector<Reg>& out) {
-    if (!add_regs(op, lanes, out)) bad = true;
+    if (!add_regs(op, lanes, allow_parked, out)) bad = true;
     return !bad;
   };
   const auto out_of_bounds = [&] { return isa(inst.offset, "register range out of bounds"); };
@@ -268,11 +274,14 @@ std::expected<std::optional<Effects>, ShaderError> effects(const Instruction& in
   }
 #undef REGS
   if (vector) mask(r, kExec);
-  std::vector<Reg> unique;
-  unique.reserve(r.size());
-  for (const Reg reg : r)
-    if (!contains_v(unique, reg)) unique.push_back(reg);
-  return std::optional<Effects>(Effects{std::move(unique), std::move(w)});
+  const auto dedupe = [](const std::vector<Reg>& regs) {
+    std::vector<Reg> unique;
+    unique.reserve(regs.size());
+    for (const Reg reg : regs)
+      if (!contains_v(unique, reg)) unique.push_back(reg);
+    return unique;
+  };
+  return std::optional<Effects>(Effects{dedupe(r), dedupe(w)});
 }
 
 // ---- register sets --------------------------------------------------------
@@ -513,8 +522,10 @@ std::vector<Move> unspill(std::vector<Instruction>& list, const std::vector<usiz
       for (usize k = 0; k < n_reads + writes.size(); ++k) {
         const Reg reg = k < n_reads ? reads[k] : writes[k - n_reads];
         if (relative && k < n_reads && reg.is_v()) continue;
-        if (reg.is_s()) used[reg.n()] = true;
-        else if (reg.is_v() && park && park->reg == reg.n()) stores[reg.n()] = true;
+        if (reg.is_s()) {
+          if (usize{reg.n()} >= used.size()) return {};
+          used[reg.n()] = true;
+        } else if (reg.is_v() && park && park->reg == reg.n()) stores[reg.n()] = true;
         else if (reg.is_v()) other[reg.n()] = true;
       }
     }

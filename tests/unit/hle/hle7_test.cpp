@@ -258,6 +258,25 @@ TEST(dstorage_zlib_file_retry_recovers_only_bounded_exact_file_blocks) {
   release(f);
 }
 
+TEST(dstorage_zero_read_diagnostic_is_opt_in_file_only_and_bounded) {
+  ds::Request request{};
+  request.options = ds::kZlib;
+  request.source = reinterpret_cast<void*>(1);
+  const std::array<u8, 4> zero{};
+  const std::array<u8, 4> nonzero{0, 0, 1, 0};
+  CHECK(ds::detail::all_zero_zlib_file_source_for_tests(request, zero, true));
+  CHECK(!ds::detail::all_zero_zlib_file_source_for_tests(request, zero, false));
+  CHECK(!ds::detail::all_zero_zlib_file_source_for_tests(request, nonzero, true));
+  CHECK(!ds::detail::all_zero_zlib_file_source_for_tests(request, {}, true));
+  request.options |= ds::kMemorySource;
+  CHECK(!ds::detail::all_zero_zlib_file_source_for_tests(request, zero, true));
+  request.options = ds::kBcpack;
+  CHECK(!ds::detail::all_zero_zlib_file_source_for_tests(request, zero, true));
+  request.options = ds::kZlib;
+  std::vector<u8> oversized((1u << 20) + 1, 0);
+  CHECK(!ds::detail::all_zero_zlib_file_source_for_tests(request, oversized, true));
+}
+
 TEST(dstorage_unsupported_requests_fail_and_close_drops_unsubmitted) {
   void* f = factory();
   void* q = make_queue(f, 8, 1);

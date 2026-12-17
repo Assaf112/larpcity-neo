@@ -250,7 +250,7 @@ TEST(gpu_host_sends_card_sent_does_not_publish_a_failed_signal) {
     ho::card_sent(host, 0);
     const std::vector<std::string> want{
         "signal G G 1",
-        std::format("fail the card's clock fence could not be signalled on the graphics queue ({})",
+        std::format("log the card's clock fence could not be signalled on the graphics queue ({})",
                     ho::error_text(err))};
     CK(g_said == want);
     CK(clock->state.sent[0] == 0 && clock->state.idle[0] == idle && clock->state.gaps.sends == 0);

@@ -612,8 +612,8 @@ void card_sent(Host& host, usize queue) {
     }
   }
   if (failed) {
-    c().fail(std::format("the card's clock fence could not be signalled on the {} queue ({})", queues::name(queue),
-                         error_text(*failed)));
+    l().log(Level::Warn, std::format("the card's clock fence could not be signalled on the {} queue ({})",
+                                     queues::name(queue), error_text(*failed)));
     return;
   }
   clock->sent[queue].notify_one();

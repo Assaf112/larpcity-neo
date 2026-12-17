@@ -2,6 +2,8 @@
 
 #include <format>
 
+#include "../common/graphics_presets.h"
+
 namespace larp::launcher {
 
 namespace {
@@ -9,33 +11,15 @@ namespace {
 constexpr std::string_view kYouHave = " (you have ";
 constexpr std::string_view kByMode = ". The graphics mode gives this by itself";
 
-struct ModeSetting {
-  std::string_view key;
-  std::string_view value;
-};
-
-constexpr ModeSetting kLowSettings[] = {
-    {"resolution", "1920x1080"},
-    {"frame_rate", "30"},
-};
-
-constexpr ModeSetting kLowestSettings[] = {
-    {"resolution", "1280x720"},
-    {"frame_rate", "30"},
-    {"texture_detail", "1 level down"},
-    {"rt_dynamic_shadows", "off"},
-    {"bvh_quality", "low"},
-};
-
 bool preset_supplies(std::string_view mode, std::string_view key, std::string_view value) {
   if (same_text(mode, "low")) {
-    for (const ModeSetting& setting : kLowSettings)
-      if (setting.key == key && same_text(setting.value, value)) return true;
+    for (const presets::Setting& setting : presets::kLowSettings)
+      if (setting.name == key && same_text(setting.value, value)) return true;
     return false;
   }
   if (same_text(mode, "lowest")) {
-    for (const ModeSetting& setting : kLowestSettings)
-      if (setting.key == key && same_text(setting.value, value)) return true;
+    for (const presets::Setting& setting : presets::kLowestSettings)
+      if (setting.name == key && same_text(setting.value, value)) return true;
   }
   return false;
 }

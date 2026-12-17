@@ -11,6 +11,10 @@
 #include <mutex>
 #include <unordered_set>
 
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
+
 #include "larp/gpu/bufobj.h"
 #include "larp/gpu/cardmem.h"
 #include "larp/gpu/copy_same.h"
@@ -175,7 +179,11 @@ ShadowRef direct_copy(DirectPool& pool, u64 start, u64 len) {
     auto made = h.card_mapped_buffer(slab);
     if (!made.buffer || !made.data || !gpu_of(made.buffer)) return {};
     std::memset(made.data, 0, static_cast<usize>(slab));
+#if defined(_M_X64) || defined(__x86_64__)
+    _mm_sfence();
+#else
     std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
     std::lock_guard lock(pool.lock);
     if (pool.next <= slab - capacity) resource = pool.current.lock();
     if (resource) {
@@ -216,10 +224,13 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
     }
     let_go(heap);
   }
-  const bool taken = !window && h.in_taken && h.in_taken(static_cast<usize>(start), static_cast<usize>(len));
-  auto readback = taken && h.readback_of ? h.readback_of(static_cast<usize>(start), static_cast<usize>(len)) : nullptr;
   ShadowRef s;
-  if (!buffer && taken && !readback) s = direct_copy(g_taken, start, len);
+  const auto taken = [&] {
+    return !window && h.in_taken && h.in_taken(static_cast<usize>(start), static_cast<usize>(len));
+  };
+  if (!buffer && len <= (48u << 10) && h.direct_slab && h.direct_slab() && taken() &&
+      (!h.readback_of || !h.readback_of(static_cast<usize>(start), static_cast<usize>(len))))
+    s = direct_copy(g_taken, start, len);
   if (!s && !buffer && h.slab_place) {
     ownedslab::Placed placed;
     if (h.slab_place(size, &heap, &offset, &placed)) {
@@ -245,7 +256,7 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
   s->watched.store(kNotWatched, kRelaxed);
   s->window = window;
   s->owned_memory = true;
-  s->taken = taken;
+  s->taken = s->slice_bytes != 0 || taken();
   auto& c = counters();
   c.owned_live[0].fetch_add(1, kRelaxed);
   c.owned_live[1].fetch_add(size, kRelaxed);
@@ -253,7 +264,8 @@ ShadowRef owned_copy(u64 start, u64 len, bool window) {
   if (s->taken) {
     c.taken_live[0].fetch_add(1, kRelaxed);
     c.taken_live[1].fetch_add(size, kRelaxed);
-    s->readback_object = std::move(readback);
+    if (!s->slice_bytes && h.readback_of)
+      s->readback_object = h.readback_of(static_cast<usize>(start), static_cast<usize>(len));
     s->readback = s->readback_object != nullptr;
   }
   return s;

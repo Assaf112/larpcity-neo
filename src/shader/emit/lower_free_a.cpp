@@ -673,7 +673,13 @@ bool is_type_neutral_passthrough(const Inst& u, std::span<const Reg> regs) {
   }
   if (const auto* ds = std::get_if<fields::Ds>(&u.fields)) {
     if (!one_of(name, {"ds_swizzle_b32", "ds_bpermute_b32"})) return false;
+    // `ds_swizzle_b32` takes its source value in the address field; `ds_bpermute_b32`'s is in `data`.
+    const bool swizzle = name == "ds_swizzle_b32";
     for (Reg r : regs) {
+      if (swizzle) {
+        if (!has(ds->addr, r)) return false;
+        continue;
+      }
       bool in_data = false;
       for (const Operand& d : ds->data) in_data = in_data || operand_has_reg(d, r);
       if (!(in_data && !has(ds->addr, r))) return false;
@@ -734,6 +740,8 @@ bool is_int_only_consumer(const Inst& u, std::span<const Reg> regs) {
     return true;
   }
   if (const auto* ds = std::get_if<fields::Ds>(&u.fields)) {
+    // `ds_swizzle_b32`'s address field holds its source value, not an address.
+    if (name == "ds_swizzle_b32") return false;
     for (Reg r : regs) {
       bool in_data = false;
       for (const Operand& d : ds->data) in_data = in_data || operand_has_reg(d, r);

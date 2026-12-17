@@ -57,7 +57,9 @@ inline constexpr usize kRegs = 256 + 1 + 256;
 inline constexpr u8 kVcc = 106;
 inline constexpr u8 kM0 = 124;
 inline constexpr u8 kExec = 126;
-// The first scalar code past the machine's (0-127).
+// The first scalar code past the machine's (0-127). Only scalar ALU
+// instructions (gf::Sop, where build writes parked codes into moves) may
+// carry it and the codes above it; elsewhere the IR refuses them.
 inline constexpr u8 kParked = 128;
 
 // An SSA value: the content of one register dword (SCC: one bit).

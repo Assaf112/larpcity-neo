@@ -60,6 +60,29 @@ TEST(xmem_default_allocator) {
   CHECK(xmem::XMemIsToolsMemAvailable() == 0);
 }
 
+// A 32-bit-address default block honours the alignment its attributes ask
+// for above the host's 64 KiB granularity; an unsatisfiable alignment fails
+// instead of landing at a misaligned address.
+TEST(xmem_default_allocator_honours_32_bit_alignment) {
+  constexpr u64 kAlloc32Bit = u64{1} << 33;
+  constexpr usize kMiB = usize{1} << 20;
+  const u64 aligned_attributes = (u64{21} << 24) | kAlloc32Bit;  // 2 MiB
+  void* const block = xmem::XMemAllocDefault(4096, aligned_attributes);
+  REQUIRE(block != nullptr);
+  CHECK(reinterpret_cast<uptr>(block) < (uptr{1} << 32));
+  CHECK(reinterpret_cast<uptr>(block) % (2 * kMiB) == 0);
+  xmem::XMemFreeDefault(block, aligned_attributes);
+
+  // Below 4 GiB the only 2 GiB-aligned base is 0x80000000; with it taken the
+  // request cannot be satisfied and returns nothing.
+  void* const blocker = VirtualAlloc(reinterpret_cast<void*>(usize{0x8000'0000}), kPage, MEM_RESERVE, PAGE_NOACCESS);
+  const u64 impossible_attributes = (u64{31} << 24) | kAlloc32Bit;  // 2 GiB
+  void* const impossible = xmem::XMemAllocDefault(4096, impossible_attributes);
+  CHECK(impossible == nullptr);
+  if (impossible != nullptr) xmem::XMemFreeDefault(impossible, impossible_attributes);
+  if (blocker != nullptr) CHECK(VirtualFree(blocker, 0, MEM_RELEASE) != 0);
+}
+
 TEST(xmem_virtual_alloc_ranges) {
   // Placed by the host inside the console's range, 2 MiB aligned on request.
   void* a = xmem::XMemVirtualAlloc(nullptr, 4 << 20, MEM_RESERVE | MEM_COMMIT | kPages2M, 3, PAGE_READWRITE | 0x800);

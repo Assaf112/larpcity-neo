@@ -4,6 +4,7 @@
 // stand-in resource. The Rust has no tests here. Every test puts back what it changed.
 #include "larp/core/hash.h"
 #include "larp/gpu/copyback.h"
+#include "larp/gpu/aggregate_return.h"
 #include "larp/gpu/host_list.h"
 #include "larp/gpu/object.h"
 
@@ -59,7 +60,8 @@ class Fake final : public ID3D12Resource {
   }
   HRESULT STDMETHODCALLTYPE Map(UINT, const D3D12_RANGE*, void**) override { return E_NOTIMPL; }
   void STDMETHODCALLTYPE Unmap(UINT, const D3D12_RANGE*) override {}
-  D3D12_RESOURCE_DESC STDMETHODCALLTYPE GetDesc() override {
+  LARP_AGGREGATE_FORWARD(D3D12_RESOURCE_DESC)
+  D3D12_RESOURCE_DESC STDMETHODCALLTYPE GetDesc() LARP_AGGREGATE_OVERRIDE {
     D3D12_RESOURCE_DESC d{};
     d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     d.Width = 4;

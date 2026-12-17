@@ -179,7 +179,7 @@ ShadowRef direct_copy(DirectPool& pool, u64 start, u64 len) {
     } else {
       for (auto& weak : pool.backings) {
         if (!weak.expired()) continue;
-        ticket = std::make_shared<u8>(0);
+        ticket = std::make_shared<u8>();
         weak = ticket;
         slot = &weak;
         break;

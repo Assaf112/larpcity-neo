@@ -122,6 +122,7 @@ struct At;
 const Mips* g_m = nullptr;
 uptr g_base = 0;
 const Layer* g_layer = nullptr;
+uptr (*g_tls_block_for_test)() noexcept = nullptr;
 
 const Layer& layer() noexcept { return *g_layer; }
 
@@ -2227,6 +2228,7 @@ u64 wind_levels(u64 entry) {
 }  // namespace
 
 uptr title_tls_block() noexcept {
+  if (g_tls_block_for_test) return g_tls_block_for_test();
   // The TEB's pointer to the calling thread's TLS array; it has a slot for
   // every TLS index of the process.
   const uptr array = static_cast<uptr>(__readgsqword(0x58));
@@ -2260,6 +2262,8 @@ void set_for_test(const Mips* table, uptr base, const Layer* l) noexcept {
   g_base = base;
   g_layer = l;
 }
+
+void set_tls_block_for_test(uptr (*block)() noexcept) noexcept { g_tls_block_for_test = block; }
 
 std::vector<u8> rows_memory_for_test(u64 handle, usize len) { return *rows_memory(handle, len); }
 

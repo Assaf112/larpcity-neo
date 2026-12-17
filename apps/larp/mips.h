@@ -112,6 +112,7 @@ struct Replacements {
 // The readback reader's test of the calling thread's TLS block of the title
 // (its byte +8 zero: the title's `tls_init` is called).
 void tls_ready_for_test() noexcept;
+void set_tls_block_for_test(uptr (*block)() noexcept) noexcept;
 
 }  // namespace detail
 

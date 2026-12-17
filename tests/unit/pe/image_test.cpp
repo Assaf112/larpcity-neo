@@ -153,7 +153,7 @@ std::vector<u8> pe_with_export() {
   put<u16>(d, opt + 68, 3);
   put<u32>(d, opt + 108, 16);
   put<u32>(d, kExportDirectory, 0x1000);
-  put<u32>(d, kExportDirectory + 4, 0x30);
+  put<u32>(d, kExportDirectory + 4, 0x35);
   std::memcpy(d.data() + kSectionHeader, ".edata", 6);
   put<u32>(d, kSectionHeader + 8, 0x1000);
   put<u32>(d, kSectionHeader + 12, 0x1000);

@@ -261,10 +261,9 @@ DWORD WINAPI worker(void* context) {
       for (usize i = 0; i < kClasses; ++i) {
         auto& bucket = pool.classes[i];
         maintain(pool, bucket, (i + 1) * kStep);
-        if (!pool.bytes) {
-          const std::lock_guard guard(bucket.lock);
-          pending |= bucket.wanted;
-        }
+        // A later bucket may release the last heap, switching the next wait to idle.
+        const std::lock_guard guard(bucket.lock);
+        pending |= bucket.wanted;
       }
     }
   } catch (const std::bad_alloc&) {

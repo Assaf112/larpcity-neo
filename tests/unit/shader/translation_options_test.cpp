@@ -161,6 +161,13 @@ TEST(translation_lds_group_bounds) {
   check_ds(0x30, 0x0203'0201, "cmpxchg");        // cmpst_rtn_b32
   check_ds(0x33, 0x0200'0301, "cmpxchg");        // max_rtn_f32
 
+  // A lane index alone must not acquire a workgroup guard.
+  auto lane = program(0x36, 0x0200'0001, 4);
+  lane.front() = 0x7e02'0300;  // v_mov_b32 v1, v0
+  auto local = translate_result(lane, {}, false, 32, false, &cs);
+  REQUIRE(local.has_value());
+  instructions(*local, "load i32", "icmp uge i32");
+
   auto zero = cs;
   zero.rsrc2 = 1u << 7;
   auto bad = translate_result(program(0x36, 0x0200'0001, 0), {}, false, 32, false, &zero);

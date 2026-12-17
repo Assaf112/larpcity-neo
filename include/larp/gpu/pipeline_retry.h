@@ -35,10 +35,12 @@ template <class Result, class IsOom, class Make, class Live, class Room, class W
 [[nodiscard]] Result after_oom(Result first, IsOom&& is_oom, Make&& make, Live&& live, Room&& room, Wait&& wait,
                                Admissions& admissions, u32 attempts = 3) {
   if (!is_oom(first) || attempts == 0 || !live() || !admissions.take()) return first;
+  u32 waits_left = 20;
   for (u32 attempt = 0; attempt < attempts; ++attempt) {
     bool ready = room();
-    for (u32 poll = 0; !ready && poll < 20 && live(); ++poll) {
+    while (!ready && waits_left != 0 && live()) {
       wait();
+      --waits_left;
       ready = room();
     }
     if (!live() || !ready) return first;

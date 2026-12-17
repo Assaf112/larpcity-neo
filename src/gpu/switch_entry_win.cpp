@@ -33,6 +33,7 @@
 #include "larp/gpu/switch_on.h"
 #include "larp/hle/gpu_hooks.h"
 #include "larp/hle/modules/d3d12x.h"
+#include "larp/hle/modules/lifecycle.h"
 #include "larp/hle/modules/xmem.h"
 #include "larp/hle/settings.h"
 
@@ -98,6 +99,10 @@ std::atomic<bool> g_window_titled{false};
 // presenter_message -> window_input). The first message after the window's creation names it, on the window's own
 // thread: WM_NCCREATE's default handling sets the text the window was made with, so nothing at or before it.
 bool presenter_message(void* hwnd, u32 message, usize wparam, iptr lparam) {
+  if ((message == WM_SYSCOMMAND && (wparam & 0xFFF0) == static_cast<usize>(SC_CLOSE)) || message == WM_CLOSE) {
+    hle::lifecycle::end_title("window closed", {});
+    return true;
+  }
   if (message != WM_GETMINMAXINFO && message != WM_NCCREATE && !g_window_title.empty() &&
       !g_window_titled.exchange(true, std::memory_order_relaxed))
     SetWindowTextW(static_cast<HWND>(hwnd), g_window_title.c_str());

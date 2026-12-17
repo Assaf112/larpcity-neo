@@ -112,6 +112,14 @@ using Regions = std::vector<std::pair<usize, std::vector<bool>>>;
 [[nodiscard]] bool reads_mask_as_data(const structure::Structured& st, const ir::Inst& i);
 [[nodiscard]] bool early_depth(const StageIo& io, std::span<const container::SigElement> outputs);
 
+// Whether `u` copies, selects, or applies type-neutral bitwise/lane-shuffle
+// ops to `regs` without implying either float or integer interpretation on its
+// own.
+[[nodiscard]] bool is_type_neutral_passthrough(const ir::Inst& u, std::span<const ir::Reg> regs);
+// Whether `u` consumes `regs` unambiguously as integer data (integer ALU,
+// integer compare/convert, bit shift/extract, or memory address/coordinate).
+[[nodiscard]] bool is_int_only_consumer(const ir::Inst& u, std::span<const ir::Reg> regs);
+
 // The switches the driver sets around a lowering (the Rust's thread locals).
 namespace detail {
 struct Switches {

@@ -65,6 +65,24 @@ TEST(ir_build_straight_line) {
   CHECK(ir::ways(*p) == std::vector<std::optional<ir::Way>>(1));
 }
 
+TEST(ir_self_swap_writes_its_destination_once) {
+  // v_add_f32 v1, v2, v3; v_swap_b32 v1, v1; v_add_f32 v2, v1, v1; s_endpgm.
+  // The self-swap's two operands are one destination: one SSA value, which the next read selects.
+  const auto p = ir::build(bytes({0x0602'0702, 0x7E02'CB01, 0x0604'0301, 0xBF81'0000}), false, 4);
+  REQUIRE(p);
+  REQUIRE(p->blocks.size() == 1);
+  const auto& insts = p->blocks[0].insts;
+  REQUIRE(insts.size() == 4);
+  const auto& swap = insts[1];
+  CHECK(swap.name() == "v_swap_b32");
+  REQUIRE(swap.writes.size() == 1);
+  CHECK(swap.writes[0].first == ir::Reg::v(1));
+  const auto written = swap.write(ir::Reg::v(1));
+  REQUIRE(written);
+  CHECK(insts[2].read(ir::Reg::v(1)) == written);
+  CHECK(written != insts[0].write(ir::Reg::v(1)));
+}
+
 TEST(ir_build_branch_to_entry) {
   // s_branch -1: the entry would need a phi for what the hardware set up.
   const auto p = ir::build(bytes({0xBF82'FFFF}), false, 32);
@@ -220,4 +238,61 @@ TEST(ir_mode_ieee_survives_a_live_exec_skip) {
     CHECK(it->read(ir::Reg::mode_ieee()) == std::optional<ir::Value>(phi->value));
   }
   CHECK(!ir::without_skips(*program, true).has_value());
+}
+
+TEST(ir_refuses_reserved_scalar_destinations) {
+  // An 8-bit VALU destination field can encode codes 128-255, which name no
+  // machine register and are only for scalars parked by unspill.
+  const auto refused = [&](const std::vector<u8>& code) {
+    const auto p = ir::build(code, false, 32);
+    CHECK(!p.has_value());
+    if (!p) CHECK(p.error() == shader::ShaderError::isa(0, "register range out of bounds"));
+  };
+  // VOP3 v_readlane_b32 s200, v0, 0.
+  refused(bytes({0xD400'0000u | (0x360u << 16) | 200u, 256u | (128u << 9), kEnd}));
+  // VOP1 v_readfirstlane_b32 s200, v0.
+  refused(bytes({0x7E00'0000u | (200u << 17) | (0x02u << 9) | 256u, kEnd}));
+  // VOP3 v_cmp_eq_u32 s200, v0, v2 (one-dword mask in wave32).
+  refused(bytes({0xD400'0000u | (0xC2u << 16) | 200u, 256u | (258u << 9), kEnd}));
+}
+
+TEST(ir_keeps_last_machine_scalar_destination) {
+  // VOP3 v_readlane_b32 s127, v0, 0: code 127 is the last machine scalar.
+  const auto p =
+      ir::build(bytes({0xD400'0000u | (0x360u << 16) | 127u, 256u | (128u << 9), kEnd}), false, 32);
+  REQUIRE(p.has_value());
+  bool wrote = false;
+  for (const auto& b : p->blocks)
+    for (const auto& i : b.insts)
+      for (const auto& w : i.writes) wrote |= w.first == ir::Reg::s(127);
+  CHECK(wrote);
+}
+
+TEST(ir_parked_scalar_above_machine_codes) {
+  // Loads mark every machine scalar code used, so unspill parks at kParked
+  // (128), which the scalar move it makes still accepts.
+  std::vector<u32> words;
+  for (u32 sdata = 0; sdata < 112; sdata += 16) {
+    words.push_back(0xF400'0000u | (4u << 18) | (sdata << 6));
+    words.push_back(125u << 25);
+  }
+  words.push_back(0xF400'0000u | (3u << 18) | (112u << 6));
+  words.push_back(125u << 25);
+  words.push_back(0xF400'0000u | (2u << 18) | (120u << 6));
+  words.push_back(125u << 25);
+  // v_writelane_b32 v1, s0, 0; v_readlane_b32 s0, v1, 0.
+  words.push_back(0xD400'0000u | (0x361u << 16) | 1u);
+  words.push_back(128u << 9);
+  words.push_back(0xD400'0000u | (0x360u << 16));
+  words.push_back(257u | (128u << 9));
+  words.push_back(kEnd);
+  std::vector<u8> code(words.size() * 4);
+  std::memcpy(code.data(), words.data(), code.size());
+  const auto p = ir::build(code, false, 32);
+  REQUIRE(p.has_value());
+  bool parked = false;
+  for (const auto& b : p->blocks)
+    for (const auto& i : b.insts)
+      for (const auto& w : i.writes) parked |= w.first == ir::Reg::s(128);
+  CHECK(parked);
 }

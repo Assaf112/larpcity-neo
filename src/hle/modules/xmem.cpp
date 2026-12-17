@@ -273,6 +273,7 @@ struct Physical {
   std::map<usize, usize> reservations;
   // Mapped views by address: their length and what they show.
   std::map<usize, std::pair<usize, Slice>> views;
+  std::map<usize, usize> pending_views;
   // The placeholders known to cover exactly a range (`map` needs no split there).
   detail::Placeholders placeholders;
 
@@ -411,10 +412,33 @@ std::string commit_limit_message(usize len, u32 error, const host::PerformanceIn
   return message;
 }
 
+// Failures injected by tests: the next `count` host map or unmap calls fail.
+std::atomic<usize> g_forced_map_failures{0};
+std::atomic<usize> g_forced_commit_failures{0};
+std::atomic<usize> g_forced_unmap_failures{0};
+std::atomic<usize> g_forced_unmap_skips{0};
+
+bool fails_host_call(std::atomic<usize>& remaining) {
+  usize n = remaining.load(std::memory_order_relaxed);
+  while (n != 0) {
+    if (remaining.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) return true;
+  }
+  return false;
+}
+
+bool fails_host_unmap() {
+  usize n = g_forced_unmap_skips.load(std::memory_order_relaxed);
+  while (n != 0) {
+    if (g_forced_unmap_skips.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) return false;
+  }
+  return fails_host_call(g_forced_unmap_failures);
+}
+
 // Commits the section pages a view shows, `slice` and those after it (once
 // per page, whichever view: a page committed through one view is committed
 // in the section, for all).
 bool commit(usize base, usize len, const Slice& slice) {
+  if (fails_host_call(g_forced_commit_failures)) return false;
   const usize first = slice.index, past = slice.index + (len + kPage - 1) / kPage;
   if (slice.section->pool) return true;
   auto& committed = slice.section->committed;
@@ -439,6 +463,7 @@ bool commit(usize base, usize len, const Slice& slice) {
 }
 
 bool unmap_view(usize at) {
+  if (fails_host_unmap()) return false;
   return host::unmap_view2(reinterpret_cast<void*>(at), kMemPreservePlaceholder) != 0;
 }
 
@@ -490,6 +515,7 @@ bool map(Physical& physical, usize base, usize len, const Slice& slice, std::pai
   // Maps the section in place of the placeholder that is exactly the range;
   // changes nothing where there is none.
   const auto replace = [&]() -> usize {
+    if (fails_host_call(g_forced_map_failures)) return 0;
     return reinterpret_cast<usize>(host::map_view3(slice.section->handle, reinterpret_cast<void*>(base),
                                                    u64{slice.index} * kPage, len, kMemReplacePlaceholder,
                                                    kPageReadWrite));
@@ -527,10 +553,15 @@ bool map(Physical& physical, usize base, usize len, const Slice& slice, std::pai
   }
   // A view now: no placeholder there.
   physical.placeholders.forget(base, len);
+  physical.pending_views[base] = len;
   if (!commit(base, len, slice)) {
-    if (unmap_view(base)) physical.placeholders.one(base, len);
+    if (unmap_view(base)) {
+      physical.pending_views.erase(base);
+      physical.placeholders.one(base, len);
+    }
     return false;
   }
+  physical.pending_views.erase(base);
   // New contents, read-write: the GPU side's copies no longer guard it.
   const usize from = std::clamp(fresh.first, base, base + len), to = std::clamp(fresh.second, base, base + len);
   if (from < to) told_remapped(from, to - from);
@@ -544,13 +575,16 @@ bool map(Physical& physical, usize base, usize len, const Slice& slice, std::pai
 
 // Takes the whole view at `at` away, to be mapped again at once as part of
 // a longer one: what it shows does not change, and the GPU side is told so.
-void lift(Physical& physical, usize at) {
+// False if the host did not unmap it; the view stays as it was.
+bool lift(Physical& physical, usize at) {
   const auto it = physical.views.find(at);
-  if (it == physical.views.end()) return;
+  if (it == physical.views.end()) return true;
   const usize size = it->second.first;
+  if (!unmap_view(at)) return false;
   physical.views.erase(it);
+  physical.placeholders.one(at, size);
   told_view_again(at, size);
-  if (unmap_view(at)) physical.placeholders.one(at, size);
+  return true;
 }
 
 // `map`, after joining the view to its neighbours: where the view that ends
@@ -567,7 +601,7 @@ bool map_joined(Physical& physical, usize base, usize len, Slice slice) {
     const Slice s = it->second.second;
     if (at + size == base && size + len <= kViewMost && same(s.section, slice.section) &&
         s.index + size / kPage == slice.index) {
-      lift(physical, at);
+      if (!lift(physical, at)) return false;
       base = at;
       len += size;
       slice = s;
@@ -578,7 +612,7 @@ bool map_joined(Physical& physical, usize base, usize len, Slice slice) {
     const usize size = it->second.first;
     const Slice& s = it->second.second;
     if (size + len <= kViewMost && same(s.section, slice.section) && s.index == slice.index + len / kPage) {
-      lift(physical, base + len);
+      if (!lift(physical, base + len)) return false;
       len += size;
       ++joined;
     }
@@ -620,10 +654,30 @@ std::pair<usize, usize> reach(const Physical& physical, usize base, usize len) {
 }
 
 // Returns `[base, base + len)` to placeholders; views reaching past it are
-// mapped again outside it.
-void unmap(Physical& physical, usize base, usize len) {
-  if (len == 0) return;
+// mapped again outside it. False if a view that stays could not be mapped
+// again.
+bool unmap(Physical& physical, usize base, usize len) {
+  if (len == 0) return true;
   const usize end = base + len;
+  std::vector<usize> pending_hit;
+  if (auto it = physical.pending_views.upper_bound(base); it != physical.pending_views.begin()) {
+    --it;
+    if (it->first + it->second > base) pending_hit.push_back(it->first);
+  }
+  for (auto it = physical.pending_views.upper_bound(base); it != physical.pending_views.end() && it->first < end; ++it)
+    pending_hit.push_back(it->first);
+  bool ok = true;
+  for (const usize at : pending_hit) {
+    const auto it = physical.pending_views.find(at);
+    if (it == physical.pending_views.end()) continue;
+    const usize size = it->second;
+    if (!unmap_view(at)) {
+      ok = false;
+      continue;
+    }
+    physical.pending_views.erase(it);
+    physical.placeholders.one(at, size);
+  }
   // Views do not overlap: the one holding `base`, then those starting inside.
   std::vector<usize> hit;
   if (const auto it = physical.view_holding(base); it != physical.views.end()) hit.push_back(it->first);
@@ -634,6 +688,10 @@ void unmap(Physical& physical, usize base, usize len) {
     if (it == physical.views.end()) continue;
     const usize size = it->second.first;
     const Slice slice = it->second.second;
+    if (!unmap_view(at)) {
+      ok = false;
+      continue;
+    }
     physical.views.erase(it);
     // The part that goes shows nothing from here on; the rest is mapped
     // again below at the same addresses and shows what it showed: the GPU
@@ -644,11 +702,12 @@ void unmap(Physical& physical, usize base, usize len) {
     if (gone_end < at + size) told_view_again(gone_end, at + size - gone_end);
     // A placeholder of exactly the view's range (what is mapped again of it
     // below splits it).
-    if (unmap_view(at)) physical.placeholders.one(at, size);
-    if (at < base) (void)map(physical, at, base - at, slice, {at, at});
+    physical.placeholders.one(at, size);
+    if (at < base) ok = map(physical, at, base - at, slice, {at, at}) && ok;
     if (at + size > end)
-      (void)map(physical, end, at + size - end, Slice{slice.section, slice.index + (end - at) / kPage}, {end, end});
+      ok = map(physical, end, at + size - end, Slice{slice.section, slice.index + (end - at) / kPage}, {end, end}) && ok;
   }
+  return ok;
 }
 
 }  // namespace
@@ -724,6 +783,24 @@ bool join_for_tests(Placeholders& known, usize base, usize len, bool spare) {
 }
 
 void set_tracking_for_tests(bool on) noexcept { g_tracking_for_tests.store(on, std::memory_order_relaxed); }
+
+void fail_host_maps_for_tests(usize count) noexcept {
+  g_forced_map_failures.store(count, std::memory_order_relaxed);
+}
+
+void fail_host_commits_for_tests(usize count) noexcept {
+  g_forced_commit_failures.store(count, std::memory_order_relaxed);
+}
+
+void fail_host_unmaps_for_tests(usize count) noexcept {
+  g_forced_unmap_skips.store(0, std::memory_order_relaxed);
+  g_forced_unmap_failures.store(count, std::memory_order_relaxed);
+}
+
+void fail_host_unmaps_after_for_tests(usize calls, usize count) noexcept {
+  g_forced_unmap_skips.store(calls, std::memory_order_relaxed);
+  g_forced_unmap_failures.store(count, std::memory_order_relaxed);
+}
 
 void record_reservation(usize base, usize size) {
   const u64 id = g_next_reservation.fetch_add(1, std::memory_order_relaxed);
@@ -1121,6 +1198,16 @@ void* XMemMapPhysicalPages(void* address, usize n, const usize* pages) {
   // Pages already shown where the title maps them are left as they are:
   // they show the same bytes, and nothing is told to the GPU side either.
   if (pages != nullptr && n > 0 && shown_already(physical, base, pages, n)) return address;
+  // Every page must be known before anything is unmapped: a bad page leaves
+  // the views that are there now as they are.
+  if (pages != nullptr) {
+    for (usize k = 0; k < n; ++k) {
+      if (!physical.pages.contains(pages[k])) {
+        LARP_LOG(Warn, "larp_hle::modules::xmem", "XMemMapPhysicalPages: unknown page", log_arg("page", pages[k]));
+        return nullptr;
+      }
+    }
+  }
   // Until the pages are mapped again: `unmap` takes whole views away and
   // maps what stays of them again, and a mapped view is a reservation until
   // it is committed. A read of title memory in place must not fall into
@@ -1128,8 +1215,33 @@ void* XMemMapPhysicalPages(void* address, usize n, const usize* pages) {
   // across that wait, as in the Rust.
   std::pair<usize, usize> r = reach(physical, base, n * kPage);
   if (pages != nullptr) r = joins(physical, r.first, r.second);
+  // The views the call displaces, kept to map back if the mapping fails.
+  std::vector<std::pair<usize, std::pair<usize, Slice>>> displaced;
+  if (const auto it = physical.view_holding(r.first); it != physical.views.end()) displaced.push_back(*it);
+  for (auto it = physical.views.upper_bound(r.first); it != physical.views.end() && it->first < r.second; ++it)
+    displaced.push_back(*it);
   const Remapping changing(r.first, r.second - r.first);
-  unmap(physical, base, n * kPage);
+  // Takes away whatever was mapped in the affected range and maps the views
+  // the call displaced back where they were, telling the GPU side of them.
+  const auto restore = [&]() {
+    if (!unmap(physical, r.first, r.second - r.first)) {
+      LARP_LOG(Warn, "larp_hle::modules::xmem", "physical pages: restoring displaced views failed",
+               log_arg("address", hex(r.first)), log_arg("len", r.second - r.first));
+    }
+    for (const auto& [at, view] : displaced) {
+      const usize len = view.first;
+      if (!map(physical, at, len, view.second, {at, at})) {
+        LARP_LOG(Warn, "larp_hle::modules::xmem", "physical pages: a displaced view could not be mapped again",
+                 log_arg("address", hex(at)), log_arg("len", len),
+                 log_arg("error", last_error_text(host::get_last_error())));
+      }
+    }
+  };
+  const bool unmapped = unmap(physical, base, n * kPage);
+  if (!unmapped) {
+    restore();
+    return nullptr;
+  }
   if (pages == nullptr) return address;
   // Pages mapped for the first time take their places by their addresses.
   const std::optional<usize> wanted = physical.wanted(base);
@@ -1138,7 +1250,7 @@ void* XMemMapPhysicalPages(void* address, usize n, const usize* pages) {
   while (i < n) {
     const std::optional<Slice> first = physical.placed(pages[i]);
     if (!first) {
-      LARP_LOG(Warn, "larp_hle::modules::xmem", "XMemMapPhysicalPages: unknown page", log_arg("page", pages[i]));
+      restore();
       return nullptr;
     }
     // One view per run of consecutive slices of one section.
@@ -1148,7 +1260,10 @@ void* XMemMapPhysicalPages(void* address, usize n, const usize* pages) {
       if (!s || !same(s->section, first->section) || s->index != first->index + run) break;
       ++run;
     }
-    if (!map_joined(physical, base + i * kPage, run * kPage, *first)) return nullptr;
+    if (!map_joined(physical, base + i * kPage, run * kPage, *first)) {
+      restore();
+      return nullptr;
+    }
     i += run;
   }
   return address;

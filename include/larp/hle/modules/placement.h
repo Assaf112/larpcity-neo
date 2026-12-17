@@ -78,7 +78,8 @@ uptr SetThreadAffinityMask(void* thread, uptr mask);
 
 // A title image's new thread, bound where the title's threads run before it
 // runs: created suspended, bound, then let go unless the title asked for it
-// suspended.
+// suspended. Transient host resource-pressure failures are retried briefly
+// before returning null, because the title's spawn helper spins on null.
 void* CreateThread(const void* attributes, usize stack, const void* start, void* parameter, u32 flags, u32* id);
 
 [[nodiscard]] HleModule module();
@@ -145,5 +146,45 @@ void audio_thread();
 // How many separate third-level caches of the largest size lie over the processors in `fast`: the dies
 // one_domain chooses among (1: nothing to choose).
 [[nodiscard]] usize largest_cache_domains(std::span<const std::pair<u64, u64>> caches, u64 fast);
+
+// `ERROR_NOT_ENOUGH_MEMORY`: a transient host stack, handle-table or
+// thread-resource failure on CreateThread.
+inline constexpr u32 kErrorNotEnoughMemory = 8;
+// Retry budget for CreateThread resource-pressure failures (PengVIn 5e286848):
+// up to two retries (three attempts in all), sleeping 1 ms before each retry.
+inline constexpr u32 kCreateThreadMaxRetries = 2;
+inline constexpr u32 kCreateThreadRetryDelayMs = 1;
+
+// Delay in milliseconds before retrying a failed host CreateThread after
+// `attempt` retries so far (0 on the initial failure) with Win32 `error`;
+// nullopt stops retrying and returns null to the title. The title's spawn
+// helper (0x141AD0FD0) loops until CreateThread returns a non-null handle, so
+// resource pressure backs off briefly while other errors return at once.
+[[nodiscard]] constexpr std::optional<u32> create_thread_retry_delay_ms(u32 error, u32 attempt) noexcept {
+  if (error != kErrorNotEnoughMemory || attempt >= kCreateThreadMaxRetries) return std::nullopt;
+  return kCreateThreadRetryDelayMs;
+}
+
+// Runs `create()` and retries transient resource-pressure failures according to
+// create_thread_retry_delay_ms(). On final failure, `on_failure(error, attempt)`
+// runs when at least one retry was attempted or the error is resource pressure.
+// The successful path returns immediately without calling the other callbacks.
+template <class Create, class LastError, class SleepMs, class OnFailure>
+[[nodiscard]] void* create_thread_with_retry(Create&& create, LastError&& last_error, SleepMs&& sleep_ms,
+                                             OnFailure&& on_failure) {
+  u32 attempt = 0;
+  for (;;) {
+    void* const thread = create();
+    if (thread != nullptr) return thread;
+    const u32 error = static_cast<u32>(last_error());
+    const std::optional<u32> delay_ms = create_thread_retry_delay_ms(error, attempt);
+    if (!delay_ms) {
+      if (attempt != 0 || error == kErrorNotEnoughMemory) on_failure(error, attempt);
+      return nullptr;
+    }
+    ++attempt;
+    sleep_ms(*delay_ms);
+  }
+}
 
 }  // namespace larp::hle::placement

@@ -511,6 +511,7 @@ class SmallBatch {
   }
   [[nodiscard]] bool empty() const noexcept { return on_heap_ ? heap_.empty() : inline_count_ == 0; }
   [[nodiscard]] usize size() const noexcept { return on_heap_ ? heap_.size() : inline_count_; }
+  [[nodiscard]] usize capacity() const noexcept { return on_heap_ ? heap_.capacity() : N; }
   [[nodiscard]] const T* data() const noexcept { return on_heap_ ? heap_.data() : inline_.data(); }
   [[nodiscard]] std::span<const T> view() const noexcept { return {data(), size()}; }
 

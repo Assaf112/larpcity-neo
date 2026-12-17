@@ -39,6 +39,7 @@ struct Made {
 // format the root signature and pipeline, made when first needed (none: the host refused).
 struct PlanePass {
   std::shared_ptr<PlaneRing> ring;
+  bool private_attempted = false;
   std::mutex made_mu;
   std::shared_ptr<PlaneRing> fallback(const PlanesCalls& c);
   std::vector<Made> made;
@@ -58,7 +59,8 @@ std::expected<PlaneHeap, WinError> make_views(const PlanesCalls& c, u32 count) {
 
 std::shared_ptr<PlaneRing> PlanePass::fallback(const PlanesCalls& c) {
   const std::lock_guard lock(made_mu);
-  if (!ring) {
+  if (!private_attempted) {
+    private_attempted = true;
     if (auto views = make_views(c, kPlaneViews))
       ring = std::make_shared<PlaneRing>(std::move(*views));
   }
@@ -234,7 +236,10 @@ bool record_pass(const PlanesCalls& c, ID3D12GraphicsCommandList* list, ID3D12Re
   // Both asked before either is looked at, as the Rust's tuple is.
   const bool has_host = c.host();
   PlanePass* pass = plane_pass();
-  if (!has_host || pass == nullptr) return false;
+  if (!pass) return false;
+  // Callers without a recording owner have no main ring or lifetime for overflow heaps.
+  if (!owner && !pass->fallback(c)) return false;
+  if (!has_host) return false;
   const D3D12_RESOURCE_DESC of = c.desc(depth);
   const D3D12_RESOURCE_DESC twin = c.desc(plane);
   // An R16 typeless twin (53) holds steps, read as R16_UINT (57); an R32 typeless one floats, read as R32_FLOAT

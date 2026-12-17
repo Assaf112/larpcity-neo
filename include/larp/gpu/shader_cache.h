@@ -92,6 +92,8 @@ namespace detail {
 // Little-endian words and length-prefixed lists.
 [[nodiscard]] std::vector<u8> encode(const HostShader& shader);
 [[nodiscard]] std::optional<HostShader> decode(std::span<const u8> bytes);
+// Explicit storage policy for the process's first cache.
+void open_cache(Path dir, bool packed_shaders);
 // Tests: forgets the cache folder.
 void reset();
 }  // namespace detail

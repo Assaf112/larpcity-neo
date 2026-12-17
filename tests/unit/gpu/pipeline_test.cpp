@@ -428,6 +428,62 @@ TEST(gpu_shader_cache_is_in_front_of_the_translator) {
   CHECK(!sc::host_shader(container(0x0300'0000)).has_value() && g_translations == 8);
 }
 
+TEST(gpu_shader_cache_pack_preserves_loose_entries_and_recovers_damage) {
+  const Path root = check::temp_dir() / "larp-unit-shader-pack";
+  const Path pack = root / "translated" / "pso.pack";
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+  REQUIRE(!ec);
+  sc::detail::reset();
+  sc::set_translator_hooks(whole_translator());
+  g_wave32 = false;
+  g_translations = 0;
+  const auto legacy = container(0x201), fresh = container(0x202);
+  sc::detail::open_cache(root, false);
+  REQUIRE(sc::host_shader(legacy));
+  sc::detail::reset();
+  sc::detail::open_cache(root, true);
+  REQUIRE(sc::host_shader(legacy));
+  CHECK(g_translations == 1);
+  REQUIRE(std::filesystem::is_regular_file(pack));
+
+  std::barrier start(4);
+  std::atomic<unsigned> good{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 4; ++i) {
+    threads.emplace_back([&] {
+      start.arrive_and_wait();
+      if (auto shader = sc::host_shader(fresh); shader && shader->stage == shader::HwStage::Cs) ++good;
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  CHECK(good == 4 && g_translations == 2);
+  REQUIRE(sc::host_shader_quad_masked(fresh));
+  g_wave32 = true;
+  REQUIRE(sc::host_shader(fresh));
+  g_wave32 = false;
+  CHECK(g_translations == 4);
+  sc::detail::reset();
+  REQUIRE(std::filesystem::is_regular_file(root / "translated" / "pso.idx"));
+  sc::detail::open_cache(root, true);
+  REQUIRE(sc::host_shader(fresh));
+  REQUIRE(sc::host_shader_quad_masked(fresh));
+  CHECK(g_translations == 4);
+  sc::detail::reset();
+
+  // Damage every payload while preserving the original index. The old loose entry still works.
+  std::filesystem::resize_file(pack, 0, ec);
+  REQUIRE(!ec);
+  sc::detail::open_cache(root, true);
+  REQUIRE(sc::host_shader(legacy));
+  REQUIRE(sc::host_shader(fresh));
+  REQUIRE(sc::host_shader(fresh));
+  CHECK(g_translations == 5);
+  sc::detail::reset();
+  std::filesystem::remove_all(root, ec);
+  CHECK(!ec);
+}
+
 TEST(gpu_pipeline_created_lists_on_disk) {
   fresh_pipeline_cache();
   const auto vs = container(0x0100'0001), ps = container(0x0200'0001);

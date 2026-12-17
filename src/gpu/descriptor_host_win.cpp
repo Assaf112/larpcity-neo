@@ -1351,7 +1351,8 @@ std::optional<MadeView> make(const View& v, usize at, BufferCopy* owner) {
   }
   if (const auto* const u = std::get_if<Unordered>(&v)) {
     const This named = object_of(u->resource);
-    ID3D12Resource* texture = resource::host_resource(named);
+    const resource::HostResources side = resource::host_resources(named);
+    ID3D12Resource* texture = side.host;
     if (texture == nullptr) {
       const auto bytes = resource::buffer_bytes(named);
       if (bytes && u->desc)
@@ -1376,13 +1377,13 @@ std::optional<MadeView> make(const View& v, usize at, BufferCopy* owner) {
     if (u->desc) desc = uav_desc(*u->desc);
     // A depth texture's unordered access is its colour twin's: the host
     // gives a depth texture none.
-    ID3D12Resource* twin = resource::twin_resource(named);
+    ID3D12Resource* twin = side.twin;
     std::optional<D3D12_UNORDERED_ACCESS_VIEW_DESC> twin_view;
     if (twin != nullptr) twin_view = twin_uav(twin, desc ? &*desc : nullptr);
     if (!twin_view) {
       // A view of the depth plane of a texture with a stencil plane: of
       // that plane's own twin.
-      twin = resource::twin_plane_resource(named);
+      twin = side.plane;
       if (twin != nullptr) twin_view = twin_uav(twin, desc ? &*desc : nullptr);
     }
     if (twin_view) {

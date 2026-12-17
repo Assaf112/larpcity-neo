@@ -595,7 +595,8 @@ void go_up(u64 address, u64 id, usize system, usize len, u64 at) {
   // copy_same::scratch).
   const std::span<u8> bytes = watched ? copy_same::scratch(len) : std::span<u8>(cut->data, len);
   const bool read = g_calls.read_title && g_calls.read_title(reinterpret_cast<const u8*>(system), bytes);
-  if (watched && !read) std::fill(bytes.begin(), bytes.end(), u8{0});
+  // A failed read can leave part or none of `bytes` written: upload zeros, never stale upload memory.
+  if (!read) std::fill(bytes.begin(), bytes.end(), u8{0});
   const u64 hash = watched ? copy_same::hash_bytes(bytes) : 0;
   if (watched) std::memcpy(cut->data, bytes.data(), len);
   {
@@ -727,8 +728,10 @@ std::vector<CopyUp> take() {
     copies = std::move(g_state->copies);
     g_state->copies.clear();
     g_has_copies.store(false, std::memory_order_release);
+    u64 drained = 0;
+    for (const CopyUp& copy : copies) drained += copy.len;
     had = g_state->bytes;
-    g_state->bytes = 0;
+    g_state->bytes = g_state->bytes > drained ? g_state->bytes - drained : 0;
   }
   if (!settled_drop.empty()) reap(std::move(settled_drop));
   if (had != 0) g_drained.notify_all();
@@ -834,6 +837,11 @@ std::optional<u64> alias_source(usize object, u64 size) {
 }
 
 namespace detail {
+
+u64 reserved_for_tests() {
+  std::lock_guard g(g_state_lock);
+  return g_state ? g_state->bytes : 0;
+}
 
 void reset_for_tests() {
   {

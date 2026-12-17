@@ -446,6 +446,8 @@ TEST(gpu_shader_cache_pack_preserves_loose_entries_and_recovers_damage) {
   REQUIRE(sc::host_shader(legacy));
   CHECK(g_translations == 1);
   REQUIRE(std::filesystem::is_regular_file(pack));
+  sc::checkpoint();
+  CHECK(std::filesystem::is_regular_file(pack.parent_path() / "pso.idx"));
 
   std::barrier start(4);
   std::atomic<unsigned> good{0};

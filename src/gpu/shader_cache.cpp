@@ -152,8 +152,16 @@ std::optional<Translation> packed(Store& store, const Translate& converter, std:
   const pso_pack::BatchItem item{index, *record, true};
   bool ok = false;
   store.pack->append_batch({&item, 1}, false, nullptr, &ok);
-  if (!ok && !store.write_failed.exchange(true, std::memory_order_relaxed))
-    LARP_LOG(Warn, "gpu", "shader cache: pack write failed, using loose files for subsequent misses");
+  if (!ok) {
+    if (!store.write_failed.exchange(true, std::memory_order_relaxed))
+      LARP_LOG(Warn, "gpu", "shader cache: pack write failed, using loose files for subsequent misses");
+    if (translated) {
+      std::error_code ec;
+      std::filesystem::create_directories(path.parent_path(), ec);
+      if (ec || !write_file_atomic(path, bytes))
+        LARP_LOG_ONCE(Warn, "gpu", "shader cache: loose write also failed, keeping translation in memory");
+    }
+  }
   (translated ? g_misses : g_hits).fetch_add(1, std::memory_order_relaxed);
   return std::move(*shader);
 }
@@ -287,6 +295,19 @@ void use_shader_cache(Path dir) {
   detail::open_cache(std::move(dir), false);
 #endif
 }
+
+#ifdef _WIN32
+void checkpoint() {
+  State& s = state();
+  std::shared_ptr<Store> cache;
+  {
+    std::lock_guard lock(s.mu);
+    cache = s.cache;
+  }
+  if (cache && cache->pack && !cache->pack->flush_index())
+    LARP_LOG(Warn, "gpu", "shader cache: could not checkpoint the translation index");
+}
+#endif
 
 void detail::open_cache(Path dir, [[maybe_unused]] bool packed_shaders) {
   auto cache = Cache::open(std::move(dir));

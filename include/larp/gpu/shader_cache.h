@@ -68,6 +68,9 @@ void set_translator_hooks(const TranslatorHooks& hooks) noexcept;
 
 // Keeps translated shaders in `dir` from now on (the first one set stays).
 void use_shader_cache(Path dir);
+#ifdef _WIN32
+void checkpoint();
+#endif
 
 // Shaders found in the cache and translated since the start.
 [[nodiscard]] std::pair<u64, u64> counts() noexcept;

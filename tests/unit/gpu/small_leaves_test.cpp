@@ -253,7 +253,9 @@ TEST(gpu_submitzones_places_are_named_and_guards_nest_with_no_profiler) {
       const sz::Opened submission = sz::submission();
       sz::to(sz::Place::Plan);
       const sz::Zone wait = sz::within(sz::Kind::Landings);
-      CHECK((sz::kOn || !wait.open()));
+      if constexpr (!sz::kOn) {
+        CHECK(!wait.open());
+      }
       sz::to(sz::Place::Execute);
       CHECK((sz::host([] { return 7; }) == 7));
     }

@@ -209,6 +209,7 @@ TEST(gpu_capture_rejects_invalid_rows_before_reading_pixels) {
   cp::detail::forget_for_tests();
   g_seen.clear();
   g_written.clear();
+  g_written_to.clear();
 
   cp::save(1, 0, 1, 0, false, {});
   cp::save(2, 1, 0, 4, false, {});

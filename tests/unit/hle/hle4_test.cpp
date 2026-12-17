@@ -36,6 +36,7 @@
 #include "larp/formats/xma.h"
 #include "larp/hle/modules/audio.h"
 #include "larp/hle/modules/dsp.h"
+#include "larp/hle/perf_switch.h"
 #include "larp/hle/modules/net.h"
 #include "larp/hle/modules/xasync.h"
 
@@ -391,6 +392,36 @@ TEST(dsp_convolver_partitions) {
   const auto ragged = ConvolutionState::from_desc(conv_desc(std::span<const float>(ir.data(), kN + 100)));
   REQUIRE(ragged.has_value());
   CHECK(ragged->num_partitions() == 1);
+}
+
+TEST(dsp_convolver_fma_path_matches_the_scalar_path) {
+  // LARP_OPT_DSP_FMA: the same blocks through both paths agree to float rounding (FMA rounds once per
+  // multiply-add). Three partitions, so the multiply-add over earlier spectra runs too.
+  using dsp::convolution::ConvolutionState;
+  std::vector<float> ir(3 * kN);
+  for (usize i = 0; i < ir.size(); ++i)
+    ir[i] = std::sin(0.013f * static_cast<float>(i)) * std::exp(-0.0005f * static_cast<float>(i));
+  auto scalar = ConvolutionState::from_desc(conv_desc(ir));
+  auto fused = ConvolutionState::from_desc(conv_desc(ir));
+  REQUIRE(scalar.has_value());
+  REQUIRE(fused.has_value());
+  CHECK(scalar->num_partitions() == 3);
+  std::vector<float> in(kBlock), a(kBlock), b(kBlock);
+  float worst = 0.0f, peak = 0.0f;
+  for (usize block = 0; block < 6; ++block) {
+    for (usize i = 0; i < kBlock; ++i) in[i] = std::cos(0.07f * static_cast<float>(i + block * kBlock)) * 0.5f;
+    larp::hle::perfsw::dsp_fma.force(false);
+    scalar->process(in, a, {1.0f, 1.0f});
+    larp::hle::perfsw::dsp_fma.force(true);
+    fused->process(in, b, {1.0f, 1.0f});
+    for (usize i = 0; i < kBlock; ++i) {
+      worst = std::max(worst, std::abs(a[i] - b[i]));
+      peak = std::max(peak, std::abs(a[i]));
+    }
+  }
+  larp::hle::perfsw::dsp_fma.force(std::nullopt);
+  CHECK(peak > 0.01f);
+  CHECK(worst <= peak * 1e-5f);
 }
 
 TEST(dsp_convolver_delay_response) {

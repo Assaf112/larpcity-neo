@@ -356,9 +356,22 @@ TEST(log_ring_delayed_line_does_not_overwrite_a_newer_one) {
   for (usize i = 0; i < LogRing::kLines; ++i) ring.note(ring_line(1, static_cast<unsigned>(i)));
   log_ring_detail::TestAccess::write(ring, delayed, "delayed");
   std::vector<std::string> got;
-  CHECK(ring.read([&](u64, std::string_view line) { got.emplace_back(line); }) == LogRing::kLines);
+  const usize given = ring.read([&](u64, std::string_view line) { got.emplace_back(line); });
+  CHECK(given == LogRing::kLines);
   REQUIRE(!got.empty());
   CHECK(got.back() == ring_line(1, static_cast<unsigned>(LogRing::kLines - 1)));
+}
+
+TEST(log_ring_takes_an_empty_line) {
+  static LogRing ring;
+  ring.note(std::string_view{});
+  ring.note("after");
+  std::vector<std::string> got;
+  const usize given = ring.read([&](u64, std::string_view line) { got.emplace_back(line); });
+  CHECK(given == 2);
+  REQUIRE(got.size() == 2);
+  CHECK(got[0].empty());
+  CHECK(got[1] == "after");
 }
 
 TEST(log_ring_many_writers_and_a_reader) {

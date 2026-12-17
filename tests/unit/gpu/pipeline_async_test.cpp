@@ -243,6 +243,38 @@ TEST(gpu_pipeline_ready_records_one_long_wait_for_the_whole_draw) {
   CHECK(long_waits == 0);
 }
 
+TEST(gpu_pipeline_ready_counts_a_synchronous_start_in_the_wait) {
+  using namespace std::chrono_literals;
+  const Fresh fresh;
+  struct SyncStartCalls : Calls {
+    mutable int starts = 0;
+    mutable int wait_calls = 0;
+    std::chrono::nanoseconds start_time{};
+    std::chrono::nanoseconds wait_time{};
+    bool profile_wait() const { return true; }
+    void start(const std::shared_ptr<make::Pending>&) const {
+      ++starts;
+      *now_at += start_time;
+    }
+    void wait_for(const std::shared_ptr<make::Pending>&, u64) const {
+      ++wait_calls;
+      *now_at += wait_time;
+    }
+  };
+  std::chrono::steady_clock::time_point at{};
+  int long_waits = 0;
+  std::chrono::nanoseconds long_waited{};
+  SyncStartCalls calls{};
+  calls.now_at = &at;
+  calls.long_waits = &long_waits;
+  calls.long_waited = &long_waited;
+  calls.start_time = 300ms;
+  calls.wait_time = 100ms;
+  CHECK(make::detail::ready_with(graphics("4444444444444444"), calls) == nullptr);
+  CHECK(calls.starts == 1 && calls.wait_calls == 1);
+  CHECK(long_waits == 1 && long_waited == 400ms);
+}
+
 // host::Side PipelineGameplayFrames / PipelineNonGameplayWindow: the real meter's side() feeds the counters, as
 // host.rs's Meter calls pipeline::note_gameplay_frames / note_non_gameplay_window each second.
 TEST(gpu_pipeline_async_meter_side_feeds_the_world_frames) {

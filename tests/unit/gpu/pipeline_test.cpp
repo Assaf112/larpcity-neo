@@ -2992,6 +2992,25 @@ TEST(gpu_pipeline_hot_list_save_load_round_trip_and_malformed_lines) {
   drop_scratch();
 }
 
+TEST(gpu_pipeline_hot_list_merges_pending_before_bounding) {
+  const auto key = [](usize i) {
+    const std::string digits = std::to_string(i);
+    return std::string(32 - digits.size(), '0') + digits;
+  };
+  const Path dir = scratch("hot-merge-bound");
+  write_text(dir / cr::kHotFile, key(1000) + " 1000 1\n");
+  const auto catalog = cr::detail::make_catalog();
+  cr::detail::note_hot_in(*catalog, key(1000), 100);
+  for (usize i = 0; i < cr::kHotMaxEntries; ++i) cr::detail::note_hot_in(*catalog, key(i), 550);
+  const auto saved = cr::detail::save_in(*catalog, dir);
+  REQUIRE(saved.has_value() && saved->has_value());
+  const auto loaded = cr::detail::read_hot(dir);
+  REQUIRE(loaded.size() == cr::kHotMaxEntries);
+  CHECK((loaded.front() == cr::HotEntry{key(1000), 600, 1}));
+  CHECK(loaded.back().total_wait_ms == 550);
+  drop_scratch();
+}
+
 TEST(gpu_pipeline_hot_list_ages_and_drops_zero_entries) {
   const std::string a(32, 'a'), b(32, 'b'), c(32, 'c');
   const Path dir = scratch("hot-aging");

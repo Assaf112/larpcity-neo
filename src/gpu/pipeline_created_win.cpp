@@ -422,6 +422,16 @@ void trim_hot(std::vector<HotEntry>& entries, usize max_entries) {
   if (entries.size() > max_entries) entries.resize(max_entries);
 }
 
+void accumulate_hot(std::vector<HotEntry>& entries, std::string_view key, u64 wait_ms, u64 count) {
+  const auto at = std::ranges::find_if(entries, [&](const HotEntry& e) { return e.key == key; });
+  if (at != entries.end()) {
+    at->total_wait_ms = sat_add(at->total_wait_ms, wait_ms);
+    at->count = sat_add(at->count, count);
+  } else {
+    entries.push_back(HotEntry{std::string(key), wait_ms, count});
+  }
+}
+
 bool record_hot_into(std::vector<HotEntry>& entries, std::string_view key, u64 wait_ms, u64 count, usize max_entries) {
   const auto normalized = normalize_hex32(key);
   if (!normalized) return false;
@@ -429,14 +439,15 @@ bool record_hot_into(std::vector<HotEntry>& entries, std::string_view key, u64 w
     entries.clear();
     return true;
   }
-  const auto at = std::ranges::find_if(entries, [&](const HotEntry& e) { return e.key == *normalized; });
-  if (at != entries.end()) {
-    at->total_wait_ms = sat_add(at->total_wait_ms, wait_ms);
-    at->count = sat_add(at->count, count);
-  } else {
-    entries.push_back(HotEntry{*normalized, wait_ms, count});
-  }
+  accumulate_hot(entries, *normalized, wait_ms, count);
   trim_hot(entries, max_entries);
+  return true;
+}
+
+bool note_hot_into(std::vector<HotEntry>& entries, std::string_view key, u64 wait_ms, u64 count) {
+  const auto normalized = normalize_hex32(key);
+  if (!normalized) return false;
+  accumulate_hot(entries, *normalized, wait_ms, count);
   return true;
 }
 
@@ -581,7 +592,7 @@ struct Noted {
   std::vector<std::string> fresh_quads;
   Keys drawn;
   std::vector<std::string> fresh_drawn;
-  // Pending wait-time/count deltas since the last save, bounded to kHotMaxEntries.
+  // Pending wait-time/count deltas since the last save.
   std::vector<HotEntry> fresh_hot;
 };
 
@@ -741,7 +752,7 @@ std::optional<std::expected<Saved, std::string>> save_to(const Path& dir, detail
     std::ranges::move(quad_keys, std::back_inserter(s.noted->fresh_quads));
     std::ranges::move(drawn_keys, std::back_inserter(s.noted->fresh_drawn));
     for (const HotEntry& entry : hot_entries)
-      (void)record_hot_into(s.noted->fresh_hot, entry.key, entry.total_wait_ms, entry.count, kHotMaxEntries);
+      (void)note_hot_into(s.noted->fresh_hot, entry.key, entry.total_wait_ms, entry.count);
   };
   // A seed's boundaries and hashes are the files' at the start: the files are
   // read instead if they changed since, rather than cut what another instance
@@ -982,7 +993,7 @@ void detail::note_drawn_in(Catalog& s, std::string_view key, bool again) {
 void detail::note_hot_in(Catalog& s, std::string_view key, u64 wait_ms, u64 count) {
   std::lock_guard lock(s.noted_mu);
   Noted& noted = noted_of(s);
-  (void)record_hot_into(noted.fresh_hot, key, wait_ms, count, kHotMaxEntries);
+  (void)note_hot_into(noted.fresh_hot, key, wait_ms, count);
 }
 bool detail::record_hot(std::vector<HotEntry>& entries, std::string_view key, u64 wait_ms, u64 count,
                         usize max_entries) {

@@ -435,7 +435,7 @@ TEST(crash_metadata_can_cross_snapshot_boundaries) {
 // console_insn::emulate owns clzero, including refusing a line that may not
 // be written: the fallback must not emulate it again.
 TEST(crash_emulate_amd_only_leaves_clzero_to_console_insn) {
-  alignas(16) u8 code[16] = {0x0f, 0x01, 0xfc, 0x90};
+  alignas(16) u8 code[64] = {0x0f, 0x01, 0xfc, 0x90};
   alignas(64) u8 line[64];
   std::memset(line, 0xAB, sizeof line);
   EXCEPTION_RECORD record{};
@@ -457,7 +457,7 @@ TEST(crash_handler_honors_a_declined_clzero) {
   std::memset(pages.base, 0xAB, 0x1000);
   DWORD was = 0;
   REQUIRE(VirtualProtect(pages.base, 0x1000, PAGE_READONLY, &was) != 0);
-  alignas(16) u8 code[16] = {0x0f, 0x01, 0xfc, 0x90};
+  alignas(16) u8 code[64] = {0x0f, 0x01, 0xfc, 0x90};
   const u64 rip = reinterpret_cast<u64>(code);
   EXCEPTION_RECORD record{};
   record.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;

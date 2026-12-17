@@ -353,3 +353,14 @@ TEST(relocate_exception_entries_past_the_image_are_dropped_valid_ones_kept) {
   CHECK(*ends[0] == 0x1010);
   CHECK(!ends[1].has_value());
 }
+
+TEST(relocate_leaf_function_within_256_bytes_of_the_image_end_stops_there) {
+  std::vector<u8> bytes(0x2100, 0);
+  headers(bytes, 0x2000);
+  std::memset(bytes.data() + 0x1F80, 0x90, 0x80);
+  bytes[0x2000] = 0xC3;
+  const u32 starts[] = {0x1F80};
+  const auto ends = relocate::function_ends(reinterpret_cast<uptr>(bytes.data()), starts);
+  REQUIRE(ends.size() == 1);
+  CHECK(!ends[0].has_value());
+}

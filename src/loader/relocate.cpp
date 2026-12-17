@@ -18,6 +18,7 @@ template <class T>
 }
 
 struct Layout {
+  u32 len = 0;
   std::vector<std::pair<u32, u32>> code;       // executable sections
   std::vector<std::pair<u32, u32>> functions;  // function table, sorted
   std::vector<u32> pointers;                   // DIR64 relocation targets
@@ -45,6 +46,7 @@ bool layout(uptr base, Layout& l) noexcept {
   if (rd<u32>(base + pe) != 0x4550 || rd<u16>(base + optional) != 0x20B) return false;
   const usize len = rd<u32>(base + optional + 56);
   if (len == 0) return false;
+  l.len = static_cast<u32>(len);
   auto u16_at = [&](usize at, u16& v) {
     if (at > len || len - at < 2) return false;
     v = rd<u16>(base + at);
@@ -309,9 +311,9 @@ std::vector<std::optional<u32>> function_ends(uptr base, std::span<const u32> st
     // table lies in between.
     std::optional<u32> end;
     const u32 cap = start > 0xFFFFFFFFu - 256 ? 0xFFFFFFFFu : start + 256;
-    const u32 limit = std::min(fi == l.functions.end() ? 0xFFFFFFFFu : fi->first, cap);
+    const u32 limit = std::min({fi == l.functions.end() ? 0xFFFFFFFFu : fi->first, cap, l.len});
     const bool clear = fi == l.functions.begin() || (fi - 1)->second <= start;
-    if (clear) {
+    if (clear && limit > start) {
       const u8* bytes = reinterpret_cast<const u8*>(base + start);
       const usize len = limit - start;
       ZydisDecodedInstruction i;

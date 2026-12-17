@@ -1275,8 +1275,8 @@ const HostPipeline* ready_with(const std::shared_ptr<Pending>& p, C&& c) {
     }
   }
   if (p->made.get() == nullptr) {
-    c.start(p);
     const auto wait_began = c.now();
+    c.start(p);
     // Deferring unused graphics at startup must not lose the first draw.
     // This takes precedence over budgeted misses and quad fallback.
     if (!p->computes() && c.profile_wait() && c.waits_for_all()) {

@@ -3041,13 +3041,20 @@ TEST(gpu_pipeline_hot_list_lock_timeout_keeps_pending_and_writes_once) {
   const HANDLE held = CreateFileW((dir / L"hot-pipelines.txt.lock").c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   REQUIRE(held != INVALID_HANDLE_VALUE);
+  std::jthread release([&] {
+    Sleep(1500);
+    CloseHandle(held);
+  });
   const ULONGLONG started = GetTickCount64();
   const auto failed = cr::detail::save_in(*catalog, dir);
   const ULONGLONG elapsed = GetTickCount64() - started;
   CHECK(failed.has_value() && !failed->has_value());
-  CHECK(elapsed < 3000);
+  if (failed.has_value() && !failed->has_value())
+    CHECK(failed->error() == std::system_category().message(ERROR_SHARING_VIOLATION) + " (os error " +
+                               std::to_string(ERROR_SHARING_VIOLATION) + ")");
+  CHECK(elapsed < 1000);
   CHECK(cr::detail::read_hot(dir).empty());
-  CloseHandle(held);
+  release.join();
   const auto saved = cr::detail::save_in(*catalog, dir);
   REQUIRE(saved.has_value() && saved->has_value());
   const auto loaded = cr::detail::read_hot(dir);

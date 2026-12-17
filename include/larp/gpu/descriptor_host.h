@@ -491,6 +491,16 @@ std::vector<T> give_back(Mutex& next_mu, std::vector<bool>& taken, usize kept_co
   return old;
 }
 
+// ---- What a null slot is ----
+
+// The null descriptor kind resident in a title slot: 0, non-null or a
+// texture-specific null; then a null constant view, a null buffer shader
+// view, a null typed unordered buffer view of unsigned channels, the default
+// null 2D shader view, a null raw unordered buffer view, a null typed
+// unordered buffer view of float channels.
+inline constexpr u8 kNullKindOther = 0, kNullKindCbv = 1, kNullKindBufSrv = 2, kNullKindBufUav = 3,
+                    kNullKindDefaultSrv = 4, kNullKindBufUavRaw = 5, kNullKindBufUavFloat = 6;
+
 // ---- Dynamic slots taken ----
 
 // Takes `n` consecutive dynamic slots under `next_mu` and clears the null
@@ -579,15 +589,6 @@ class Stripes {
   bool hash_ = false;
 };
 
-// ---- What a null slot is ----
-
-// The null descriptor kind resident in a title slot: 0, non-null or a
-// texture-specific null; then a null constant view, a null buffer shader
-// view, a null typed unordered buffer view of unsigned channels, the default
-// null 2D shader view, a null raw unordered buffer view, a null typed
-// unordered buffer view of float channels.
-inline constexpr u8 kNullKindOther = 0, kNullKindCbv = 1, kNullKindBufSrv = 2, kNullKindBufUav = 3,
-                    kNullKindDefaultSrv = 4, kNullKindBufUavRaw = 5, kNullKindBufUavFloat = 6;
 [[nodiscard]] u8 null_kind_for(const View& view);
 // The null kind of a null unordered buffer view: a raw one, a typed one of
 // float channels and a typed one of unsigned channels are different nulls.

@@ -18,6 +18,7 @@
 #include "larp/gpu/frame.h"
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_memory.h"
+#include "larp/gpu/host_planes_ring.h"
 #include "larp/gpu/perf_flags.h"
 #include "larp/gpu/sampler.h"
 
@@ -1617,11 +1618,13 @@ std::unique_ptr<HostHeap> HostHeap::make(bool sampler, u32 count) {
       for (u32 i = count; i < size; ++i) dev->CreateSampler(&plain, cpu_handle(first + usize{i} * step));
     }
   } else if (null == 0) {
+    if (count > std::numeric_limits<u32>::max() - extra) return nullptr;
     size = count + extra;
     heap = make_heap(size);
   } else {
     size = null + 1;
     // The title's slots end where the translator was told.
+    if (size <= extra) return nullptr;
     const u32 title_slots = title_end(size);
     if (count > title_slots)
       LARP_LOG(Warn, "gpu", "host view heap: title slots past its title slots' end read a null slot",
@@ -1683,12 +1686,23 @@ std::unique_ptr<HostHeap> HostHeap::make(bool sampler, u32 count) {
   } else {
     hh.dynamic_ = kSingles;
     hh.dynamic_base_ = (null == 0 ? fitted : title_end(size)) + 1;
+    // larp-more-better af6892c, descriptor/host.rs split_singles: the staged base stays fixed.
+    char value[2]{};
+    if (GetEnvironmentVariableA("LARP_PLANE_MAIN_HEAP", value, sizeof value) == 1 && value[0] == '1' &&
+        hh.step_ != 0 && hh.cpu_ != 0 && hh.gpu_ != 0) {
+      namespace gpu_host = ::larp::gpu::host;
+      hh.dynamic_ -= gpu_host::kPlaneViews;
+      const u32 first = hh.dynamic_base_ + hh.dynamic_;
+      heap->AddRef();
+      hh.ring_ = std::make_shared<gpu_host::PlaneRing>(gpu_host::PlaneHeap{
+          {heap, [](ID3D12DescriptorHeap* object) { object->Release(); }}, hh.cpu(first), hh.gpu_handle(first), hh.step_});
+    }
   }
   const u32 slots_end = sampler ? fitted : hh.dynamic_base_ + kSingles + kStaged;
   // The dynamic slots that are never handed out. (A view heap's first
   // dynamic slot is the heap view's for good: heap_view.)
   namespace pages = shader::emit::constant_pages;
-  static_assert(pages::kFirst + pages::kCount < kSingles);
+  static_assert(pages::kFirst + pages::kCount < kSingles - ::larp::gpu::host::kPlaneViews);
   const u32 kFixed = !sampler && (shader::emit::shader_opt() & shader::emit::kOptPages)
                          ? pages::kFirst + pages::kCount : 1u;
   if (kFixed > 1) hh.next_ = kFixed;

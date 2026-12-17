@@ -126,7 +126,10 @@ bool texture_alias(const list::HostList* list, This resource, This source) {
 
 void cardzones_own(const list::HostList* list, const char* name) { cardzones::own(*list, name); }
 
-void* command_list(const list::HostList* list) { return list->list; }
+void* command_list(const list::HostList* list) {
+  list->views_unbound();
+  return list->list;
+}
 
 void after_foreign(list::RecordState* state, const list::HostList* list) {
   reinterpret_cast<draw::State*>(state)->after_foreign(list);

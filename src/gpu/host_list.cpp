@@ -139,6 +139,7 @@ void set_host_list_calls(const HostListCalls& c) noexcept {
   take(merged.cardzones_own, c.cardzones_own);
   take(merged.query_outside, c.query_outside);
   take(merged.record_twin_copy, c.record_twin_copy);
+  take(merged.record_list_plane_pass, c.record_list_plane_pass);
   take(merged.record_plane_pass, c.record_plane_pass);
   take(merged.end_event, c.end_event);
   take(merged.close, c.close);
@@ -296,6 +297,16 @@ void HostList::own_back() const {
   if (!barriers.empty()) host::barrier(list, barriers.view());
 }
 
+void HostList::note_views_bound(std::shared_ptr<host::PlaneRing> ring) const {
+  std::lock_guard lock(twins_mu);
+  views_bound.swap(ring);
+}
+
+std::shared_ptr<host::PlaneRing> HostList::bound_ring() const {
+  std::lock_guard lock(twins_mu);
+  return views_bound;
+}
+
 void HostList::holds_twin(const std::shared_ptr<resource::Twin>& twin) const {
   std::lock_guard lock(twins_mu);
   twins.try_emplace(key(twin.get()), twin);
@@ -340,7 +351,12 @@ void HostList::twin_out(const std::shared_ptr<resource::HostTexture>& depth,
     const std::array<barriers::Texture, 2> written = c.depth_written(*depth);
     c.record_textures(list, std::span(&written[0], 1));
     own_use(plane, kPixelShaderResource);
-    if (c.record_plane_pass != nullptr) c.record_plane_pass(list, depth->texture, plane->texture);
+    if (c.record_list_plane_pass != nullptr) {
+      if (!c.record_list_plane_pass(*this, depth, plane)) views_unbound();
+    } else {
+      views_unbound();
+      if (c.record_plane_pass != nullptr) c.record_plane_pass(list, depth->texture, plane->texture);
+    }
     own_use(plane, kUnorderedAccess);
     c.record_textures(list, std::span(&written[1], 1));
   };
@@ -609,6 +625,7 @@ void HostList::clear() const {
   {
     std::lock_guard lock(twins_mu);
     twins.clear();
+    views_bound.reset();
   }
   pass_state.store(false, std::memory_order_relaxed);
   {

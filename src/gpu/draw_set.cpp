@@ -15,6 +15,10 @@
 #include "larp/gpu/descriptor.h"
 #include "larp/gpu/draw.h"
 #include "larp/gpu/host_shader.h"
+#ifdef _WIN32
+#include "larp/gpu/host_list.h"
+#include "larp/gpu/list.h"
+#endif
 #include "larp/gpu/pipeline.h"
 #include "larp/gpu/resource.h"
 #include "larp/shader/emit/shader.h"
@@ -329,6 +333,9 @@ void State::replay(const HostList* list) {
 void State::after_foreign(const HostList* list) { set_again(list); }
 
 void State::set_again(const HostList* list) {
+#ifdef _WIN32
+  if (list && list::list_hooks_view().host_list_commands == list::direct_host_commands) list->views_unbound();
+#endif
   host_pipeline = 0;
   host_roots = {0, 0};
   host_heaps = {0, 0};

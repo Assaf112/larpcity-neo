@@ -27,6 +27,7 @@
 #include "larp/gpu/descriptor_host.h"
 #include "larp/gpu/device.h"
 #include "larp/gpu/host.h"
+#include "larp/gpu/host_planes_ring.h"
 #include "larp/shader/emit/dense.h"
 #include "larp/shader/emit/emit.h"
 
@@ -247,6 +248,7 @@ TEST(gpu_descriptor_host_sampler_heap_on_the_host) {
   const D3D12_DESCRIPTOR_HEAP_DESC desc = heap->heap()->GetDesc();
   CK(desc.NumDescriptors == dh::kSamplers && desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
   CK((desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) != 0 && heap->count() == 8);
+  CK(!heap->plane_ring());
   CK(!heap->dynamic(1) && !heap->strides_gpu() && !heap->shifts_gpu() && !heap->heap_view(0x1000, 16));
   CK(heap->cpu(0) == heap->heap()->GetCPUDescriptorHandleForHeapStart().ptr && heap->cpu(1) > heap->cpu(0));
   CK(heap->gpu_handle(0) == heap->heap()->GetGPUDescriptorHandleForHeapStart().ptr);
@@ -342,6 +344,21 @@ TEST(gpu_descriptor_host_view_heap_on_the_host) {
 
   // Dynamic slots: runs after the heap view's own slot, given back and taken again.
   const u32 base = heap->title_null() + 1;
+  char flag[2]{};
+  const bool planes = GetEnvironmentVariableA("LARP_PLANE_MAIN_HEAP", flag, sizeof flag) == 1 && flag[0] == '1';
+  const auto ring = heap->plane_ring();
+  CK(static_cast<bool>(ring) == planes);
+  if (ring) {
+    const u32 first = base + dh::kSingles - gpu::host::kPlaneViews;
+    CK(ring->views.heap.get() == heap->heap());
+    CK(ring->views.cpu == heap->cpu(first) && ring->views.gpu == heap->gpu_handle(first));
+    CK(ring->views.step == heap->cpu(1) - heap->cpu(0));
+    CK(!heap->dynamic(first - base));
+    const auto all = heap->dynamic(first - base - 1);
+    RQ(all && *all == base + 1);
+    CK(!heap->dynamic(1));
+    heap->release(*all, dh::kSingles);
+  }
   CK(heap->dynamic(3) == base + 1 && heap->dynamic(2) == base + 4 && !heap->dynamic(0));
   CK(!heap->dynamic(dh::kSingles + 1) && !heap->dynamic(dh::kSingles));
   heap->release(base + 1, 3);
@@ -467,6 +484,7 @@ TEST(gpu_descriptor_host_view_heap_on_the_host) {
   CK(ran == 1 && !dh::device_removed());
   CK(drop_ref(title) == 0);
   heap.reset();
+  if (ring) CK(ring->views.heap->GetDesc().NumDescriptors == views);
   CK(buffer->Release() == 0);
   ds::set_view_heap_limit(limit_before);
   ds::set_view_title_limit(title_before);

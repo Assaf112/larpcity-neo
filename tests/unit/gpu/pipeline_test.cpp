@@ -1060,6 +1060,7 @@ TEST(gpu_pipeline_warm_manifest) {
   CHECK(mf::detail::affects_blobs("LARP_SHADER_REPLACE") && mf::detail::affects_blobs("LARP_PIPELINE_BLOBS"));
   CHECK(!mf::detail::affects_blobs("LARP_TRACY_FINE") && !mf::detail::affects_blobs("LARP_TRACY_WAIT"));
   CHECK(!mf::detail::affects_blobs("LARP_EXPOSURE_WAIT"));
+  CHECK(!mf::detail::affects_blobs("LARP_PLANE_MAIN_HEAP"));
 
   // The file round-trips and reads safely.
   const auto name = [](u8 n) {

@@ -43,6 +43,10 @@ struct ID3D12Resource;
 struct D3D12_SHADER_RESOURCE_VIEW_DESC;
 struct D3D12_UNORDERED_ACCESS_VIEW_DESC;
 
+namespace larp::gpu::host {
+class PlaneRing;
+}
+
 namespace larp::gpu::descriptor::host {
 
 // The host's limit for shader-visible view heaps on resource binding tiers 1
@@ -701,6 +705,7 @@ class HostHeap {
   HostHeap& operator=(const HostHeap&) = delete;
 
   [[nodiscard]] ID3D12DescriptorHeap* heap() const noexcept { return heap_; }
+  [[nodiscard]] const std::shared_ptr<::larp::gpu::host::PlaneRing>& plane_ring() const noexcept { return ring_; }
   // `n` consecutive free dynamic slots (view heaps only), taken until
   // `release`: the first's index.
   [[nodiscard]] std::optional<u32> dynamic(u32 n) const;
@@ -791,7 +796,8 @@ class HostHeap {
   u32 step_ = 0;
   // Slots mirroring the title's.
   u32 count_ = 0;
-  // Dynamic slots from `dynamic_base_` on: kSingles in view heaps, none in sampler heaps.
+  // The tail of the single slots is reserved only when this view heap has a plane ring.
+  std::shared_ptr<::larp::gpu::host::PlaneRing> ring_;
   u32 dynamic_ = 0;
   // The first dynamic slot: the slot after the null slot that ends the title's.
   u32 dynamic_base_ = 0;

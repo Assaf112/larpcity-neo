@@ -111,6 +111,7 @@ constexpr auto kNeoRuntimeNames = std::to_array<std::string_view>({
     "LARP_BUFFER_HEAP_MB",
     "LARP_COLD_SCRATCH",
     "LARP_EXPOSURE_WAIT",
+    "LARP_PLANE_MAIN_HEAP",
     // Recording-thread priority and copy batching/feeding change scheduling, not a PSO description.
     "LARP_OPT_RECORD_PRIORITY",
     "LARP_OPT_COPY_BATCH",

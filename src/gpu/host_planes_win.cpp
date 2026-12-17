@@ -226,7 +226,7 @@ void fill_planes_hooks() {
   // set_host_list_calls puts the real entries under the ones given: start from the table as it stands.
   HostListCalls now = host_list_calls();
   now.record_twin_copy = hook_record_twin_copy;
-  now.record_plane_pass = record_plane_pass;
+  now.record_list_plane_pass = record_list_plane_pass;
   set_host_list_calls(now);
   present::PresentHooks hooks = present::present_hooks();
   hooks.host_compile = hook_compile;

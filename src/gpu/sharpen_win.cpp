@@ -206,7 +206,10 @@ void create_uav(ID3D12Device* device, ID3D12Resource* resource, ID3D12Resource* 
   device->CreateUnorderedAccessView(resource, counter, desc, D3D12_CPU_DESCRIPTOR_HANDLE{cpu});
 }
 
-ID3D12GraphicsCommandList* command_list(const list::HostList* list) { return list->list; }
+ID3D12GraphicsCommandList* command_list(const list::HostList* list) {
+  list->views_unbound();
+  return list->list;
+}
 
 void cardzones_own(const list::HostList* list, const char* name) { cardzones::own(*list, name); }
 

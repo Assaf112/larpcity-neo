@@ -27,9 +27,12 @@
 #include "larp/core/log.h"
 #include "larp/gpu/host_device.h"
 #include "larp/gpu/host_list.h"
+#include "larp/gpu/host_planes_ring.h"
 #include "larp/gpu/resource.h"
 
 namespace larp::gpu::host {
+
+class Retirement;
 
 // The host states in which a texture is written (target, unordered access, depth write, stream out, copy and
 // resolve destination, video writes, ray-tracing structure): a list whose uses of a texture have none of them only
@@ -58,10 +61,6 @@ float plane(float4 p : SV_Position) : SV_Depth {
     return twin.Load(int4(int2(p.xy), 0, 0));
 }
 )";
-
-// Views of twins the pass reads, in a heap of ours used as a ring (a view must last until its list has run; with a
-// pass for each command that writes a twin of a depth plane, a handful a frame, the ring is far from coming round).
-inline constexpr u32 kPlaneViews = 256;
 
 // What D3DCompile gave: its error where it failed (the windows crate's), the errors blob's bytes where it put one
 // out, the code blob's bytes where it put one out.
@@ -118,6 +117,8 @@ struct PlanesCalls {
   void (*barrier)(ID3D12GraphicsCommandList* list, const Transition& transition) = nullptr;
   // tracing's lines (target larp_gpu::host).
   void (*log)(Level level, std::string_view text) = nullptr;
+  // The host's submission queue by default. Stand-ins can run an isolated timeline.
+  Retirement* retirements = nullptr;
 };
 // Unset entries of `calls` keep the real ones.
 void set_planes_calls(const PlanesCalls& calls);
@@ -129,8 +130,11 @@ void set_planes_calls(const PlanesCalls& calls);
                                                                const char* target);
 
 // Records into `list` the pass that draws `plane`, the twin of the depth plane of `depth`, into that plane: `depth`
-// in the depth-write state, `plane` readable by pixel shaders. Sets the list's descriptor heap, graphics root
-// signature, pipeline, depth target, viewport, scissor and topology and puts none of them back.
+// in the depth-write state, `plane` readable by pixel shaders. Returns true if the title heaps stayed bound.
+// The graphics root signature, pipeline, depth target, viewport, scissor and topology must be restored either way.
+[[nodiscard]] bool record_list_plane_pass(const list::HostList& list, const std::shared_ptr<resource::HostTexture>& depth,
+                                          const std::shared_ptr<resource::HostTexture>& plane);
+// The refdiff and unit tests use inert commands without a HostList. Never submit these.
 void record_plane_pass(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* plane);
 
 // Records into `list` the copy of the subresources `sub` (a barrier's range) of depth texture `depth` into its
@@ -139,9 +143,8 @@ void record_plane_pass(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, I
 void record_twin_copy(ID3D12GraphicsCommandList* list, const resource::HostTexture& depth, const resource::Twin& twin,
                       const std::array<u32, 6>& sub, bool colour);
 
-// Sets, from the functions above, HostListCalls' record_twin_copy and record_plane_pass and PresentHooks'
-// host_compile; every other entry of those tables is kept. Nothing of the running program calls it yet (host-21's
-// install will).
+// Sets, from the functions above, HostListCalls' record_twin_copy and record_list_plane_pass and PresentHooks'
+// host_compile; every other entry of those tables is kept.
 void fill_planes_hooks();
 
 namespace detail {

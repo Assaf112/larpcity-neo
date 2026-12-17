@@ -54,6 +54,10 @@ struct ID3D12GraphicsCommandList7;
 struct ID3D12Resource;
 struct D3D12_RESOURCE_BARRIER;
 
+namespace larp::gpu::host {
+class PlaneRing;
+}
+
 namespace larp::gpu::shadow {
 struct Shadow;
 }  // namespace larp::gpu::shadow
@@ -162,6 +166,10 @@ struct HostList {
   [[nodiscard]] std::optional<u32> layout_now(const resource::HostTexture& copy) const;
   // Before the close: every texture of the layer's own the list has out of its resting state goes back to it.
   void own_back() const;
+  // Only an actual title heap bind establishes a ring. Foreign commands can invalidate it.
+  void note_views_bound(std::shared_ptr<host::PlaneRing> ring) const;
+  void views_unbound() const { note_views_bound({}); }
+  [[nodiscard]] std::shared_ptr<host::PlaneRing> bound_ring() const;
   // The list's commands name a depth texture's twin: held until the list is reset.
   void holds_twin(const std::shared_ptr<resource::Twin>& twin) const;
   // Behind a barrier of the title's taking `sub` of depth texture `depth` into unordered access: its twin is given
@@ -359,6 +367,7 @@ struct HostList {
   mutable std::atomic<bool> has_barrier{false};
   mutable std::mutex twins_mu;
   mutable std::unordered_map<usize, std::shared_ptr<resource::Twin>> twins;
+  mutable std::shared_ptr<host::PlaneRing> views_bound;  // Behind twins_mu.
   mutable std::atomic<bool> pass_state{false};
   mutable std::atomic<u64> uses_changed{0};
   mutable std::atomic<u64> texture_writes_{0};
@@ -545,6 +554,10 @@ struct HostListCalls {
   void (*record_twin_copy)(ID3D12GraphicsCommandList* list, const std::shared_ptr<resource::HostTexture>& depth,
                            const std::shared_ptr<resource::Twin>& twin, const std::array<u32, 6>& sub,
                            bool colour) = nullptr;
+  // The pass keeps its views on this recording. True if the title heaps stayed bound.
+  bool (*record_list_plane_pass)(const list::HostList& list, const std::shared_ptr<resource::HostTexture>& depth,
+                                 const std::shared_ptr<resource::HostTexture>& plane) = nullptr;
+  // Raw call for stand-ins that do not submit GPU work.
   void (*record_plane_pass)(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* plane) = nullptr;
 
   // ---- gpu-host-8b ----

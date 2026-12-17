@@ -273,6 +273,7 @@ struct Physical {
   std::map<usize, usize> reservations;
   // Mapped views by address: their length and what they show.
   std::map<usize, std::pair<usize, Slice>> views;
+  std::map<usize, usize> pending_views;
   // The placeholders known to cover exactly a range (`map` needs no split there).
   detail::Placeholders placeholders;
 
@@ -411,10 +412,33 @@ std::string commit_limit_message(usize len, u32 error, const host::PerformanceIn
   return message;
 }
 
+// Failures injected by tests: the next `count` host map or unmap calls fail.
+std::atomic<usize> g_forced_map_failures{0};
+std::atomic<usize> g_forced_commit_failures{0};
+std::atomic<usize> g_forced_unmap_failures{0};
+std::atomic<usize> g_forced_unmap_skips{0};
+
+bool fails_host_call(std::atomic<usize>& remaining) {
+  usize n = remaining.load(std::memory_order_relaxed);
+  while (n != 0) {
+    if (remaining.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) return true;
+  }
+  return false;
+}
+
+bool fails_host_unmap() {
+  usize n = g_forced_unmap_skips.load(std::memory_order_relaxed);
+  while (n != 0) {
+    if (g_forced_unmap_skips.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) return false;
+  }
+  return fails_host_call(g_forced_unmap_failures);
+}
+
 // Commits the section pages a view shows, `slice` and those after it (once
 // per page, whichever view: a page committed through one view is committed
 // in the section, for all).
 bool commit(usize base, usize len, const Slice& slice) {
+  if (fails_host_call(g_forced_commit_failures)) return false;
   const usize first = slice.index, past = slice.index + (len + kPage - 1) / kPage;
   if (slice.section->pool) return true;
   auto& committed = slice.section->committed;
@@ -438,20 +462,8 @@ bool commit(usize base, usize len, const Slice& slice) {
   return false;
 }
 
-// Failures injected by tests: the next `count` host map or unmap calls fail.
-std::atomic<usize> g_forced_map_failures{0};
-std::atomic<usize> g_forced_unmap_failures{0};
-
-bool fails_host_call(std::atomic<usize>& remaining) {
-  usize n = remaining.load(std::memory_order_relaxed);
-  while (n != 0) {
-    if (remaining.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) return true;
-  }
-  return false;
-}
-
 bool unmap_view(usize at) {
-  if (fails_host_call(g_forced_unmap_failures)) return false;
+  if (fails_host_unmap()) return false;
   return host::unmap_view2(reinterpret_cast<void*>(at), kMemPreservePlaceholder) != 0;
 }
 
@@ -541,10 +553,15 @@ bool map(Physical& physical, usize base, usize len, const Slice& slice, std::pai
   }
   // A view now: no placeholder there.
   physical.placeholders.forget(base, len);
+  physical.pending_views[base] = len;
   if (!commit(base, len, slice)) {
-    if (unmap_view(base)) physical.placeholders.one(base, len);
+    if (unmap_view(base)) {
+      physical.pending_views.erase(base);
+      physical.placeholders.one(base, len);
+    }
     return false;
   }
+  physical.pending_views.erase(base);
   // New contents, read-write: the GPU side's copies no longer guard it.
   const usize from = std::clamp(fresh.first, base, base + len), to = std::clamp(fresh.second, base, base + len);
   if (from < to) told_remapped(from, to - from);
@@ -642,12 +659,30 @@ std::pair<usize, usize> reach(const Physical& physical, usize base, usize len) {
 bool unmap(Physical& physical, usize base, usize len) {
   if (len == 0) return true;
   const usize end = base + len;
+  std::vector<usize> pending_hit;
+  if (auto it = physical.pending_views.upper_bound(base); it != physical.pending_views.begin()) {
+    --it;
+    if (it->first + it->second > base) pending_hit.push_back(it->first);
+  }
+  for (auto it = physical.pending_views.upper_bound(base); it != physical.pending_views.end() && it->first < end; ++it)
+    pending_hit.push_back(it->first);
+  bool ok = true;
+  for (const usize at : pending_hit) {
+    const auto it = physical.pending_views.find(at);
+    if (it == physical.pending_views.end()) continue;
+    const usize size = it->second;
+    if (!unmap_view(at)) {
+      ok = false;
+      continue;
+    }
+    physical.pending_views.erase(it);
+    physical.placeholders.one(at, size);
+  }
   // Views do not overlap: the one holding `base`, then those starting inside.
   std::vector<usize> hit;
   if (const auto it = physical.view_holding(base); it != physical.views.end()) hit.push_back(it->first);
   for (auto it = physical.views.upper_bound(base); it != physical.views.end() && it->first < end; ++it)
     hit.push_back(it->first);
-  bool ok = true;
   for (const usize at : hit) {
     const auto it = physical.views.find(at);
     if (it == physical.views.end()) continue;
@@ -753,7 +788,17 @@ void fail_host_maps_for_tests(usize count) noexcept {
   g_forced_map_failures.store(count, std::memory_order_relaxed);
 }
 
+void fail_host_commits_for_tests(usize count) noexcept {
+  g_forced_commit_failures.store(count, std::memory_order_relaxed);
+}
+
 void fail_host_unmaps_for_tests(usize count) noexcept {
+  g_forced_unmap_skips.store(0, std::memory_order_relaxed);
+  g_forced_unmap_failures.store(count, std::memory_order_relaxed);
+}
+
+void fail_host_unmaps_after_for_tests(usize calls, usize count) noexcept {
+  g_forced_unmap_skips.store(calls, std::memory_order_relaxed);
   g_forced_unmap_failures.store(count, std::memory_order_relaxed);
 }
 

@@ -305,6 +305,46 @@ TEST(xmem_physical_remap_keeps_a_view_when_a_join_unmap_fails) {
   CHECK(xmem::XMemFreePhysicalPages(kPages, pages) == 1);
 }
 
+TEST(xmem_physical_remap_rolls_back_when_commit_and_cleanup_unmap_fail) {
+  constexpr usize kPages = 4;
+  void* base = xmem::XMemVirtualAlloc(nullptr, kPages * kPage, MEM_RESERVE | kPages64K, 3, PAGE_READWRITE);
+  REQUIRE(base != nullptr);
+  usize count = kPages;
+  usize pages[kPages] = {};
+  REQUIRE(xmem::XMemAllocatePhysicalPages(0, &count, pages) == 1);
+  usize replacement_count = kPages;
+  usize replacement[kPages] = {};
+  REQUIRE(xmem::XMemAllocatePhysicalPages(0, &replacement_count, replacement) == 1);
+  REQUIRE(xmem::XMemMapPhysicalPages(base, kPages, pages) == base);
+  for (usize i = 0; i < kPages; ++i) at(base, i)[0] = static_cast<u8>(i + 1);
+  std::vector<std::pair<usize, std::pair<usize, usize>>> original;
+  CHECK(xmem::detail::mapped_pages(reinterpret_cast<usize>(base), reinterpret_cast<usize>(base) + kPages * kPage, original));
+  REQUIRE(original.size() == kPages);
+  const usize section = original[0].second.first;
+
+  xmem::detail::fail_host_commits_for_tests(1);
+  xmem::detail::fail_host_unmaps_after_for_tests(1, 1);
+  CHECK(xmem::XMemMapPhysicalPages(base, kPages, replacement) == nullptr);
+  xmem::detail::fail_host_commits_for_tests(0);
+  xmem::detail::fail_host_unmaps_for_tests(0);
+  std::vector<std::pair<usize, std::pair<usize, usize>>> shown;
+  CHECK(xmem::detail::mapped_pages(reinterpret_cast<usize>(base), reinterpret_cast<usize>(base) + kPages * kPage, shown));
+  const bool kept = shown.size() == kPages;
+  CHECK(kept);
+  if (kept) {
+    for (usize i = 0; i < kPages; ++i) {
+      CHECK(shown[i].first == reinterpret_cast<usize>(at(base, i)));
+      CHECK(shown[i].second.first == section);
+      CHECK(shown[i].second.second == i);
+      CHECK(at(base, i)[0] == static_cast<u8>(i + 1));
+    }
+  }
+
+  CHECK(xmem::XMemMapPhysicalPages(base, kPages, nullptr) == base);
+  CHECK(xmem::XMemFreePhysicalPages(kPages, pages) == 1);
+  CHECK(xmem::XMemFreePhysicalPages(kPages, replacement) == 1);
+}
+
 TEST(xmem_working_set_and_transfer) {
   gpu::console::set(gpu::console::Console::SeriesX);
   xmem::WorkingSet w{};

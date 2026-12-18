@@ -456,7 +456,8 @@ TEST(crash_handler_honors_a_declined_clzero) {
   REQUIRE(pages.base != nullptr);
   std::memset(pages.base, 0xAB, 0x1000);
   DWORD was = 0;
-  REQUIRE(VirtualProtect(pages.base, 0x1000, PAGE_READONLY, &was) != 0);
+  const BOOL protected_ok = VirtualProtect(pages.base, 0x1000, PAGE_READONLY, &was);
+  REQUIRE(protected_ok != 0);
   alignas(16) u8 code[64] = {0x0f, 0x01, 0xfc, 0x90};
   const u64 rip = reinterpret_cast<u64>(code);
   EXCEPTION_RECORD record{};

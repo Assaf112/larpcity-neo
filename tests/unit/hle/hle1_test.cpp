@@ -369,7 +369,6 @@ TEST(hle1_waits_sleep_direct) {
   hle::waits::Sleep(1);
 }
 
-// The opt-in poll before a wait blocks (waits.rs at 06c7b857).
 TEST(hle1_waits_sleep_from_reports_caller_offset_and_forwards_callback) {
   const hle::GpuHooks before = hle::gpu_hooks();
   const auto original_base = hle::runtime::main_image();
@@ -390,19 +389,46 @@ TEST(hle1_waits_sleep_from_reports_caller_offset_and_forwards_callback) {
   hle::set_gpu_hooks(before);
 }
 
+// Without the layer's hook a sleep still sleeps, and it does so once.
+TEST(hle1_waits_sleep_from_without_a_hook_only_sleeps) {
+  const hle::GpuHooks before = hle::gpu_hooks();
+  hle::GpuHooks hooks = before;
+  hooks.title_sleep = nullptr;
+  hle::set_gpu_hooks(hooks);
+  g_sleeps = 0;
+  g_host_sleeps = 0;
+  hle::waits::detail::sleep_from(5, 0x11234, &counting_sleep);
+  const auto told = g_sleeps;
+  const auto slept = g_host_sleeps;
+  g_host_sleeps = 0;
+  hle::set_gpu_hooks(before);
+  CHECK(told == 0);
+  CHECK(slept == 1);
+}
+
 TEST(hle1_host_policy_resolve_obeys_policy_and_rejects_embedded_nuls) {
   const hle::HostPolicy standard;
   const auto named = by_name("GetTickCount");
-  CHECK(standard.resolve("KERNEL32.DLL", named) == hle::host::function("kernel32.dll", "GetTickCount"));
-  CHECK(!hle::HostPolicy::none().resolve("kernel32.dll", named));
-  CHECK(!standard.resolve("user32.dll", by_name("MessageBoxW")));
   const std::string bad_dll("kernel32.dll\0extra", 18);
   const std::string bad_name("GetTickCount\0extra", 18);
-  CHECK(!standard.resolve(bad_dll, named));
-  CHECK(!standard.resolve("kernel32.dll", by_name(bad_name)));
-  CHECK(!standard.resolve("kernel32.dll", larp::pe::ImportSymbol{true, 0, {}}));
+  // A lookup may load and keep a system module: every one is done before the checks.
+  const auto resolved = standard.resolve("KERNEL32.DLL", named);
+  const auto expected = hle::host::function("kernel32.dll", "GetTickCount");
+  const auto refused_by_none = hle::HostPolicy::none().resolve("kernel32.dll", named);
+  const auto outside_policy = standard.resolve("user32.dll", by_name("MessageBoxW"));
+  const auto nul_in_dll = standard.resolve(bad_dll, named);
+  const auto nul_in_name = standard.resolve("kernel32.dll", by_name(bad_name));
+  const auto by_ordinal = standard.resolve("kernel32.dll", larp::pe::ImportSymbol{true, 0, {}});
+  CHECK(expected);
+  CHECK(resolved == expected);
+  CHECK(!refused_by_none);
+  CHECK(!outside_policy);
+  CHECK(!nul_in_dll);
+  CHECK(!nul_in_name);
+  CHECK(!by_ordinal);
 }
 
+// The opt-in poll before a wait blocks (waits.rs at 06c7b857).
 TEST(hle1_waits_spin_setting_is_off_by_default_and_bounded) {
   namespace waits = hle::waits;
   CHECK(waits::parse_wait_spin_us(std::nullopt) == 0);

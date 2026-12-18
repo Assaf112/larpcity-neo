@@ -870,11 +870,14 @@ TEST(display_deferral_validates_null_arguments_and_uri_capture_are_unsupported) 
   using Uri = Hresult(const Object*, const void*, const char*);
   using Capture = Hresult(const Object*, const void*, void*);
   const auto* shell = &display::shell_object;
-  CHECK(slot<Acquire>(*shell, 4)(shell, nullptr) == hle::xasync::kInvalidArg);
-  slot<Close>(*shell, 5)(shell, nullptr);
-  CHECK(slot<Uri>(*shell, 3)(shell, nullptr, "https://example.invalid/") == rt::kNotSupported);
   const auto* capture = &display::capture_object;
-  CHECK(slot<Capture>(*capture, 5)(capture, nullptr, nullptr) == rt::kNotSupported);
+  const Hresult acquired = slot<Acquire>(*shell, 4)(shell, nullptr);
+  slot<Close>(*shell, 5)(shell, nullptr);
+  const Hresult uri = slot<Uri>(*shell, 3)(shell, nullptr, "https://example.invalid/");
+  const Hresult captured = slot<Capture>(*capture, 5)(capture, nullptr, nullptr);
+  CHECK(acquired == hle::xasync::kInvalidArg);
+  CHECK(uri == rt::kNotSupported);
+  CHECK(captured == rt::kNotSupported);
 }
 
 TEST(display_hdr_mode_follows_the_layer) {

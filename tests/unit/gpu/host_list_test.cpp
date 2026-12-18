@@ -332,6 +332,42 @@ TEST(gpu_host_list_own_back_barriers_use_stack_for_small_batches) {
   put_back();
 }
 
+TEST(gpu_host_small_batch_reserve_sets_capacity) {
+  const usize sizes[] = {8, 17, 33};
+  for (const usize n : sizes) {
+    ho::SmallBatch<int, 8> batch;
+    batch.reserve(n);
+    CHECK(batch.capacity() >= n);
+    const usize capacity = batch.capacity();
+    for (usize i = 0; i < n; ++i) batch.push_back(static_cast<int>(i));
+    CHECK(batch.capacity() == capacity);
+    REQUIRE(batch.size() == n);
+    for (usize i = 0; i < n; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+  }
+}
+
+TEST(gpu_host_small_batch_reserve_preserves_elements) {
+  ho::SmallBatch<int, 8> batch;
+  for (usize i = 0; i < 5; ++i) batch.push_back(static_cast<int>(i));
+  CHECK(batch.capacity() == 8);
+  batch.reserve(20);
+  CHECK(batch.capacity() >= 20);
+  REQUIRE(batch.size() == 5);
+  for (usize i = 0; i < 5; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+  for (usize i = 5; i < 12; ++i) batch.push_back(static_cast<int>(i));
+  REQUIRE(batch.size() == 12);
+  for (usize i = 0; i < 12; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+  batch.reserve(64);
+  CHECK(batch.capacity() >= 64);
+  REQUIRE(batch.size() == 12);
+  for (usize i = 0; i < 12; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+  const usize capacity = batch.capacity();
+  for (usize i = 12; i < 40; ++i) batch.push_back(static_cast<int>(i));
+  CHECK(batch.capacity() == capacity);
+  REQUIRE(batch.size() == 40);
+  for (usize i = 0; i < 40; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+}
+
 TEST(gpu_host_list_twins) {
   stand_ins();
   ls::HostList list;

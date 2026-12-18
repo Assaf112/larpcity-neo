@@ -381,6 +381,9 @@ TEST(gpu_shadow_lookup_direct_slabs_separate_ranges_and_lifetimes) {
   constexpr u64 start = 0x4100'0000, step = 0x10000;
   static unsigned made;
   fresh();
+  struct Cleanup {
+    ~Cleanup() { done(); }
+  } cleanup;
   made = 0;
   auto h = sh::lookup_hooks();
   h.direct_slab = [] { return true; };
@@ -427,7 +430,6 @@ TEST(gpu_shadow_lookup_direct_slabs_separate_ranges_and_lifetimes) {
       CK(uploaded->slice_at == (i - 5) * 49152 && uploaded->slice_bytes == 49152);
     }
   }
-  done();
 }
 
 TEST(gpu_shadow_lookup_owned_upload_queues_one_send) {

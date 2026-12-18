@@ -134,7 +134,8 @@ TEST(gpu_host_backs_suballocated_root_cannot_read_the_next_slice) {
     ls::HostList list;
     list.padding_zeros_ = ls::ScratchPlace{nullptr, 256, 0, nullptr};
     gpu::draw::Memo memo;
-    CK(gpu::draw::root_view(&list, memo, start, 16) == 0x100000);
+    const auto view = gpu::draw::root_view(&list, memo, start, 16);
+    CK(view == 0x100000);
     CK(g_said == " uav copy0:3072:1537 copy1537:256:63999 t400>c1");
     CK(list.card_reads.size() == 1 && std::get<2>(list.card_reads.front()) == start + 1537);
   }

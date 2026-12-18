@@ -622,6 +622,7 @@ larp_library(larp_hle
   src/hle/modules/kernel.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/kernel_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/files_win.cpp>
+  src/hle/modules/placement.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/placement_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/waits_win.cpp>
   src/hle/modules/gameinput.cpp

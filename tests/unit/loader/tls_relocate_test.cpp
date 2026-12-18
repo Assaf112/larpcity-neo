@@ -247,6 +247,11 @@ TEST(relocate_move_data_gives_code_its_protection_back) {
 
   const auto image = vm::reserve(kImage);
   REQUIRE(image.has_value());
+  // A failed REQUIRE returns early; the image is released then too.
+  struct Release {
+    void* at;
+    ~Release() { vm::release(at); }
+  } const release{*image};
   u8* const at = static_cast<u8*>(*image);
   REQUIRE(vm::commit(at, kImage, vm::Prot::RW).has_value());
   std::memcpy(at, bytes.data(), bytes.size());
@@ -264,7 +269,6 @@ TEST(relocate_move_data_gives_code_its_protection_back) {
     CHECK(reinterpret_cast<uptr>(at) + kCode + 6 + static_cast<i64>(disp) == (*homes)[0]);
     CHECK(reinterpret_cast<u32 (*)()>(at + kCode)() == 0x12345678u);
   }
-  vm::release(at);
 }
 
 // larp-loader relocate.rs tests (upstream #4383): every header, section,

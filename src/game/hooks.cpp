@@ -229,6 +229,12 @@ constexpr Hooks HOOKS[] = {Hooks{
         .written = 0x765'1190,
         .blocks = 62,
     },
+    .job_pool = JobPool{
+        // The maker's call of sub_1450CEF40; verified against the supported executable.
+        .size_lookup = CALL(0x05A'DA160, 0xE8, 0xDB, 0x4D, 0x5F, 0xFF),
+        .lookup = 0x050'CEF40,
+        .hash = 0x2B86'8553,
+    },
     .descriptor_tables = DescriptorTables{
         // Each begins with eight pushes and the frame's allocation; the
         // first four pushes (r15, r14, r13, r12) are displaced.

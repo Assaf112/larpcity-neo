@@ -26,6 +26,8 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <charconv>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -55,6 +57,17 @@ using title::say;
 using title::why;
 
 const game::hooks::Hooks* table(std::string_view blake3_hex) noexcept { return game::hooks::hooks(blake3_hex); }
+
+std::atomic<uptr> g_job_pool_lookup{0};
+std::atomic<u32> g_job_pool_scale{4};
+std::atomic<u32> g_job_pool_hash{0};
+
+u32 job_pool_size_lookup(uptr config, u32 buckets, u32 hash, u32 default_count) {
+  const auto lookup = reinterpret_cast<u32 (*)(uptr, u32, u32, u32)>(g_job_pool_lookup.load(std::memory_order_acquire));
+  const u32 count = lookup(config, buckets, hash, default_count);
+  if (hash != g_job_pool_hash.load(std::memory_order_relaxed)) return count;
+  return detail::scaled_job_pool_count(count, g_job_pool_scale.load(std::memory_order_relaxed));
+}
 
 // ------------------------------------------------------------ capacities
 
@@ -953,6 +966,29 @@ u32 map_upscaler_mode(u32 picked, u8 caps, bool pc_upscaler_answers) noexcept {
 }
 
 namespace detail {
+u32 job_pool_scale(std::optional<std::string_view> value) noexcept {
+  if (!value) return 4;
+  std::string_view text = *value;
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+  if (text.empty()) return 1;
+  auto equals = [text](std::string_view word) {
+    if (text.size() != word.size()) return false;
+    for (usize i = 0; i < text.size(); ++i)
+      if (std::tolower(static_cast<unsigned char>(text[i])) != word[i]) return false;
+    return true;
+  };
+  if (equals("off") || equals("false") || equals("no")) return 1;
+  u32 scale = 0;
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), scale);
+  if (error != std::errc{} || end != text.data() + text.size() || scale < 2) return 1;
+  return std::min(scale, 64u);
+}
+
+u32 scaled_job_pool_count(u32 count, u32 scale) noexcept {
+  return std::max(count, static_cast<u32>(std::min<u64>(u64{count} * scale, 4096)));
+}
+
 std::optional<UpscalerFailed> place_upscaler_mode(uptr base, const game::hooks::UpscalerMode& mode,
                                                   uptr render_size_hook, uptr pick_hook,
                                                   std::atomic<uptr>& render_size_original,
@@ -1601,6 +1637,27 @@ void global_tables(std::string_view blake3_hex, uptr base) {
       say(Level::Warn, "hook: {} at title+{:#x} not placed: {}; {} (global tables)", binds[i].first, f.rva,
           why(r.error()), kWithout);
     }
+  }
+}
+
+// Scales only the frame graph's batch-context pool. The title uses the same
+// lookup for 1,326 pools, so changing its shared implementation is too broad.
+void job_pool(std::string_view blake3_hex, uptr base) {
+  const game::hooks::Hooks* const h = table(blake3_hex);
+  if (h == nullptr || !h->job_pool) return;
+  const game::hooks::JobPool& pool = *h->job_pool;
+  const char* const value = std::getenv("LARP_JOBPOOL_SCALE");
+  g_job_pool_scale.store(detail::job_pool_scale(value ? std::optional<std::string_view>{value} : std::nullopt),
+                         std::memory_order_relaxed);
+  g_job_pool_hash.store(pool.hash, std::memory_order_relaxed);
+  g_job_pool_lookup.store(base + pool.lookup, std::memory_order_release);
+  if (const auto r = detour::call_site(base + pool.size_lookup.rva, pool.size_lookup.bytes,
+                                       address_of(&job_pool_size_lookup)); r) {
+    say(Level::Info, "hook: parallel-for context pool scale {} (LARP_JOBPOOL_SCALE; title+{:#x})",
+        g_job_pool_scale.load(std::memory_order_relaxed), pool.size_lookup.rva);
+  } else {
+    say(Level::Warn, "hook: parallel-for context pool at title+{:#x} not scaled: {}; it keeps the title's count",
+        pool.size_lookup.rva, why(r.error()));
   }
 }
 

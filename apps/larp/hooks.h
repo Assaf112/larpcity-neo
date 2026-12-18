@@ -54,6 +54,7 @@ void render_phases(std::string_view blake3_hex, uptr base);
 void render_phases_create(std::string_view blake3_hex, uptr base);
 void reflex(std::string_view blake3_hex, uptr base);
 void global_tables(std::string_view blake3_hex, uptr base);
+void job_pool(std::string_view blake3_hex, uptr base);
 void descriptor_tables(std::string_view blake3_hex, uptr base);
 void wcheap_final(std::string_view blake3_hex, uptr base);
 void view_pool_free(std::string_view blake3_hex, uptr base);
@@ -78,6 +79,10 @@ bool upscaler_mode_pick_only(uptr base, const game::hooks::UpscalerMode& mode);
 [[nodiscard]] bool bvh_memory(std::string_view blake3_hex, uptr base);
 
 namespace detail {
+// LARP_JOBPOOL_SCALE: four by default, 1/off leaves the title's count.
+[[nodiscard]] u32 job_pool_scale(std::optional<std::string_view> value) noexcept;
+[[nodiscard]] u32 scaled_job_pool_count(u32 count, u32 scale) noexcept;
+
 // Whether a change of the title's audio output (`was` to `no_output`) is
 // said: only a change, and not while the program is ending (upstream
 // 948acdd9: the title's suspend at the end lets its output go).

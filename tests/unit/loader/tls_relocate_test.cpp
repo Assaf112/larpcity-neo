@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "check.h"
+#include "larp/core/platform.h"
 #include "larp/loader/relocate.h"
 #include "larp/loader/tls.h"
 
@@ -214,6 +215,56 @@ TEST(relocate_search_stops_at_the_relocation_directory_end) {
   const relocate::Moved moved{0x2000, 0x100, 0x100, 0};
   const auto found = relocate::search(base, std::span(&moved, 1));
   CHECK(found.has_value());
+}
+
+// move_data on an image of our own: the code is re-aimed, every code section
+// has its protection back, and a code section of no bytes is no error.
+TEST(relocate_move_data_gives_code_its_protection_back) {
+  constexpr u32 kImage = 0x5000, kCode = 0x1000, kEmpty = 0x2000, kData = 0x3000, kFunctions = 0x4000;
+  std::vector<u8> bytes(kImage, 0);
+  const usize optional = headers(bytes, kImage);
+  put<u16>(bytes, kPe + 6, 3);
+  const auto section = [&](usize i, u32 rva, u32 size, u32 flags) {
+    const usize at = optional + kOptionalSize + 40 * i;
+    put<u32>(bytes, at + 8, size);
+    put<u32>(bytes, at + 12, rva);
+    put<u32>(bytes, at + 36, flags);
+  };
+  section(0, kEmpty, 0, 0x60000020u);
+  section(1, kCode, 0x1000, 0x60000020u);
+  section(2, kData, 0x1000, 0xC0000040u);
+  // mov eax, [rip + the data]; ret
+  bytes[kCode] = 0x8B;
+  bytes[kCode + 1] = 0x05;
+  put<u32>(bytes, kCode + 2, kData - (kCode + 6));
+  bytes[kCode + 6] = 0xC3;
+  // Its entry in the function table (directory 3).
+  put<u32>(bytes, optional + kDirectories + 8 * 3, kFunctions);
+  put<u32>(bytes, optional + kDirectories + 8 * 3 + 4, 12);
+  put<u32>(bytes, kFunctions, kCode);
+  put<u32>(bytes, kFunctions + 4, kCode + 7);
+  put<u32>(bytes, kData, 0x12345678u);
+
+  const auto image = vm::reserve(kImage);
+  REQUIRE(image.has_value());
+  u8* const at = static_cast<u8*>(*image);
+  REQUIRE(vm::commit(at, kImage, vm::Prot::RW).has_value());
+  std::memcpy(at, bytes.data(), bytes.size());
+  REQUIRE(vm::protect(at + kCode, 0x1000, vm::Prot::RX).has_value());
+
+  const relocate::Moved moved{kData, 64, 256, 1};
+  const auto homes = relocate::move_data(reinterpret_cast<uptr>(at), std::span(&moved, 1));
+  CHECK(homes.has_value());
+  vm::Prot code = vm::Prot::None;
+  REQUIRE(vm::protect(at + kCode, 0x1000, vm::Prot::RX, &code).has_value());
+  CHECK(code == vm::Prot::RX);
+  if (homes) {
+    i32 disp;
+    std::memcpy(&disp, at + kCode + 2, 4);
+    CHECK(reinterpret_cast<uptr>(at) + kCode + 6 + static_cast<i64>(disp) == (*homes)[0]);
+    CHECK(reinterpret_cast<u32 (*)()>(at + kCode)() == 0x12345678u);
+  }
+  vm::release(at);
 }
 
 // larp-loader relocate.rs tests (upstream #4383): every header, section,

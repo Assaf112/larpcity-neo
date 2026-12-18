@@ -205,7 +205,6 @@ larp_library(larp_loader
   src/loader/image/address.cpp
   src/loader/console_insn.cpp
   src/loader/relocate.cpp
-  $<$<PLATFORM_ID:Windows>:src/loader/relocate_win.cpp>
   src/loader/tls.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/tls_win.cpp>
   src/loader/detour.cpp
@@ -256,6 +255,7 @@ larp_library(larp_gpu
   $<$<PLATFORM_ID:Windows>:src/gpu/list_win.cpp>
   src/gpu/query.cpp
   src/gpu/formats.cpp
+  src/gpu/descriptor_record.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/descriptor_record_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/descriptor_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/descriptor_host_win.cpp>)

@@ -8,9 +8,10 @@
 // range, or an image-base-relative displacement that could reach it,
 // refuses the move.
 //
-// This file has the read-only half: `search` and `function_ends`, on an
-// image mapped in this process. refdiff reloc: identical to the Rust on
-// system DLLs mapped with DONT_RESOLVE_DLL_REFERENCES.
+// `search` and `function_ends` read an image mapped in this process (refdiff
+// reloc: identical to the Rust on system DLLs mapped with
+// DONT_RESOLVE_DLL_REFERENCES); `move_data` does the move itself, its code
+// writes through vm::patch_code on both platforms.
 #pragma once
 
 #include <expected>
@@ -61,7 +62,6 @@ struct Found {
 // first ret within 256 bytes), or nullopt.
 [[nodiscard]] std::vector<std::optional<u32>> function_ends(uptr base, std::span<const u32> starts);
 
-#if defined(_WIN32)
 // Moves each range to memory of ours near the image (keeping its address
 // modulo 64: some stores need alignment) and re-aims the code at it. Returns
 // where each range now is. On an error nothing was changed, except Protect:
@@ -69,6 +69,5 @@ struct Found {
 // `base`: the title's image of the build `moved` was written for; no title
 // code runs yet.
 [[nodiscard]] std::expected<std::vector<uptr>, MoveError> move_data(uptr base, std::span<const Moved> moved);
-#endif
 
 }  // namespace larp::relocate

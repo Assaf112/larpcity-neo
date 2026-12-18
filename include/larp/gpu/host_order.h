@@ -98,12 +98,18 @@ void graphics_send(Host& host, usize kind, const std::function<bool(const Touch&
 // Host::sends_signal: with late, after sends made since the last: a signal on the graphics queue (Host::sends_at).
 void sends_signal(Host& host, std::array<u64, 2>& submitted, bool late);
 // Host::tiles_send: tile mappings sent to the graphics queue with `send` (unmaps: behind the copies and the compute
-// queue's flights first).
+// queue's flights first; new mappings: behind the copies first where Host::tiles_after_copies).
 void tiles_send(Host& host, bool unmaps, const std::function<void(void* queue)>& send);
-// Host::send_tile_mappings: the order of tiles_send's steps.
-void send_tile_mappings(bool unmaps, const std::function<void()>& wait_for_copies,
+// Host::send_tile_mappings: the order of tiles_send's steps. `after_copies`: new mappings wait for the copies too.
+void send_tile_mappings(bool unmaps, bool after_copies, const std::function<void()>& wait_for_copies,
                         const std::function<void()>& order_graphics_send,
                         const std::function<void()>& mark_graphics_send, const std::function<void()>& send);
+// Whether new tile mappings go behind the copy queue's writes in flight (larp-amd, port-gellhorn): the copy queue
+// writes other chunks of the same buffers, and D3D12's debug layer calls a mapping of a resource another queue has
+// writes to in the air a race (message 1047; larp-amd saw them ahead of a page fault on an RX 9070 XT). On by default
+// on AMD; `setting` is LARP_TILES_AFTER_COPIES's value (nullopt: unset): 1/on/true/yes or 0/off/false/no wins,
+// whatever its case and blanks; anything else keeps the default.
+[[nodiscard]] bool tiles_after_copies_allowed(bool amd, std::optional<std::string_view> setting);
 // Host::geometry_tiles_sent: the tile mappings' fence signalled on the graphics queue.
 void geometry_tiles_sent(Host& host);
 // Host::copies_behind_tiles: the copy queue waits for the tile mappings sent so far.

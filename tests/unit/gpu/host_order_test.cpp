@@ -186,3 +186,26 @@ TEST(gpu_host_order_fill_hooks) {
   ho::set_relay_calls(relay);
   ho::set_relay_land_calls(land);
 }
+
+TEST(gpu_host_order_new_tiles_wait_for_copies_on_amd) {
+  // The default follows the card; the switch's words win either way, whatever their case and blanks.
+  for (const bool amd : {false, true}) {
+    CHECK(ho::tiles_after_copies_allowed(amd, std::nullopt) == amd);
+    for (const char* v : {"", " ", "2", "maybe"}) CHECK(ho::tiles_after_copies_allowed(amd, v) == amd);
+    for (const char* v : {"1", " on ", "TRUE", "yes"}) CHECK(ho::tiles_after_copies_allowed(amd, v));
+    for (const char* v : {"0", " off", "False", "NO "}) CHECK(!ho::tiles_after_copies_allowed(amd, v));
+  }
+  // The steps: unmappings always go behind the copies and the compute flights; new mappings behind the copies only
+  // with after_copies, and are marked as a send either way.
+  const auto steps = [](bool unmaps, bool after_copies) {
+    std::string log;
+    ho::send_tile_mappings(
+        unmaps, after_copies, [&] { log += "copies "; }, [&] { log += "order "; }, [&] { log += "mark "; },
+        [&] { log += "send"; });
+    return log;
+  };
+  CHECK(steps(true, false) == "copies order send");
+  CHECK(steps(true, true) == "copies order send");
+  CHECK(steps(false, false) == "mark send");
+  CHECK(steps(false, true) == "copies mark send");
+}

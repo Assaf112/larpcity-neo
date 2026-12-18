@@ -184,6 +184,9 @@ struct Host {
   // A native Windows NVIDIA Blackwell card; its driver's version (on_wine as CreateCalls::on_wine answers).
   [[nodiscard]] bool is_nvidia_blackwell();
   [[nodiscard]] std::optional<u32> nvidia_driver_version();
+  // Whether new tile mappings wait for the copy queue's writes in flight (host_order.h's tiles_after_copies_allowed
+  // over is_amd and LARP_TILES_AFTER_COPIES). With no adapter, or one whose vendor cannot be read: not AMD, off.
+  [[nodiscard]] bool tiles_after_copies();
   struct Answers {
     std::once_flag mesh_asked, casting_asked, device10_asked, bounds_asked, blackwell_asked, version_asked;
     bool mesh = false;
@@ -196,6 +199,8 @@ struct Host {
     // the linear-mip fallback for this Host only.
     std::once_flag point_mip_asked;
     bool point_mip = false;
+    std::once_flag tiles_asked;
+    bool tiles_after_copies = false;
     template <class Ask>
     bool aniso_point_mip(Ask ask) {
       std::call_once(point_mip_asked, [this, &ask] { point_mip = ask(); });

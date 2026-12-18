@@ -204,25 +204,33 @@ TEST(gpu_host_planes_ring_waits_for_recording_and_submission) {
       {reinterpret_cast<ID3D12DescriptorHeap*>(usize{11}), [](ID3D12DescriptorHeap*) {}}, 0x4000, 0x8000, 32});
   auto recording = std::make_unique<ho::PlaneLease>();
   ho::PlaneLease other;
-  CHECK(!recording->take(ring, 0) && !recording->take(ring, ho::kPlaneViews + 1));
-  REQUIRE(recording->take(ring, ho::kPlaneViews - 1));
-  CHECK(!other.take(ring, 2));  // A failed pass must not claim the last slot.
-  REQUIRE(other.take(ring, 1));
+  const bool zero = recording->take(ring, 0);
+  const bool oversized = recording->take(ring, ho::kPlaneViews + 1);
+  CHECK(!zero && !oversized);
+  const auto reserved = recording->take(ring, ho::kPlaneViews - 1);
+  REQUIRE(reserved);
+  const auto overflow = other.take(ring, 2);
+  CHECK(!overflow);  // A failed pass must not claim the last slot.
+  const auto last_slot = other.take(ring, 1);
+  REQUIRE(last_slot);
   CHECK(other.slot(0) == ho::kPlaneViews - 1);
 
   const u64 first = retirement.enter_submit_guard().advance_started();
   retirement.finished.store(first);
   retirement.bury(first);
   ho::PlaneLease probe;
-  CHECK(!probe.take(ring, 1));  // The same recording can still be submitted again.
+  const auto while_recording = probe.take(ring, 1);
+  CHECK(!while_recording);  // The same recording can still be submitted again.
   auto again = retirement.enter_submit_guard();
   retirement.retire(ho::Retired(std::move(recording)));
   const u64 last = std::move(again).advance_started();
   retirement.bury(first);
-  CHECK(!probe.take(ring, 1));
+  const auto while_pending = probe.take(ring, 1);
+  CHECK(!while_pending);
   retirement.finished.store(last);
   retirement.bury(last);
-  REQUIRE(probe.take(ring, ho::kPlaneViews - 1));
+  const auto after_retirement = probe.take(ring, ho::kPlaneViews - 1);
+  REQUIRE(after_retirement);
   CHECK(probe.slot(0) == 0 && probe.slot(ho::kPlaneViews - 2) == ho::kPlaneViews - 2);
 }
 
@@ -282,12 +290,14 @@ TEST(gpu_host_planes_main_ring_and_overflow) {
   list.release();
   CHECK(!list.bound_ring() && !list.pass_state_left());
   ho::PlaneLease available;
-  CHECK(!available.take(ring, 1));
+  const auto in_flight = available.take(ring, 1);
+  CHECK(!in_flight);
   CHECK(saw("release 2") == 0 && saw("release 300") == 0);
   queue.finished.store(sent);
   queue.bury(sent);
   CHECK(saw("release 2") == 1 && saw("release 300") == 1);
-  CHECK(available.take(ring, ho::kPlaneViews));
+  const auto reclaimed = available.take(ring, ho::kPlaneViews);
+  CHECK(reclaimed);
   ho::set_host_list_calls(saved_lists);
 }
 

@@ -287,7 +287,8 @@ std::array<u8, 32> switch_on_detail::build_digest() {
     if (options.mesh_counts) LARP_LOG(Info, "gpu", "LARP_MESH_COUNTS enabled");
     if (em::host_amd())
       LARP_LOG(Info, "gpu", "LARP_HEAP_FIRST_LANE: uniform pixel shader heap indices",
-               log_arg("on", options.heap_first_lane), log_arg("rdna2_compute_nonuniform", options.rdna2_heap_fix));
+               log_arg("on", options.heap_first_lane), log_arg("rdna2_compute_nonuniform", options.rdna2_heap_fix),
+               log_arg("coherent_compute_views", options.coherent_views));
     if (options.native_f16) {
       LARP_LOG(Info, "gpu", "LARP_NATIVE_F16 requested", log_arg("supported", options.supports_f16));
       hash.pod(static_cast<u8>(options.supports_f16));

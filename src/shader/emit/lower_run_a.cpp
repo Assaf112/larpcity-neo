@@ -79,6 +79,20 @@ Lower::Lower(const Parts& x, Fixed& fixed, const IeeeUses& ieee, const std::map<
     }
     return false;
   };
+  // A compute program whose threads hand each other data through memory across its group
+  // barriers (writes and reads of views, `s_barrier`): mark its UAVs globally coherent.
+  // The console runs a group on one CU (shared vector cache); an AMD RDNA host runs it
+  // on a WGP (two CUs with separate caches), where a read after the barrier can observe
+  // stale bytes rewritten by the other CU (tearing NPC mouths in `0aa7934094794dbf`,
+  // larp #1119). On for AMD hosts; `LARP_COHERENT_VIEWS=0` turns it off. (Ported from
+  // CNF-Larp-linux-amd, as larp's AMD source had it.)
+  const auto views = [](const ir::Inst& i) {
+    return std::holds_alternative<gfx10::fields::Image>(i.fields) ||
+           std::holds_alternative<gfx10::fields::Buffer>(i.fields);
+  };
+  s.coherent_views = x.options.coherent_views && x.native.stage == HwStage::Cs && fixed.writes_uavs &&
+                     any_inst([](const ir::Inst& i) { return i.name() == "s_barrier"; }) &&
+                     any_inst([&](const ir::Inst& i) { return views(i) && i.name().contains("load"); });
   bool console_lanes = false;
   // LDS accesses get a group barrier each (a console wave split in two host waves)
   bool split_lds = false;

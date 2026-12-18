@@ -474,6 +474,8 @@ V Shader::heap_handle(usize block, V index, bool sampler, bool nonuniform, std::
     flags |= flags::kRovs;
     props0 = props.first | 0x2000;
   }
+  // a UAV of a program of coherent views: globally coherent (bit 14)
+  if (coherent_views && (props.first & 0x1000) != 0) props0 |= 0x4000;
   return annotate(block, h, props0, props.second);
 }
 

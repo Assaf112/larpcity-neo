@@ -125,15 +125,17 @@ TEST(gpu_manifest_reuses_blobs_across_control_modes_and_memory_trace) {
   keyboard.emplace_back("LARP_HEAP_FIRST_LANE", "1");
   keyboard.emplace_back("larp_heap_nonuniform", "default");
   keyboard.emplace_back("LARP_JOIN_EDGES", "1");
+  keyboard.emplace_back("LARP_COHERENT_VIEWS", "0");
   CHECK(mf::detail::blob_env(controller) == base);
   CHECK(mf::detail::blob_env(keyboard) == base);
   for (const char* key : {"LARP_FLIGHT_MOUSE", "LARP_MOUSE_SENS", "LARP_MOUSE_INVERT_Y", "LARP_LMB_MELEE",
                           "LARP_MAP_MOUSE", "LARP_STICK_DRAG_RANGE", "LARP_WALK_KEY", "LARP_WALK_SCALE",
                           "LARP_ADS_SENS", "LARP_WHEEL_SCROLL_INVERT"})
     CHECK(!mf::detail::affects_blobs(key));
-  for (const char* key : {"LARP_DEVICE_MEMORY_TRACE_EXTRA", "LARP_MOUSE_SENS_EXTRA", "LARP_CONTROLS_INI_OTHER",
-                          "LARP_MESH_LINK_DIR", "LARP_SHADER_OPT", "LARP_DXIL_LAYOUT", "LARP_HEAP_FIRST_LANE_EXTRA",
-                          "LARP_HEAP_NONUNIFORM_EXTRA", "LARP_JOIN_EDGES_EXTRA", "VKD3D_CONFIG"})
+  for (const char* key :
+       {"LARP_DEVICE_MEMORY_TRACE_EXTRA", "LARP_MOUSE_SENS_EXTRA", "LARP_CONTROLS_INI_OTHER", "LARP_MESH_LINK_DIR",
+        "LARP_SHADER_OPT", "LARP_DXIL_LAYOUT", "LARP_HEAP_FIRST_LANE_EXTRA", "LARP_HEAP_NONUNIFORM_EXTRA",
+        "LARP_JOIN_EDGES_EXTRA", "LARP_COHERENT_VIEWS_EXTRA", "VKD3D_CONFIG"})
     CHECK(mf::detail::affects_blobs(key));
   keyboard.front().second = "other";
   CHECK(mf::detail::blob_env(keyboard) != base);

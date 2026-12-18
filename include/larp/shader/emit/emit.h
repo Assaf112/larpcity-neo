@@ -125,6 +125,11 @@ void hash_wave_profile(Blake3& hash, HostVendor vendor, u32 max_wave) noexcept;
 // LARP_HEAP_FIRST_LANE=0 opts out. Only pixel shader keys depend on it.
 [[nodiscard]] bool heap_first_lane_for(HostVendor vendor, std::string_view setting) noexcept;
 [[nodiscard]] bool rdna2_heap_fix_for(HostVendor vendor, bool rdna2, std::string_view setting) noexcept;
+// AMD runs a compute group on a WGP: two CUs with their own vector caches. A
+// program whose threads hand each other data through views across a group
+// barrier gets globally coherent views there (larp #1119).
+// LARP_COHERENT_VIEWS=0 opts out. Only compute shader keys depend on it.
+[[nodiscard]] bool coherent_views_for(HostVendor vendor, std::string_view setting) noexcept;
 
 // This compatibility setter treats false as an unspecified vendor.
 // Use set_host_vendor for AMD and Intel.
@@ -163,6 +168,7 @@ struct TranslationOptions {
   bool direct_words = false;  // Put fixed descriptor entries in user data.
   bool heap_first_lane = false;  // Scalarize uniform pixel shader heap indices.
   bool rdna2_heap_fix = false;
+  bool coherent_views = false;  // Globally coherent views in compute programs that share data across barriers.
   // A diagnostic: `v_*_legacy_f32` products as a plain multiply on NVIDIA
   // (`0 × inf` and `0 × NaN` give NaN, and a zero keeps its sign).
   bool fast_legacy_mul = false;

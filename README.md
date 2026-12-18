@@ -76,6 +76,7 @@ For a repeatable issue, include the adapter, driver, profile, cache state and an
 | DirectStorage | Separate scheduling and cache policy from Windows file and thread operations. | xXCrusaderXx `#388` |
 | Core containers | Check ring capacity rounding and handle empty bitsets and invalid ranges. | Assaf112 `#359` `#360` |
 | AMD shaders | Simplify empty branches and keep uniform and non-uniform heap indices distinct. | IxMxAMAR `#19` |
+| AMD compute shaders | Mark views globally coherent in compute shaders that write and read them across a group barrier. RDNA runs a group on two compute units with separate caches, so a read after the barrier could see stale data (tearing mouths). | DuckCaller, a port of the coherent-views fix from CNF-Larp-linux-amd (larp `#1119`), as carried in larp's AMD build and vodka-rdna |
 | Pipeline cache | Optionally group new pipeline blobs into a pack and share work on simultaneous requests for the same key. Existing loose files remain readable. | mariocjun `#344` |
 | Compute queue | Allow more eligible commands with the optional compute lane. Split transitions and unsupported operations stay on the direct queue. | leixner `#384` |
 | Uploads | Reuse space for small uploads in 64 KiB blocks. | leixner `#386` |
@@ -139,6 +140,7 @@ These settings apply to the current development source. Change one setting at a 
 | `LARP_HEAP_FIRST_LANE=0` | On AMD, Neo reads uniform pixel shader descriptor indices from the first active lane by default. Set this to `0` in `bin/neo-switches.txt` to compare with the earlier behavior. |
 | `LARP_D3D12_DRED=1` | Request Direct3D breadcrumbs and page fault information before device creation. Use this for a device loss report. Recording can affect performance. |
 | `LARP_HEAP_NONUNIFORM=0` | Disable the RX 6000 compute workaround for comparison. It preserves per-lane descriptor selection in one compute shader on identified RDNA 2 cards. |
+| `LARP_COHERENT_VIEWS=0` | On AMD, compute shaders that pass data between their threads through views across a group barrier get globally coherent views by default. Set `0` to compare with the earlier behavior. Allow shaders to recompile. |
 | `LARP_DXIL_LAYOUT=original` | Compare the earlier shader metadata on AMD, Intel or an NVIDIA device reporting a maximum wave size of 32 or 64. |
 | `LARP_NO_LIVE_QUADS=all` | Discard pixels early. This is the default on native Windows with Intel graphics. Use `0` to disable it or a comma-separated list of 16-digit hexadecimal program hashes to target specific programs. Compare foliage and cutout edges. |
 | `LARP_COMMITTED_GUARD=1` | Read committed triangle data only for a triangle hit. Native Windows on Intel enables this by default. Use `0` to compare. |

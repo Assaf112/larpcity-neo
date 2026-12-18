@@ -133,7 +133,8 @@ TEST(xasync_cleanup_waits_for_a_cancel_callback_in_flight) {
   block.queue = queue;
   const char identity = 0;
   auto* context = new CancelContext{&state};
-  REQUIRE(xasync::XAsyncBegin(&block, context, &identity, nullptr, &cancel_provider) == xgameruntime::kOk);
+  const auto begin_result = xasync::XAsyncBegin(&block, context, &identity, nullptr, &cancel_provider);
+  REQUIRE(begin_result == xgameruntime::kOk);
   std::thread canceler([&] { xasync::XAsyncCancel(&block); });
   bool entered = false;
   {
@@ -193,7 +194,8 @@ TEST(xasync_cancel_after_publication_waits_for_begin_to_return) {
     state.cv.wait(guard, [&] { return state.released; });
   });
   std::thread beginner([&] {
-    CHECK(xasync::XAsyncBegin(&block, &state, &identity, nullptr, &held_begin_provider) == xgameruntime::kOk);
+    const auto begin_result = xasync::XAsyncBegin(&block, &state, &identity, nullptr, &held_begin_provider);
+    CHECK(begin_result == xgameruntime::kOk);
   });
   bool entered = false;
   {

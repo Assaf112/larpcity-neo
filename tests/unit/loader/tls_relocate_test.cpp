@@ -253,22 +253,117 @@ TEST(relocate_move_data_gives_code_its_protection_back) {
     ~Release() { vm::release(at); }
   } const release{*image};
   u8* const at = static_cast<u8*>(*image);
-  REQUIRE(vm::commit(at, kImage, vm::Prot::RW).has_value());
+  const auto committed = vm::commit(at, kImage, vm::Prot::RW);
+  REQUIRE(committed.has_value());
   std::memcpy(at, bytes.data(), bytes.size());
-  REQUIRE(vm::protect(at + kCode, 0x1000, vm::Prot::RX).has_value());
+  const auto executable = vm::protect(at + kCode, 0x1000, vm::Prot::RX);
+  REQUIRE(executable.has_value());
 
   const relocate::Moved moved{kData, 64, 256, 1};
   const auto homes = relocate::move_data(reinterpret_cast<uptr>(at), std::span(&moved, 1));
-  CHECK(homes.has_value());
   vm::Prot code = vm::Prot::None;
-  REQUIRE(vm::protect(at + kCode, 0x1000, vm::Prot::RX, &code).has_value());
+  const auto asked = vm::protect(at + kCode, 0x1000, vm::Prot::RX, &code);
+  REQUIRE(homes.has_value());
+  REQUIRE(asked.has_value());
   CHECK(code == vm::Prot::RX);
-  if (homes) {
-    i32 disp;
-    std::memcpy(&disp, at + kCode + 2, 4);
-    CHECK(reinterpret_cast<uptr>(at) + kCode + 6 + static_cast<i64>(disp) == (*homes)[0]);
-    CHECK(reinterpret_cast<u32 (*)()>(at + kCode)() == 0x12345678u);
+  i32 disp;
+  std::memcpy(&disp, at + kCode + 2, 4);
+  // Run only if it is aimed at the new home: a wrong one is to fail here, not to fault.
+  REQUIRE(reinterpret_cast<uptr>(at) + kCode + 6 + static_cast<i64>(disp) == (*homes)[0]);
+  const u32 read = reinterpret_cast<u32 (*)()>(at + kCode)();
+  CHECK(read == 0x12345678u);
+}
+
+namespace {
+// An image of code that reads one u32 of its data section, as move_data wants it: sections .text and .data, and the
+// function's entry in the exception table.
+struct Reader {
+  static constexpr u32 kImage = 0x4000, kCode = 0x1000, kData = 0x2000, kFunctions = 0x3000;
+  std::vector<u8> bytes = std::vector<u8>(kImage, 0);
+  Reader() {
+    const usize optional = headers(bytes, kImage);
+    put<u16>(bytes, kPe + 6, 2);
+    const u32 sections[2][2] = {{kCode, 0x60000020u}, {kData, 0xC0000040u}};
+    for (usize i = 0; i < 2; ++i) {
+      const usize at = optional + kOptionalSize + 40 * i;
+      put<u32>(bytes, at + 8, 0x1000);
+      put<u32>(bytes, at + 12, sections[i][0]);
+      put<u32>(bytes, at + 36, sections[i][1]);
+    }
+    bytes[kCode] = 0x8B;  // mov eax, [rip + the data]; ret
+    bytes[kCode + 1] = 0x05;
+    put<u32>(bytes, kCode + 2, kData - (kCode + 6));
+    bytes[kCode + 6] = 0xC3;
+    put<u32>(bytes, optional + kDirectories + 8 * 3, kFunctions);
+    put<u32>(bytes, optional + kDirectories + 8 * 3 + 4, 12);
+    put<u32>(bytes, kFunctions, kCode);
+    put<u32>(bytes, kFunctions + 4, kCode + 7);
+    for (u32 i = 0; i < 0x200; ++i) bytes[kData + i] = static_cast<u8>(i * 7 + 1);
   }
+  [[nodiscard]] uptr base() const { return reinterpret_cast<uptr>(bytes.data()); }
+};
+}  // namespace
+
+// "On an error nothing was changed": a wrong count, an outside instruction that is none, an outside field of another
+// value.
+TEST(relocate_move_data_changes_nothing_on_an_error) {
+  const Reader image;
+  const std::vector<u8> before = image.bytes;
+  const u32 no_instruction[] = {Reader::kCode + 6};
+  const std::pair<u32, i32> other_value[] = {{Reader::kCode + 2, 1}};
+  const struct {
+    relocate::Moved moved;
+    relocate::MoveErrc code;
+  } cases[] = {
+      {{Reader::kData, 64, 256, 2}, relocate::MoveErrc::Sites},
+      {{Reader::kData, 64, 256, 1, no_instruction}, relocate::MoveErrc::Extra},
+      {{Reader::kData, 64, 256, 1, {}, other_value}, relocate::MoveErrc::Extra},
+  };
+  for (const auto& c : cases) {
+    const auto homes = relocate::move_data(image.base(), std::span(&c.moved, 1));
+    REQUIRE(!homes.has_value());
+    CHECK(homes.error().code == c.code);
+    CHECK(image.bytes == before);
+  }
+}
+
+TEST(relocate_move_data_of_nothing_is_nothing) {
+  const Reader image;
+  const std::vector<u8> before = image.bytes;
+  const auto homes = relocate::move_data(image.base(), {});
+  REQUIRE(homes.has_value());
+  CHECK(homes->empty());
+  CHECK(image.bytes == before);
+}
+
+// Two ranges in one block: each keeps its bytes and its address modulo 64, with zeroes up to its room, and they do not
+// overlap.
+TEST(relocate_move_data_gives_each_range_its_place) {
+  constexpr u32 kSecond = Reader::kData + 0x113;
+  const Reader source;
+  const auto image = vm::reserve(Reader::kImage);
+  REQUIRE(image.has_value());
+  struct Release {
+    void* at;
+    ~Release() { vm::release(at); }
+  } const release{*image};
+  u8* const at = static_cast<u8*>(*image);
+  const auto committed = vm::commit(at, Reader::kImage, vm::Prot::RW);
+  REQUIRE(committed.has_value());
+  std::memcpy(at, source.bytes.data(), source.bytes.size());
+  const relocate::Moved moved[] = {{Reader::kData, 40, 100, 1}, {kSecond, 30, 200, 0}};
+  const auto homes = relocate::move_data(reinterpret_cast<uptr>(at), moved);
+  REQUIRE(homes.has_value());
+  REQUIRE(homes->size() == 2);
+  for (usize i = 0; i < 2; ++i) {
+    const u8* const home = reinterpret_cast<const u8*>((*homes)[i]);
+    CHECK((reinterpret_cast<uptr>(home) & 63) == (moved[i].rva & 63));
+    CHECK(std::memcmp(home, source.bytes.data() + moved[i].rva, moved[i].len) == 0);
+    bool zeroes = true;
+    for (u32 k = moved[i].len; k < moved[i].room; ++k) zeroes = zeroes && home[k] == 0;
+    CHECK(zeroes);
+  }
+  CHECK((*homes)[0] + moved[0].room <= (*homes)[1] || (*homes)[1] + moved[1].room <= (*homes)[0]);
 }
 
 // larp-loader relocate.rs tests (upstream #4383): every header, section,

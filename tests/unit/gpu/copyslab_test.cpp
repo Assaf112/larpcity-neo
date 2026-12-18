@@ -57,35 +57,46 @@ TEST(gpu_copyslab_com_and_submission_retirement_gate_replacement) {
   auto owner = std::make_shared<Signal>(place, Phase::Held, Phase::Parked);
   auto copy = owner;
   void* tag = nullptr;
-  REQUIRE(Tag::hold(Signal(place, Phase::Releasing, Phase::Destroyed), [&](void* data) {
+  const bool held_tag = Tag::hold(Signal(place, Phase::Releasing, Phase::Destroyed), [&](void* data) {
     tag = data;
     (void)Tag::add_ref(tag);
     return true;
-  }));
+  });
+  REQUIRE(held_tag);
   const auto alone = [](ID3D12Resource*) { return u32{1}; };
   const auto shared = [](ID3D12Resource*) { return u32{2}; };
   owner.reset();
-  CHECK(!cs::may_release(place, queue, nullptr, alone));
+  const auto held = cs::may_release(place, queue, nullptr, alone);
+  CHECK(!held);
   copy.reset();
-  CHECK(!cs::may_release(place, queue, nullptr, shared));
+  const auto referenced = cs::may_release(place, queue, nullptr, shared);
+  CHECK(!referenced);
 
   auto guard = queue.enter_submit_guard();
-  CHECK(!cs::may_release(place, queue, nullptr, alone));
+  const auto submitting = cs::may_release(place, queue, nullptr, alone);
+  CHECK(!submitting);
   const u64 stamp = std::move(guard).advance_started();
-  CHECK(!cs::may_release(place, queue, nullptr, alone));
+  const auto pending = cs::may_release(place, queue, nullptr, alone);
+  CHECK(!pending);
   queue.finished.store(stamp);
   queue.bury(stamp);
   // A descriptor acquired a reference while the submission ran. Recheck and retire again.
-  CHECK(!cs::may_release(place, queue, nullptr, shared));
+  const auto reacquired = cs::may_release(place, queue, nullptr, shared);
+  CHECK(!reacquired);
   CHECK(place->phase.load() == Phase::Parked);
-  CHECK(cs::may_release(place, queue, nullptr, alone));
+  const auto ready = cs::may_release(place, queue, nullptr, alone);
+  CHECK(ready);
 
   // A count of one alone never proves that the resource was destroyed.
-  CHECK(!cs::may_replace(place, queue));
+  const auto before_destroy = cs::may_replace(place, queue);
+  CHECK(!before_destroy);
   const u64 late = queue.enter_submit_guard().advance_started();
-  CHECK(Tag::release(tag) == 0);
-  CHECK(!cs::may_replace(place, queue));
+  const auto remaining = Tag::release(tag);
+  CHECK(remaining == 0);
+  const auto before_retirement = cs::may_replace(place, queue);
+  CHECK(!before_retirement);
   queue.finished.store(late);
   queue.bury(late);
-  CHECK(cs::may_replace(place, queue));
+  const auto retired = cs::may_replace(place, queue);
+  CHECK(retired);
 }

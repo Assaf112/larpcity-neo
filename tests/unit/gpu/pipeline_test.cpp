@@ -434,16 +434,33 @@ TEST(gpu_shader_cache_pack_preserves_loose_entries_and_recovers_damage) {
   std::error_code ec;
   std::filesystem::remove_all(root, ec);
   REQUIRE(!ec);
+  struct Cleanup {
+    const Path& root;
+    sc::TranslatorHooks hooks = sc::translator_hooks();
+    u32 translations = g_translations.load();
+    bool wave = g_wave32.load();
+    ~Cleanup() {
+      sc::detail::reset();
+      sc::set_translator_hooks(hooks);
+      g_translations = translations;
+      g_wave32 = wave;
+      std::error_code error;
+      std::filesystem::remove_all(root, error);
+      CHECK(!error);
+    }
+  } cleanup{root};
   sc::detail::reset();
   sc::set_translator_hooks(whole_translator());
   g_wave32 = false;
   g_translations = 0;
   const auto legacy = container(0x201), fresh = container(0x202);
   sc::detail::open_cache(root, false);
-  REQUIRE(sc::host_shader(legacy));
+  const bool loose = static_cast<bool>(sc::host_shader(legacy));
+  REQUIRE(loose);
   sc::detail::reset();
   sc::detail::open_cache(root, true);
-  REQUIRE(sc::host_shader(legacy));
+  const bool migrated = static_cast<bool>(sc::host_shader(legacy));
+  REQUIRE(migrated);
   CHECK(g_translations == 1);
   REQUIRE(std::filesystem::is_regular_file(pack));
   sc::checkpoint();
@@ -460,16 +477,20 @@ TEST(gpu_shader_cache_pack_preserves_loose_entries_and_recovers_damage) {
   }
   for (auto& thread : threads) thread.join();
   CHECK(good == 4 && g_translations == 2);
-  REQUIRE(sc::host_shader_quad_masked(fresh));
+  const bool masked = static_cast<bool>(sc::host_shader_quad_masked(fresh));
+  REQUIRE(masked);
   g_wave32 = true;
-  REQUIRE(sc::host_shader(fresh));
+  const bool wave32 = static_cast<bool>(sc::host_shader(fresh));
+  REQUIRE(wave32);
   g_wave32 = false;
   CHECK(g_translations == 4);
   sc::detail::reset();
   REQUIRE(std::filesystem::is_regular_file(root / "translated" / "pso.idx"));
   sc::detail::open_cache(root, true);
-  REQUIRE(sc::host_shader(fresh));
-  REQUIRE(sc::host_shader_quad_masked(fresh));
+  const bool cached = static_cast<bool>(sc::host_shader(fresh));
+  REQUIRE(cached);
+  const bool cached_masked = static_cast<bool>(sc::host_shader_quad_masked(fresh));
+  REQUIRE(cached_masked);
   CHECK(g_translations == 4);
   sc::detail::reset();
 
@@ -477,9 +498,12 @@ TEST(gpu_shader_cache_pack_preserves_loose_entries_and_recovers_damage) {
   std::filesystem::resize_file(pack, 0, ec);
   REQUIRE(!ec);
   sc::detail::open_cache(root, true);
-  REQUIRE(sc::host_shader(legacy));
-  REQUIRE(sc::host_shader(fresh));
-  REQUIRE(sc::host_shader(fresh));
+  const bool recovered = static_cast<bool>(sc::host_shader(legacy));
+  REQUIRE(recovered);
+  const bool rebuilt = static_cast<bool>(sc::host_shader(fresh));
+  REQUIRE(rebuilt);
+  const bool reused = static_cast<bool>(sc::host_shader(fresh));
+  REQUIRE(reused);
   CHECK(g_translations == 5);
   sc::detail::reset();
   // Make both the archive and all loose entry directories unwritable, even as administrator.
@@ -488,12 +512,11 @@ TEST(gpu_shader_cache_pack_preserves_loose_entries_and_recovers_damage) {
   sc::detail::open_cache(root, false);
   std::filesystem::remove_all(root, ec);
   REQUIRE(!ec);
-  REQUIRE(std::ofstream(root).good());
-  REQUIRE(sc::host_shader(fresh));
+  const bool blocked = static_cast<bool>(std::ofstream(root).good());
+  REQUIRE(blocked);
+  const bool fallback = static_cast<bool>(sc::host_shader(fresh));
+  REQUIRE(fallback);
   CHECK(g_translations == 6);
-  sc::detail::reset();
-  std::filesystem::remove_all(root, ec);
-  CHECK(!ec);
 }
 
 TEST(gpu_pipeline_created_lists_on_disk) {

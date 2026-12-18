@@ -519,13 +519,14 @@ struct TexFake : Fake {
   }
 };
 
-// Binds the table again: found standing, or (`carry`) after a new fill of the same layout.
-void bind_again(TexFake& f, const dr::StandAt& s, dr::Built& built, bool carry) {
+// Binds the table again: found standing, or (`carry`) after a new fill of the same layout. Whether it stood;
+// the caller REQUIREs it, so a failed bind ends the test rather than only this helper.
+[[nodiscard]] bool bind_again(TexFake& f, const dr::StandAt& s, dr::Built& built, bool carry) {
   if (carry) {
     built.prior = built.made;
     built.made = false;
   }
-  REQUIRE(dr::stand_by(f, s, snapshot_reads, built));
+  return dr::stand_by(f, s, snapshot_reads, built);
 }
 
 }  // namespace
@@ -537,17 +538,20 @@ TEST(draw_lists_texture_cursor_keeps_a_write_published_during_the_query) {
     TexFake f;
     dr::Built built;
     auto s = snapshot_table();
-    REQUIRE(dr::stand_by(f, s, snapshot_reads, built));
+    const bool stood = dr::stand_by(f, s, snapshot_reads, built);
+    REQUIRE(stood);
     CK(f.resolves == 1 && f.reads_done == 0 && built.owed == 0 && built.tex_writes == 0);
     // Write 0 touches bit 2, not the SRV's; write 1 (bit 1) lands while [0, 1) is checked.
     f.tex_bits.push_back(u64{1} << 2);
     f.during_query.push_back(u64{1} << 1);
     s.now.textures = 1;
-    bind_again(f, s, built, carry);
+    const bool stood_during_query = bind_again(f, s, built, carry);
+    REQUIRE(stood_during_query);
     CK(f.resolves == 1 && f.reads_done == 0 && built.tex_writes == 1 && f.tex_bits.size() == 2);
     // The list's Seen notices write 1: the query covers [1, 2) and the SRV is read again.
     s.now.textures = 2;
-    bind_again(f, s, built, carry);
+    const bool stood_after_seen = bind_again(f, s, built, carry);
+    REQUIRE(stood_after_seen);
     CK(f.reads_done == 1 && built.tex_writes == 2);
   }
 }
@@ -559,13 +563,16 @@ TEST(draw_lists_texture_cursor_stays_when_only_buffers_moved) {
     TexFake f;
     dr::Built built;
     auto s = snapshot_table();
-    REQUIRE(dr::stand_by(f, s, snapshot_reads, built));
+    const bool stood = dr::stand_by(f, s, snapshot_reads, built);
+    REQUIRE(stood);
     f.tex_bits.push_back(u64{1} << 1);
     s.now.buffers = 1;
-    bind_again(f, s, built, carry);
+    const bool stood_buffers_moved = bind_again(f, s, built, carry);
+    REQUIRE(stood_buffers_moved);
     CK(f.reads_done == 0 && built.tex_writes == 0);
     s.now.textures = 1;
-    bind_again(f, s, built, carry);
+    const bool stood_textures_moved = bind_again(f, s, built, carry);
+    REQUIRE(stood_textures_moved);
     CK(f.reads_done == 1 && built.tex_writes == 1);
   }
 }

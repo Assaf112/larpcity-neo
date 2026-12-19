@@ -332,6 +332,10 @@ void save_read_back(u64 frame, ID3D12Resource* buffer, const D3D12_PLACED_SUBRES
   }
   void* data = nullptr;
   if (FAILED(C().map(buffer, &data))) return;
+  if (data == nullptr) {
+    C().unmap(buffer);
+    return;
+  }
   const usize len = static_cast<usize>(f.RowPitch) * static_cast<usize>(f.Height);
   save(frame, f.Width, f.Height, f.RowPitch, bgra, std::span<const u8>(static_cast<const u8*>(data), len));
   C().unmap(buffer);

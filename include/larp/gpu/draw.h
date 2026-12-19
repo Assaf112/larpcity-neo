@@ -1098,7 +1098,7 @@ struct State {
   void replay(const HostList* list);
   // Something not of ours recorded into `list`: as for a new list.
   void after_foreign(const HostList* list);
-  void set_again(const HostList* list);
+  void set_again(const HostList* list, bool after_plane = false);
   // The user-data value of a root argument, as translated shaders read it:
   // a table's byte offset in its heap, a constant's value.
   [[nodiscard]] u32 user_value(bool compute, u8 slot, shader::RootType root, u32 dword) const;

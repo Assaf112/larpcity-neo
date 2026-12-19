@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "check.h"
+#include "larp/gpu/host_retire.h"
 #include "larp/gpu/present_hooks.h"
 
 namespace {
@@ -197,6 +198,109 @@ TEST(gpu_host_planes_pass_pipeline_once) {
   CHECK(std::find(g_said.begin(), g_said.end(), "srv 57 0x1060") != g_said.end());
 }
 
+TEST(gpu_host_planes_ring_waits_for_recording_and_submission) {
+  ho::Retirement retirement;
+  auto ring = std::make_shared<ho::PlaneRing>(ho::PlaneHeap{
+      {reinterpret_cast<ID3D12DescriptorHeap*>(usize{11}), [](ID3D12DescriptorHeap*) {}}, 0x4000, 0x8000, 32});
+  auto recording = std::make_unique<ho::PlaneLease>();
+  ho::PlaneLease other;
+  const bool zero = recording->take(ring, 0);
+  const bool oversized = recording->take(ring, ho::kPlaneViews + 1);
+  CHECK(!zero && !oversized);
+  const auto reserved = recording->take(ring, ho::kPlaneViews - 1);
+  REQUIRE(reserved);
+  const auto overflow = other.take(ring, 2);
+  CHECK(!overflow);  // A failed pass must not claim the last slot.
+  const auto last_slot = other.take(ring, 1);
+  REQUIRE(last_slot);
+  CHECK(other.slot(0) == ho::kPlaneViews - 1);
+
+  const u64 first = retirement.enter_submit_guard().advance_started();
+  retirement.finished.store(first);
+  retirement.bury(first);
+  ho::PlaneLease probe;
+  const auto while_recording = probe.take(ring, 1);
+  CHECK(!while_recording);  // The same recording can still be submitted again.
+  auto again = retirement.enter_submit_guard();
+  retirement.retire(ho::Retired(std::move(recording)));
+  const u64 last = std::move(again).advance_started();
+  retirement.bury(first);
+  const auto while_pending = probe.take(ring, 1);
+  CHECK(!while_pending);
+  retirement.finished.store(last);
+  retirement.bury(last);
+  const auto after_retirement = probe.take(ring, ho::kPlaneViews - 1);
+  REQUIRE(after_retirement);
+  CHECK(probe.slot(0) == 0 && probe.slot(ho::kPlaneViews - 2) == ho::kPlaneViews - 2);
+}
+
+TEST(gpu_host_planes_main_ring_and_overflow) {
+  ho::Retirement queue;
+  const Saved saved;
+  const auto saved_lists = ho::host_list_calls();
+  ho::HostListCalls lists;
+  lists.record_list_plane_pass = ho::record_list_plane_pass;
+  lists.record_textures = [](ID3D12GraphicsCommandList*, std::span<const larp::gpu::barriers::Texture>) {};
+  lists.fail = [](std::string) { g_said.push_back("refused"); };
+  ho::set_host_list_calls(lists);
+  auto c = stand_ins();
+  c.retirements = &queue;
+  c.desc = [](ID3D12Resource* resource) { return resource->GetDesc(); };
+  c.create_descriptor_heap = [](const D3D12_DESCRIPTOR_HEAP_DESC& desc)
+      -> std::expected<ID3D12DescriptorHeap*, ho::WinError> {
+    g_said.push_back(std::format("create {}", desc.NumDescriptors));
+    if (desc.NumDescriptors == 301) return std::unexpected(ho::error_empty());
+    return reinterpret_cast<ID3D12DescriptorHeap*>(usize{desc.NumDescriptors});
+  };
+  c.release = [](IUnknown* object) { g_said.push_back(std::format("release {}", id(object))); };
+  c.set_root_table = [](ID3D12GraphicsCommandList*, u32, u64 gpu) {
+    g_said.push_back(std::format("table {:#x}", gpu));
+  };
+  ho::set_planes_calls(c);
+  const auto saw = [](const char* command) { return std::ranges::count(g_said, command); };
+  auto ring = std::make_shared<ho::PlaneRing>(ho::PlaneHeap{
+      {reinterpret_cast<ID3D12DescriptorHeap*>(usize{11}), [](ID3D12DescriptorHeap*) {}}, 0x4000, 0x8000, 32});
+  larp::gpu::list::HostList list;
+  const auto record = [&](u32 slices) {
+    const auto depth = rs::detail::texture_for_tests(new Fake(1, 1, slices), 0, std::nullopt);
+    auto twin = std::make_shared<rs::Twin>();
+    rs::g_twins[0].fetch_add(1, std::memory_order_relaxed);
+    twin->colour = rs::detail::texture_for_tests(new Fake(2, 1, slices), 0, std::nullopt);
+    twin->plane = rs::detail::texture_for_tests(new Fake(3, 1, slices), 0, std::nullopt);
+    list.twin_out(depth, twin, larp::gpu::barriers::kWhole);
+  };
+
+  list.note_views_bound(ring);
+  record(ho::kPlaneViews);
+  CHECK(list.bound_ring() == ring && list.pass_state_left() && !list.pass_state_left());
+  CHECK(saw("create 256") == 0);
+  CHECK(saw("heap") == 0 && saw("table 0x8000") == 1 && saw("table 0x9fe0") == 1);
+  record(ho::kPlaneViews);
+  CHECK(!list.bound_ring() && list.pass_state_left());
+  CHECK(saw("create 256") == 1);
+  CHECK(saw("heap") == 1 && saw("table 0x2000") == 1 && saw("table 0x3fe0") == 1);
+  record(2);  // Both rings are still held by this recording.
+  CHECK(saw("create 2") == 1 && saw("release 2") == 0);
+  record(300);
+  CHECK(saw("create 300") == 1 && saw("release 300") == 0 && saw("draw") == 814);
+  record(301);
+  CHECK(saw("refused") == 1 && saw("heap") == 3 && saw("draw") == 814);
+  list.note_views_bound(ring);
+  const u64 sent = queue.enter_submit_guard().advance_started();
+  list.release();
+  CHECK(!list.bound_ring() && !list.pass_state_left());
+  ho::PlaneLease available;
+  const auto in_flight = available.take(ring, 1);
+  CHECK(!in_flight);
+  CHECK(saw("release 2") == 0 && saw("release 300") == 0);
+  queue.finished.store(sent);
+  queue.bury(sent);
+  CHECK(saw("release 2") == 1 && saw("release 300") == 1);
+  const auto reclaimed = available.take(ring, ho::kPlaneViews);
+  CHECK(reclaimed);
+  ho::set_host_list_calls(saved_lists);
+}
+
 // A pipeline that cannot be made is said once and the pass then records nothing, without asking again.
 TEST(gpu_host_planes_pass_refused_once) {
   const Saved saved;
@@ -308,7 +412,7 @@ TEST(gpu_host_planes_fill_hooks) {
   const larp::gpu::present::PresentHooks hooks = larp::gpu::present::present_hooks();
   ho::fill_planes_hooks();
   const ho::HostListCalls now = ho::host_list_calls();
-  CHECK(now.record_twin_copy != nullptr && now.record_plane_pass == &ho::record_plane_pass);
+  CHECK(now.record_twin_copy != nullptr && now.record_list_plane_pass == &ho::record_list_plane_pass);
   CHECK(now.resource_barrier == lists.resource_barrier && now.warn == lists.warn);
   const larp::gpu::present::PresentHooks after = larp::gpu::present::present_hooks();
   CHECK(after.host_compile != nullptr && after.shows_wrote == hooks.shows_wrote);
@@ -316,5 +420,6 @@ TEST(gpu_host_planes_fill_hooks) {
   // set_host_list_calls keeps real entries under unset ones: put the saved table back whole.
   ho::HostListCalls back = lists;
   ho::set_host_list_calls(back);
+  CHECK(ho::host_list_calls().record_list_plane_pass == lists.record_list_plane_pass);
   CHECK(ho::host_list_calls().record_plane_pass == lists.record_plane_pass);
 }

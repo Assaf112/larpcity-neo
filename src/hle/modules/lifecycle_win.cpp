@@ -347,9 +347,14 @@ void hook_window(void* hwnd) { hook(static_cast<HWND>(hwnd)); }
 }  // namespace detail
 
 void relaunch(std::vector<std::wstring> args) {
-  HANDLE me = nullptr;
+  struct CloseHandleOnExit {
+    HANDLE value = nullptr;
+    ~CloseHandleOnExit() {
+      if (value != nullptr) ::CloseHandle(value);
+    }
+  } me;
   // An inheritable duplicate of our own process handle.
-  const bool duplicated = ::DuplicateHandle(::GetCurrentProcess(), ::GetCurrentProcess(), ::GetCurrentProcess(), &me,
+  const bool duplicated = ::DuplicateHandle(::GetCurrentProcess(), ::GetCurrentProcess(), ::GetCurrentProcess(), &me.value,
                                             0, TRUE, DUPLICATE_SAME_ACCESS) != 0;
   const std::wstring exe = current_exe();
   std::wstring command;
@@ -360,7 +365,8 @@ void relaunch(std::vector<std::wstring> args) {
     append_arg(shown, arg);
   }
   std::vector<wchar_t> environment;
-  if (duplicated) environment = environment_with(kRelaunchedFrom, std::to_wstring(reinterpret_cast<usize>(me)));
+  if (duplicated)
+    environment = environment_with(kRelaunchedFrom, std::to_wstring(reinterpret_cast<usize>(me.value)));
   STARTUPINFOW startup{};
   startup.cb = sizeof startup;
   PROCESS_INFORMATION child{};

@@ -829,7 +829,9 @@ Result<std::span<const Reloc>> relocations(const ImageInfo& info, std::span<cons
       LARP_TRY_LET(e, r.at<u16>(off + at + 8 + 2ULL * i));
       const u8 type = static_cast<u8>(e >> 12);
       if (type == 0) continue;  // IMAGE_REL_BASED_ABSOLUTE: padding
-      out.push_back({page + (e & 0xFFF), type});
+      const u32 offset = e & 0xFFF;
+      if (page > 0xFFFF'FFFFu - offset) return err(Errc::Malformed);
+      out.push_back({page + offset, type});
     }
     at += block;
   }

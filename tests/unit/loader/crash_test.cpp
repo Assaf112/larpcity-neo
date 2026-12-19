@@ -13,6 +13,7 @@
 #include "larp/loader/crash.h"
 #include "larp/loader/fault_guard.h"
 #include "larp/loader/hooks.h"
+#include "larp/loader/image.h"
 #include "larp/loader/stacks.h"
 #include "larp/loader/thunks.h"
 
@@ -210,6 +211,27 @@ TEST(crash_unwind_into_respects_stack_bounds) {
   crash::unwind_into(context, 0, 8, frames);
   REQUIRE(frames.size() == 1);
   CHECK(frames[0] == context.Rip);
+}
+
+TEST(loader_pointer_slot_accepts_zero_virtual_size_section) {
+  u8* const module = static_cast<u8*>(VirtualAlloc(nullptr, 0x3000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  if (module == nullptr) {
+    CHECK(false);
+    return;
+  }
+
+  constexpr u64 expected = 0x123456789abcdef0;
+  std::memcpy(module + 0x1000, &expected, sizeof expected);
+  pe::Section data{".data", 0x1000, 0, 0, 0x1000, 0xC0000040};
+  pe::ImageInfo info{};
+  info.size_of_image = 0x3000;
+  info.sections = std::span<const pe::Section>(&data, 1);
+  const loader::LoadedImage image = loader::LoadedImage::adopt(module, Path(), info);
+  const auto value = image.read_pointer(0x1000);
+  VirtualFree(module, 0, MEM_RELEASE);
+
+  REQUIRE(value.has_value());
+  CHECK(*value == expected);
 }
 
 // larp-loader crash.rs tests at 06c7b857.

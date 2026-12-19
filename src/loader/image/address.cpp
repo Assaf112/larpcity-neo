@@ -21,7 +21,8 @@ std::optional<bool> LoadedImage::in_code(u32 rva, u32 len) const noexcept {
   const u64 end = u64{rva} + len;
   if (end > 0xFFFF'FFFFULL) return std::nullopt;
   for (const pe::Section& section : info_.sections) {
-    const u64 section_end = u64{section.rva} + section.virtual_size;
+    const u32 size = section.virtual_size == 0 ? section.file_size : section.virtual_size;
+    const u64 section_end = u64{section.rva} + size;
     if (rva >= section.rva && section_end <= 0xFFFF'FFFFULL && end <= section_end)
       return (section.characteristics & kScnMemExecute) != 0;
   }

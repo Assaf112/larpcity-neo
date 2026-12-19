@@ -203,6 +203,16 @@ void save(u64 n, u32 width, u32 height, usize pitch, bool bgra, std::span<const 
 }
 
 void detail::save_as(std::string_view name, u32 width, u32 height, usize pitch, bool bgra, std::span<const u8> rows) {
+  if (width == 0 || height == 0 || width > ~usize{0} / 4) {
+    warn("capture: picture not saved; invalid dimensions");
+    return;
+  }
+  const usize row_bytes = static_cast<usize>(width) * 4;
+  if (pitch < row_bytes || (height > 1 && pitch > (~usize{0} - row_bytes) / (height - 1)) ||
+      rows.size() < static_cast<usize>(height - 1) * pitch + row_bytes) {
+    warn("capture: picture not saved; rows do not cover the image");
+    return;
+  }
   const std::optional<std::string>& f = folder();
   if (!f) return;
   const u32 w = std::max<u32>(width / 2, 1);

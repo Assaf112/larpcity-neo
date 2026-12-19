@@ -501,7 +501,8 @@ std::optional<std::vector<u8>> inflate_exact(std::span<const u8> packed, usize e
   // `expected` fails before any memory is asked for.
   if (expected / 1032 > packed.size()) return std::nullopt;
   std::vector<u8> bytes(expected);
-  Out out{bytes.data(), expected};
+  u8 empty_output{};
+  Out out{expected == 0 ? &empty_output : bytes.data(), expected};
   if (!raw(packed, out) || out.size != expected) return std::nullopt;
   return bytes;
 }
@@ -514,7 +515,8 @@ std::optional<usize> zlib_inflate(std::span<const u8> stream, std::span<u8> out)
   const u32 cmf = stream[0], flg = stream[1];
   if ((cmf * 256 + flg) % 31 != 0 || (cmf & 15) != 8 || (cmf >> 4) > 7 || (flg & 0x20) != 0) return std::nullopt;
   // Straight into `out` (as zlib does: a stream that fails has written what it had decoded).
-  Out bytes{out.data(), out.size()};
+  u8 empty_output{};
+  Out bytes{out.empty() ? &empty_output : out.data(), out.size()};
   const auto used = raw(stream.subspan(2), bytes);
   if (!used) return std::nullopt;
   const usize at = 2 + *used;
@@ -529,7 +531,8 @@ std::optional<usize> zlib_inflate_exact(std::span<const u8> stream, std::span<u8
   const u32 cmf = stream[0], flg = stream[1];
   if ((cmf * 256 + flg) % 31 != 0 || (cmf & 15) != 8 || (cmf >> 4) > 7 || (flg & 0x20) != 0)
     return std::nullopt;
-  Out bytes{out.data(), out.size()};
+  u8 empty_output{};
+  Out bytes{out.empty() ? &empty_output : out.data(), out.size()};
   const auto used = raw(stream.subspan(2), bytes);
   if (!used || bytes.size != expected) return std::nullopt;
   const usize at = 2 + *used;

@@ -286,6 +286,7 @@ template <class A>
     if (!from_before) {
       built.constants.clear();
       built.words.assign(std::max<u32>(count, 1), s.title_null);
+      built.repeated_slots = false;
       built.at.assign(built.words.size(), 0);
       built.records.assign(built.entries.size(), std::nullopt);
     }
@@ -343,6 +344,8 @@ template <class A>
       else if (from_before) built.constants.erase(k);
       changed |= entry.word != built.words[k];
       built.words[k] = entry.word;
+      // A carried layout has the same slots in the same order.
+      if (!from_before && built.at[k] != 0) built.repeated_slots = true;
       built.at[k] = static_cast<u16>(i + 1);
       built.records[i] = record;
       built.entries[i] = walked(e, entry);

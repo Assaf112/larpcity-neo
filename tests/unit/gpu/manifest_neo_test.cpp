@@ -121,6 +121,7 @@ TEST(gpu_manifest_reuses_blobs_across_control_modes_and_memory_trace) {
   keyboard.emplace_back("larp_device_memory_trace", "1");
   keyboard.emplace_back("LARP_CARD_TIMES", "passes");
   keyboard.emplace_back("LARP_NEO_RT_COUNTS_ON_CARD", "1");
+  keyboard.emplace_back("LARP_TILES_AFTER_COPIES", "0");
   // These are already keyed by resolved behavior in translation_settings.
   keyboard.emplace_back("LARP_HEAP_FIRST_LANE", "1");
   keyboard.emplace_back("larp_heap_nonuniform", "default");

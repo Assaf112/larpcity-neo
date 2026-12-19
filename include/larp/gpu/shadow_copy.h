@@ -263,6 +263,9 @@ struct Shadow {
   HostRef buffer;
   u8* data = nullptr;
   u64 gpu_base = 0;
+  // Resource-relative range for a packed copy. Zero capacity denotes a standalone resource.
+  u64 slice_at = 0;
+  u64 slice_bytes = 0;
   // Where the title buffer starts and how long it is.
   u64 start = 0;
   u64 len = 0;
@@ -310,13 +313,13 @@ struct Shadow {
   [[nodiscard]] u64 gpu(u64 address) const noexcept { return gpu_base + (address - start); }
   [[nodiscard]] std::pair<u64, u64> span() const noexcept { return {start, len}; }
   [[nodiscard]] std::optional<u64> offset_in(u64 address) const noexcept {
-    return address >= start && address - start < len ? std::optional<u64>(address - start) : std::nullopt;
+    return address >= start && address - start < len ? std::optional<u64>(offset(address)) : std::nullopt;
   }
   [[nodiscard]] u64 left(u64 address) const noexcept { return start + len > address ? start + len - address : 0; }
   // As `left`, up to the 64 KiB line of a copy of memory the GPU owns.
   [[nodiscard]] u64 room(u64 address) const noexcept;
   [[nodiscard]] bool unwatched() const noexcept;
-  [[nodiscard]] u64 offset(u64 address) const noexcept { return address - start; }
+  [[nodiscard]] u64 offset(u64 address) const noexcept { return slice_at + (address - start); }
   [[nodiscard]] bool only_held() const noexcept { return owned_memory; }
   [[nodiscard]] bool pieces_buffer() const noexcept { return pieces; }
   [[nodiscard]] bool owned() const noexcept { return owned_memory && !uploaded && !fed_heap; }

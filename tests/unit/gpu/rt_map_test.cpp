@@ -118,8 +118,8 @@ TEST(gpu_rt_map_live_mixed_levels_hold_only_bottoms) {
   CK(snapshot->table == std::vector<u64>{1, 256, 3, 768, 5, 1280});
   CK(snapshot->offsets == std::vector<u32>{16, rt::kNone, 80});
   CK(snapshot->ranges->size() == 2 && snapshot->ranges->at(1)->at() == 80);
-  CK(snapshot->holds->buffers.size() == 3 && snapshot->holds->spans.size() == 3);
-  CK(snapshot->holds->spans.at(1) == kept.lock());
+  CK(snapshot->holds->buffers.size() == 3 && snapshot->holds->spans.size() == 3 &&
+     snapshot->holds->spans.at(1) == kept.lock());
   rt::with_map([](std::optional<rt::Map>& m) {
     for (u64 k = 1; k <= 5; ++k) (void)rt::gone(*m, k);
   });

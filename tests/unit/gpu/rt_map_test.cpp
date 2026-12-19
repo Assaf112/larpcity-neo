@@ -98,7 +98,8 @@ TEST(gpu_rt_map_live_dedups_buffers_and_is_kept) {
 
 TEST(gpu_rt_map_live_mixed_levels_hold_only_bottoms) {
   const Fresh f{rt::MapCalls{}};
-  CK(rt::live()->table.empty());
+  const auto initial = rt::live();
+  CK(initial->table.empty());
   std::weak_ptr<void> kept;
   std::weak_ptr<void> skipped;
   rt::with_map([&](std::optional<rt::Map>& m) {
@@ -122,7 +123,8 @@ TEST(gpu_rt_map_live_mixed_levels_hold_only_bottoms) {
   rt::with_map([](std::optional<rt::Map>& m) {
     for (u64 k = 1; k <= 5; ++k) (void)rt::gone(*m, k);
   });
-  CK(rt::live()->table.empty());
+  const auto after_removal = rt::live();
+  CK(after_removal->table.empty());
   CK(skipped.expired() && !kept.expired());
   snapshot.reset();
   CK(kept.expired());

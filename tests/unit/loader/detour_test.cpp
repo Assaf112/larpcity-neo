@@ -6,6 +6,7 @@
 
 #include "check.h"
 #include "larp/loader/detour.h"
+#include "larp/loader/tls.h"
 
 using namespace larp;
 
@@ -28,6 +29,19 @@ u64 hook_times_ten(u64 x) { return reinterpret_cast<Fn>(g_original.load())(x) * 
 u64 hook_minus_one(u64 x) { return x - 1; }
 
 }  // namespace
+
+TEST(tls_near_block_rejects_wrapped_address_arithmetic) {
+  const uptr max = ~uptr{0};
+  auto wrapped_end = tls::near_block(max - 0xFFF, 0x2000, 0x1000);
+  if (wrapped_end) VirtualFree(*wrapped_end, 0, MEM_RELEASE);
+  REQUIRE(!wrapped_end.has_value());
+  CHECK(wrapped_end.error().code == Errc::Overflow);
+
+  auto wrapped_length = tls::near_block(0x10000000, 0x1000, ~usize{0});
+  if (wrapped_length) VirtualFree(*wrapped_length, 0, MEM_RELEASE);
+  REQUIRE(!wrapped_length.has_value());
+  CHECK(wrapped_length.error().code == Errc::Overflow);
+}
 
 TEST(detour_keeps_the_original_callable) {
   Code c;

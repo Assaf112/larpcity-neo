@@ -3,6 +3,7 @@
 #include "larp/gpu/host_list.h"
 
 #include <algorithm>
+#include <bit>
 #include <format>
 
 #include "larp/core/hash.h"
@@ -212,11 +213,34 @@ bool HostList::uses(object::This resource, const std::shared_ptr<resource::HostT
   if (before == cls) return false;
   uses_changed.fetch_add(1, std::memory_order_relaxed);
   // (A texture the list names first has no draw of the list that made it readable.)
-  if (write && before != 0) texture_writes_.fetch_add(1, std::memory_order_relaxed);
+  if (write && before != 0) {
+    // The count is taken before the slot is stored, and uses() may run on
+    // another thread than texture_writes_bloom() (DLSS-FG inputs): each slot
+    // carries the write it belongs to, so a reader that sees the count before
+    // the slot, or a slot already reused 64 writes on, answers all ones.
+    const u64 seq = texture_writes_.fetch_add(1, std::memory_order_acq_rel);
+    const u64 bit = host::texture_bloom_bit(copy.get());
+    const u64 index = bit == 0 ? kNoBloomBit : static_cast<u64>(std::countr_zero(bit));
+    texture_write_ring_[seq & 63].store((seq + 1) << 7 | index, std::memory_order_release);
+  }
   return true;
 }
 
-u64 HostList::texture_writes() const noexcept { return texture_writes_.load(std::memory_order_relaxed); }
+u64 HostList::texture_writes() const noexcept { return texture_writes_.load(std::memory_order_acquire); }
+
+u64 HostList::texture_writes_bloom(u64 from, u64 to) const noexcept {
+  if (to <= from) return 0;
+  if (to - from > 64) return ~u64{0};
+  u64 mask = 0;
+  for (u64 i = from; i < to; ++i) {
+    const u64 slot = texture_write_ring_[i & 63].load(std::memory_order_acquire);
+    // Not stored yet, or already another write's: unknown.
+    if (slot >> 7 != i + 1) return ~u64{0};
+    const u64 index = slot & 127;
+    if (index != kNoBloomBit) mask |= u64{1} << index;
+  }
+  return mask;
+}
 
 std::pair<u64, u64> HostList::uses_key() const noexcept {
   return {id(), uses_changed.load(std::memory_order_relaxed)};

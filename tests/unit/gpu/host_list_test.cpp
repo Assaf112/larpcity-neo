@@ -288,6 +288,32 @@ TEST(gpu_host_list_uses_counts) {
   put_back();
 }
 
+// The ring behind texture_writes_bloom: each slot knows the write it holds, so a
+// slot reused 64 writes on, or one not stored yet, answers all ones.
+TEST(gpu_host_list_texture_writes_bloom_knows_its_writes) {
+  stand_ins();
+  ls::HostList list;
+  const auto t = texture(std::nullopt);
+  const auto r = reinterpret_cast<gpu::object::This>(usize{0x40});
+  const u64 bit = ho::texture_bloom_bit(t.get());
+  const auto write_once = [&] {
+    (void)list.uses(r, t, 0x80);  // a read
+    (void)list.uses(r, t, 0x8);   // then a write
+  };
+  CK(list.texture_writes_bloom(0, 0) == 0);
+  CK(list.texture_writes_bloom(0, 1) == ~u64{0});  // nothing stored for write 0 yet
+  write_once();
+  CK(list.texture_writes() == 1);
+  CK(list.texture_writes_bloom(0, 1) == bit);
+  for (int i = 0; i < 64; ++i) write_once();
+  CK(list.texture_writes() == 65);
+  CK(list.texture_writes_bloom(1, 65) == bit);  // the last 64
+  CK(list.texture_writes_bloom(0, 65) == ~u64{0});  // more than 64
+  CK(list.texture_writes_bloom(0, 1) == ~u64{0});  // write 0's slot now holds write 64
+  CK(list.texture_writes_bloom(65, 66) == ~u64{0});  // not written yet
+  put_back();
+}
+
 TEST(gpu_host_list_own_moved_and_back) {
   stand_ins();
   ls::HostList list;

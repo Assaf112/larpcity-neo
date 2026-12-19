@@ -121,6 +121,7 @@ TEST(gpu_manifest_reuses_blobs_across_control_modes_and_memory_trace) {
   keyboard.emplace_back("larp_device_memory_trace", "1");
   keyboard.emplace_back("LARP_CARD_TIMES", "passes");
   keyboard.emplace_back("LARP_NEO_RT_COUNTS_ON_CARD", "1");
+  keyboard.emplace_back("LARP_TILES_AFTER_COPIES", "0");
   // These are already keyed by resolved behavior in translation_settings.
   keyboard.emplace_back("LARP_HEAP_FIRST_LANE", "1");
   keyboard.emplace_back("larp_heap_nonuniform", "default");
@@ -169,4 +170,19 @@ TEST(gpu_manifest_near_names_of_the_copy_switches_still_count) {
     with.emplace_back(key, "1");
     CHECK(mf::detail::blob_env(with) != base);
   }
+}
+
+TEST(gpu_manifest_oom_retry_switch_does_not_change_blob_identity) {
+  using Vars = std::vector<std::pair<std::string, std::string>>;
+  const Vars base{{"LARP_DXIL_LAYOUT", "sdk"}, {"LARP_SHADER_OPT", "saturate"}};
+  for (const char* value : {"0", "1"}) {
+    auto with = base;
+    with.emplace_back("LARP_PIPELINE_OOM_RETRY", value);
+    CHECK(!mf::detail::affects_blobs("LARP_PIPELINE_OOM_RETRY"));
+    CHECK(mf::detail::blob_env(with) == base);
+  }
+  auto near_name = base;
+  near_name.emplace_back("LARP_PIPELINE_OOM_RETRY_EXTRA", "1");
+  CHECK(mf::detail::affects_blobs("LARP_PIPELINE_OOM_RETRY_EXTRA"));
+  CHECK(mf::detail::blob_env(near_name) != base);
 }

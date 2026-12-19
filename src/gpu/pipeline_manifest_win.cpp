@@ -40,7 +40,7 @@ namespace {
 
 // Variables of these names change nothing a blob's name follows from: runtime
 // knobs, logging and this switch itself.
-constexpr std::array<std::string_view, 15> kRuntimeOnly = {
+constexpr std::array<std::string_view, 16> kRuntimeOnly = {
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -49,6 +49,7 @@ constexpr std::array<std::string_view, 15> kRuntimeOnly = {
     "LARP_QUAD_VARIANT_WAIT",
     "LARP_PIPELINE_WAIT_MS",
     "LARP_PIPELINE_HOLD_PRIORITY",
+    "LARP_PIPELINE_OOM_RETRY",
     "LARP_PIPELINE_BLOBS_MEMORY_MB",
     "LARP_WORKER_STACK_MB",
     "LARP_LOG",
@@ -111,6 +112,8 @@ constexpr auto kNeoRuntimeNames = std::to_array<std::string_view>({
     "LARP_BUFFER_HEAP_MB",
     "LARP_COLD_SCRATCH",
     "LARP_EXPOSURE_WAIT",
+    // When new tile mappings go to the graphics queue changes no PSO description.
+    "LARP_TILES_AFTER_COPIES",
     // Recording-thread priority and copy batching/feeding change scheduling, not a PSO description.
     "LARP_OPT_RECORD_PRIORITY",
     "LARP_OPT_COPY_BATCH",

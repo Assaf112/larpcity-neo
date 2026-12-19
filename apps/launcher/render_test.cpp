@@ -251,6 +251,32 @@ std::vector<Scene> scenes() {
   return out;
 }
 
+// Stress the smallest supported window with a wrapping folder name and an oversized option.
+bool play_layout_ok(ui::Canvas& canvas) {
+  ui::View view;
+  view.items.resize(2);
+  auto& hero = view.items[0];
+  hero.kind = ui::Kind::Hero;
+  hero.text = L"Ready to play";
+  hero.note = std::wstring(150, L'W');
+  hero.options = {L"NVIDIA build", L"Series X", std::wstring(160, L'W'), L"Keyboard + mouse"};
+  auto& play = view.items[1];
+  play.kind = ui::Kind::Button;
+  play.big = true;
+  play.id = "play:go";
+  play.text = L"Play";
+  ui::Input input;
+  const ui::Size size{ui::kMinWidth, ui::kMinHeight};
+  canvas.layout(view, size, input);
+  if (hero.control.r > play.control.l || hero.parts.size() != hero.options.size()) return false;
+  for (const auto& tag : hero.parts) {
+    if (tag.t < play.control.b || tag.t < hero.control.b || tag.b > hero.box.b ||
+        tag.l < hero.box.l || tag.r > hero.box.r) return false;
+  }
+  const auto& r = play.control;
+  return canvas.hit(view, input, size, (r.l + r.r) / 2, (r.t + r.b) / 2).id == play.id;
+}
+
 bool save_png(IWICImagingFactory* wic, IWICBitmap* bitmap, const Path& file) {
   IWICStream* stream = nullptr;
   IWICBitmapEncoder* encoder = nullptr;
@@ -292,6 +318,10 @@ int render_test(const Path& out_dir) {
   const ui::Size size{1040.0f - 16.0f, 720.0f - 39.0f};  // the window's inside at its first size
   std::string listing;
   int failed = 0;
+  if (!play_layout_ok(canvas)) {
+    listing += "FAIL minimum-width Play layout\r\n";
+    ++failed;
+  }
   for (const float scale : {1.0f, 2.0f}) {
     for (const bool dark : {false, true}) {
       for (const Scene& scene : scenes()) {

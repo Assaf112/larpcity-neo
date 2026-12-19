@@ -17,6 +17,7 @@
 #include "larp/formats/texture.h"
 #include "larp/game/settings.h"
 #include "larp/hle/modules/apu.h"
+#include "larp/hle/modules/lifecycle.h"
 #include "larp/hle/modules/xg.h"
 #include "larp/hle/registry.h"
 #include "larp/hle/settings.h"
@@ -1292,4 +1293,15 @@ TEST(sound_threads_join_the_class_only_when_asked) {
   if (on_joined) CHECK(before == THREAD_PRIORITY_ABOVE_NORMAL);
   CHECK(after != THREAD_PRIORITY_ERROR_RETURN);
   CHECK(!larp::hle::perfsw::sound_threads.by_default());
+}
+
+TEST(lifecycle_failed_relaunch_closes_its_inherited_handle) {
+  DWORD before = 0;
+  DWORD after = 0;
+  REQUIRE(::GetProcessHandleCount(::GetCurrentProcess(), &before) != 0);
+
+  larp::hle::lifecycle::relaunch({std::wstring(32'768, L'x')});
+
+  REQUIRE(::GetProcessHandleCount(::GetCurrentProcess(), &after) != 0);
+  CHECK(after == before);
 }

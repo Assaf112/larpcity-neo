@@ -372,7 +372,7 @@ Result<std::string> https_get(std::wstring_view host, std::wstring_view path, u3
   }
   connection = WinHttpConnect(session, host_name.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
   if (connection == nullptr) return failed("no connection");
-  const wchar_t* accept[] = {L"application/vnd.github+json", nullptr};
+  const wchar_t* accept[] = {L"application/json", nullptr};
   request = WinHttpOpenRequest(connection, L"GET", object.c_str(), nullptr, WINHTTP_NO_REFERER, accept,
                                WINHTTP_FLAG_SECURE);
   if (request == nullptr) return failed("no request");
@@ -383,7 +383,7 @@ Result<std::string> https_get(std::wstring_view host, std::wstring_view path, u3
   WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof redirects);
   if (WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) == 0 ||
       WinHttpReceiveResponse(request, nullptr) == 0)
-    return failed("GitHub could not be reached");
+    return failed("Forgejo could not be reached");
   DWORD status = 0;
   DWORD status_size = sizeof status;
   WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
@@ -397,7 +397,7 @@ Result<std::string> https_get(std::wstring_view host, std::wstring_view path, u3
     body.append(chunk, got);
   }
   close();
-  if (status != 200) return fail(std::format("GitHub answered {} (try again later)", status));
+  if (status != 200) return fail(std::format("Forgejo answered {} (try again later)", status));
   return body;
 }
 

@@ -437,7 +437,7 @@ int run(const RunArgs& args, const nvprofile::StartHeap& heap) {
   // layer and the C++ one, which have no such line; the released layer
   // writes its own with the same name (cmake/RustGpu.cmake gives it LARP_BUILD).
   log_text(Level::Info, "larp_gpu::host",
-           std::format("LarpCity (github.com/larpcity/larp): larp build {0} build=\"{0}\"", LARP_BUILD_NAME));
+           std::format("LarpCity (git.larpcity.xyz/larpcity/larp): larp build {0} build=\"{0}\"", LARP_BUILD_NAME));
 #endif
   // Keyboard key caps in place of the title's button pictures (LARP_PROMPTS).
   if (const std::optional<std::string> line = prompts::place(*image, hash)) say("{}", *line);
@@ -536,6 +536,7 @@ int run(const RunArgs& args, const nvprofile::StartHeap& heap) {
     title_hooks::render_phases_create(hash, base);
     title_hooks::reflex(hash, base);
     title_hooks::global_tables(hash, base);
+    title_hooks::job_pool(hash, base);
     title_hooks::descriptor_tables(hash, base);
     title_hooks::wcheap_final(hash, base);
     // The upscaler's imports (imports.h).

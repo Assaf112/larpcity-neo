@@ -138,6 +138,7 @@ void page_play(Build& b, const State& s, const Result<LaunchPlan>& plan) {
   Item& hero = b.add(Kind::Hero, s.run == Run::Running ? "The game is running"
                                  : plan.has_value()    ? "Ready to play"
                                                        : "Not ready to play");
+  hero.tone = s.run == Run::Running || plan.has_value() ? Tone::Good : Tone::Warn;
   hero.note = wide(s.game_dir ? std::format("Game folder: {}", utf8(*s.game_dir))
                               : std::string("Choose the game folder below first."));
   hero.options = {wide(s.flavor != Flavor::Nvidia ? "AMD build" : "NVIDIA build"),
@@ -245,16 +246,18 @@ void page_this_pc(Build& b, const State& s) {
       }
       // What the file has now, against the recommended value.
       std::string yours = "you have it";
+      bool by_mode = false;
       for (const Change& c : changes) {
         if (c.where != item.where || c.key != item.key) continue;
         yours = !c.possible ? c.blocked
                 : c.yours   ? std::format("you chose {}", c.from)
                             : std::format("now {}", c.from);
+        by_mode = c.by_mode;
         any_change = any_change || c.possible;
       }
       b.fact(where_name(item.where),
              std::format("{} = {}  ({})\n{}.{}", item.key, item.value, yours, item.why,
-                         item.by_mode ? " The graphics mode gives this by itself." : ""));
+                         by_mode ? " The graphics mode gives this by itself." : ""));
     }
     b.button("apply:open", "Apply recommended…", any_change && s.run != Run::Running && !copying);
     if (live_check_built())
@@ -452,7 +455,7 @@ void page_updates(Build& b, const State& s) {
   b.fact("Installed", std::format("{} ({})", s.build.empty() ? std::string("unknown build") : s.build,
                                   s.flavor != Flavor::Nvidia ? "Windows AMD" : "Windows NVIDIA"));
   b.text("The launcher never looks for updates by itself and never downloads or installs anything.");
-  b.dim("The button makes one request to api.github.com for the public list of LarpCity Neo releases. It sends the "
+  b.dim("The button makes one request to git.larpcity.xyz for the public list of LarpCity Neo releases. It sends the "
         "name \"LarpNeo-Launcher\" and nothing about you, this PC or your game.");
   b.button("update:check", s.check == Busy::Yes ? "Checking…" : "Check for a new Neo test", s.check != Busy::Yes,
            true);

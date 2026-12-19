@@ -57,6 +57,7 @@ u64 dispatched() noexcept { return counters::dispatched.load(kRelaxed); }
 void Built::reuse() {
   constants.clear_bounded(kKeepBytes);
   made = false;
+  repeated_slots = false;
   prior = false;
   owed = 0;
   tex_bloom = 0;

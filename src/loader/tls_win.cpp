@@ -25,13 +25,19 @@ Result<u8*> near_block(uptr base, usize size, usize len) noexcept {
   constexpr usize kGranule = 0x10000;
   // The search spans 1 GiB each side, so every call site stays in reach.
   if (size >= (usize{1} << 30)) return err(Errc::Policy);
+  constexpr usize kMax = ~usize{0};
+  if (base > kMax - size || len > kMax - (kGranule - 1)) return err(Errc::Overflow);
+  const usize end = static_cast<usize>(base) + size;
+  if (end > kMax - (kGranule - 1)) return err(Errc::Overflow);
   auto round_up = [](usize v) { return (v + kGranule - 1) / kGranule * kGranule; };
-  const usize above = round_up(base + size);
+  const usize above = round_up(end);
   const usize below_step = round_up(len);
   for (usize k = 0; k < (usize{1} << 14); ++k) {
-    const usize down = below_step + k * kGranule;
-    const uptr hints[2] = {base >= down ? base - down : 0, above + k * kGranule};
-    const bool have[2] = {base >= down, true};
+    const usize distance = k * kGranule;
+    const bool have_down = below_step <= kMax - distance && base >= below_step + distance;
+    const bool have_up = above <= kMax - distance;
+    const uptr hints[2] = {have_down ? base - (below_step + distance) : 0, have_up ? above + distance : 0};
+    const bool have[2] = {have_down, have_up};
     for (int h = 0; h < 2; ++h) {
       if (!have[h]) continue;
       void* p = VirtualAlloc(reinterpret_cast<void*>(hints[h]), len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);

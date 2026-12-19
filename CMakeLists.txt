@@ -614,7 +614,9 @@ target_sources(larp_shader PRIVATE src/shader/io.cpp src/shader/emit/shader.cpp 
 larp_library(larp_hle
   src/hle/gpu_hooks.cpp
   src/hle/registry.cpp
+  src/hle/host.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/host_win.cpp>
+  src/hle/runtime.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/runtime_win.cpp>
   src/hle/resolver.cpp
   src/hle/pending.cpp
@@ -622,7 +624,9 @@ larp_library(larp_hle
   src/hle/modules/kernel.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/kernel_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/files_win.cpp>
+  src/hle/modules/placement.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/placement_win.cpp>
+  src/hle/modules/waits.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/waits_win.cpp>
   src/hle/modules/gameinput.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/gameinput_win.cpp>
@@ -662,6 +666,7 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/lifecycle_win.cpp>
   src/hle/modules/storage.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/storage_win.cpp>
+  src/hle/modules/display.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/display_win.cpp>
   src/hle/modules/xgamesave.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgamesave_win.cpp>

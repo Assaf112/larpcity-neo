@@ -1,7 +1,7 @@
 // What this edition calls itself wherever a user looks: the first lines of
 // the log, `--version`, `config` and the window's title. It is LarpCity Neo,
 // the C++ edition; the regular LarpCity builds (1.2.x) are the Rust program
-// of github.com/larpcity/larp, and nobody should take one for the other.
+// of git.larpcity.xyz/larpcity/larp, and nobody should take one for the other.
 #pragma once
 
 #include <format>

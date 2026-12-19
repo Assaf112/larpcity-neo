@@ -30,6 +30,7 @@
 #include "larp/gpu/mesh_pair.h"
 #include "larp/gpu/device.h"
 #include "larp/gpu/pipeline_parts.h"
+#include "larp/gpu/pipeline_retry.h"
 #include "larp/gpu/pipeline_state.h"
 #include "larp/gpu/shader_cache.h"
 #include "larp/shader/emit/emit.h"
@@ -2130,6 +2131,74 @@ TEST(gpu_pipeline_created_later_saves_preserve_other_writers_and_retry_contentio
 }
 
 // ---- pipeline/make.rs ----
+
+TEST(gpu_pipeline_oom_retry_is_opt_in_for_synchronous_callers) {
+  CHECK(!pl::retry::enabled(std::nullopt));
+  CHECK(!pl::retry::enabled("0"));
+  CHECK(!pl::retry::enabled(" 0 \r\n"));
+  CHECK(pl::retry::enabled("1"));
+  CHECK(!pl::retry::enabled("true"));
+}
+
+TEST(gpu_pipeline_oom_retry_retries_live_device_after_room_and_obeys_admission_cap) {
+  using pl::retry::Admissions;
+  Admissions admission(1);
+  int calls = 0;
+  int waits = 0;
+  const HRESULT result = pl::retry::after_oom<HRESULT>(
+      E_OUTOFMEMORY, [](HRESULT hr) { return hr == E_OUTOFMEMORY; },
+      [&] { return ++calls == 1 ? E_OUTOFMEMORY : S_OK; }, [] { return true; },
+      [&] { return waits >= 2; }, [&] { ++waits; }, admission);
+  CHECK(result == S_OK && calls == 2 && waits == 2 && admission.used() == 1);
+
+  int rejected_calls = 0;
+  const HRESULT refused = pl::retry::after_oom<HRESULT>(
+      E_OUTOFMEMORY, [](HRESULT hr) { return hr == E_OUTOFMEMORY; },
+      [&] { ++rejected_calls; return S_OK; }, [] { return true; }, [] { return true; }, [] {}, admission);
+  CHECK(refused == E_OUTOFMEMORY && rejected_calls == 0 && admission.used() == 1);
+
+  Admissions no_admission(0);
+  int removed_calls = 0;
+  const HRESULT removed = pl::retry::after_oom<HRESULT>(
+      E_OUTOFMEMORY, [](HRESULT hr) { return hr == E_OUTOFMEMORY; },
+      [&] { ++removed_calls; return S_OK; }, [] { return false; }, [] { return true; }, [] {}, no_admission);
+  CHECK(removed == E_OUTOFMEMORY && removed_calls == 0 && no_admission.used() == 0);
+}
+
+TEST(gpu_pipeline_oom_retry_bounds_never_ready_pipeline_to_one_wait_budget) {
+  using pl::retry::Admissions;
+  Admissions admission(1);
+  int calls = 0;
+  int waits = 0;
+  const HRESULT result = pl::retry::after_oom<HRESULT>(
+      E_OUTOFMEMORY, [](HRESULT hr) { return hr == E_OUTOFMEMORY; }, [&] { ++calls; return S_OK; },
+      [] { return true; }, [] { return false; }, [&] { ++waits; }, admission);
+  CHECK(result == E_OUTOFMEMORY && calls == 0 && waits == 20);
+}
+
+TEST(gpu_pipeline_oom_retry_shares_wait_budget_across_late_ready_repeated_ooms) {
+  using pl::retry::Admissions;
+  Admissions admission(1);
+  int calls = 0;
+  int waits = 0;
+  bool ready = false;
+  const HRESULT result = pl::retry::after_oom<HRESULT>(
+      E_OUTOFMEMORY, [](HRESULT hr) { return hr == E_OUTOFMEMORY; },
+      [&] { ++calls; return E_OUTOFMEMORY; }, [] { return true; },
+      [&] { return ready; }, [&] { if (++waits == 19) ready = true; }, admission);
+  CHECK(result == E_OUTOFMEMORY && calls == 3 && waits == 19);
+}
+
+TEST(gpu_pipeline_oom_retry_stops_polling_when_device_is_removed) {
+  using pl::retry::Admissions;
+  Admissions admission(1);
+  int calls = 0;
+  int waits = 0;
+  const HRESULT result = pl::retry::after_oom<HRESULT>(
+      E_OUTOFMEMORY, [](HRESULT hr) { return hr == E_OUTOFMEMORY; }, [&] { ++calls; return S_OK; },
+      [&] { return waits < 4; }, [] { return false; }, [&] { ++waits; }, admission);
+  CHECK(result == E_OUTOFMEMORY && calls == 0 && waits == 4);
+}
 
 TEST(gpu_pipeline_hold_waits_for_listing_and_a_quiet_queue) {
   using namespace std::chrono_literals;

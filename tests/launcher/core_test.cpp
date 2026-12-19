@@ -616,10 +616,10 @@ TEST(launcher_releases_from_a_saved_answer) {
   CHECK(t3.title == "LarpCity Neo \xE2\x80\x94 Test 3 (Windows NVIDIA) \xE2\x80\x94 EXPERIMENTAL C++ edition");
   CHECK(t3.notes.starts_with("## Not the regular build\r\n\r\nQuotes \"like this\", a tab\there, a backslash \\ and "));
   CHECK(t3.notes.find("\xF0\x9F\x99\x82") != std::string::npos);  // a pair of \u escapes
-  CHECK(t3.page == "https://github.com/larpcity/larpcity-neo/releases/tag/neo-t3");
+  CHECK(t3.page == "https://git.larpcity.xyz/larpcity/larpcity-neo/releases/tag/neo-t3");
   // A page that is not the Neo repository's is not kept: the list of releases is opened instead.
   CHECK((*list)[2].tag == "neo-t10-amd" && (*list)[2].page.empty());
-  CHECK(page_of((*list)[2]) == "https://github.com/larpcity/larpcity-neo/releases");
+  CHECK(page_of((*list)[2]) == "https://git.larpcity.xyz/larpcity/larpcity-neo/releases");
   // The newest is the highest test number, wherever it is in the list.
   const std::optional<Release> newest = newest_release(*list);
   REQUIRE(newest.has_value());
@@ -635,9 +635,9 @@ TEST(launcher_releases_refuse_what_is_no_list) {
   CHECK(!parse_releases("[{\"tag_name\": \"neo-t3\"}").has_value());
   CHECK(!parse_releases("[] trailing").has_value());
   const Result<std::vector<Release>> limited =
-      parse_releases("{\"message\": \"API rate limit exceeded\", \"documentation_url\": \"https://docs.github.com\"}");
+      parse_releases("{\"message\": \"API rate limit exceeded\", \"documentation_url\": \"https://git.larpcity.xyz/\"}");
   REQUIRE(!limited.has_value());
-  CHECK(limited.error() == "GitHub says: API rate limit exceeded");
+  CHECK(limited.error() == "Forgejo says: API rate limit exceeded");
   const Result<std::vector<Release>> empty = parse_releases(" [ ] ");
   REQUIRE(empty.has_value());
   CHECK(empty->empty() && !newest_release(*empty));
@@ -729,6 +729,59 @@ TEST(launcher_apply_plan_shows_the_players_values_against_the_advice) {
   // The AMD package's script takes both.
   changes = plan_apply(odd, Ini(), settings, true, Flavor::Amd);
   CHECK(changes[0].possible && changes[1].possible);
+}
+
+TEST(launcher_apply_plan_keeps_the_mode_cover_when_the_mode_is_already_in_the_file) {
+  const PcReport report = *report_of_file(test::fixture("recommended-settings.txt"));
+  const std::string settings_text = test::fixture("settings.ini");
+  // What Apply leaves after the mode and the options are accepted: the same report opened again.
+  Ini options = Ini::parse("frame_rate = 60\npreload_threads = auto\ngraphics_mode = low\n");
+  std::vector<Change> changes = plan_apply(report, options, Ini::parse(settings_text), true, Flavor::Nvidia);
+  REQUIRE(changes.size() == 3);
+  CHECK(changes[0].key == "resolution" && changes[0].by_mode && !changes[0].ticked);
+  CHECK(changes[1].key == "upscaler_mode" && !changes[1].by_mode && changes[1].ticked);
+  CHECK(changes[2].key == "texture_detail" && !changes[2].by_mode && changes[2].ticked);
+
+  // The check of a later start names no mode when the file's mode already suits it.
+  PcReport current = report;
+  std::erase_if(current.items, [](const AdviceItem& item) {
+    return item.where == Where::OptionsIni && item.key == "graphics_mode";
+  });
+  changes = plan_apply(current, options, Ini::parse(settings_text), true, Flavor::Nvidia);
+  REQUIRE(changes.size() == 3);
+  CHECK(changes[0].key == "resolution" && changes[0].by_mode && !changes[0].ticked);
+
+  // A mode the player chose that differs from the recommendation still covers nothing.
+  options.set("graphics_mode", "lowest");
+  changes = plan_apply(report, options, Ini::parse(settings_text), true, Flavor::Nvidia);
+  REQUIRE(changes.size() == 4);
+  CHECK(changes[0].key == "graphics_mode" && !changes[0].ticked);
+  CHECK(changes[1].key == "resolution" && !changes[1].by_mode && changes[1].ticked);
+}
+
+TEST(launcher_apply_plan_does_not_cover_a_value_the_mode_does_not_supply) {
+  PcReport stale = *report_of_file(test::fixture("recommended-settings.txt"));
+  std::erase_if(stale.items, [](const AdviceItem& item) {
+    return item.where == Where::OptionsIni && item.key == "graphics_mode";
+  });
+  for (AdviceItem& item : stale.items)
+    if (item.where == Where::SettingsIni && item.key == "resolution") item.value = "1280x720";
+  const Ini options = Ini::parse("frame_rate = 60\npreload_threads = auto\ngraphics_mode = low\n");
+  const std::vector<Change> changes =
+      plan_apply(stale, options, Ini::parse(test::fixture("settings.ini")), true, Flavor::Nvidia);
+  REQUIRE(changes.size() == 3);
+  CHECK(changes[0].key == "resolution" && !changes[0].by_mode && changes[0].ticked);
+}
+
+TEST(launcher_apply_plan_ignores_an_unsupported_mode_in_the_file) {
+  PcReport odd = *report_of_file(test::fixture("recommended-settings.txt"));
+  for (AdviceItem& item : odd.items)
+    if (item.where == Where::OptionsIni && item.key == "graphics_mode") item.value = "ultra";
+  const Ini options = Ini::parse("frame_rate = 60\npreload_threads = auto\ngraphics_mode = ultra\n");
+  const std::vector<Change> changes =
+      plan_apply(odd, options, Ini::parse(test::fixture("settings.ini")), true, Flavor::Nvidia);
+  REQUIRE(changes.size() == 3);
+  CHECK(changes[0].key == "resolution" && !changes[0].by_mode && changes[0].ticked);
 }
 
 TEST(launcher_apply_changes_only_the_ticked_lines) {

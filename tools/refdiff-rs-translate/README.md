@@ -45,7 +45,7 @@ cmake -DWORK=build/refdiff-rs -DREFDIFF=build/nvidia/refdiff.exe -P tools/refdif
 The AMD line:
 
 ```bat
-git clone --branch v1.2.4-amd https://github.com/larpcity/larp.git ../larp-amd
+git clone --branch v1.2.4-amd https://git.larpcity.xyz/larpcity/larp.git ../larp-amd
 cmake -S . -B build/amd -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLARP_CPP_GPU=ON -DLARP_RUST_GPU=OFF -DLARP_RUST_SRC=amd -DNEO_RELEASE=OFF
 cmake --build build/amd --target refdiff
 cmake -DWORK=build/refdiff-rs -DSOURCE=amd -DLARP_SRC=../larp-amd -DREFDIFF=build/amd/refdiff.exe -P tools/refdiff-rs-translate/run.cmake

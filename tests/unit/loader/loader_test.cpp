@@ -23,6 +23,7 @@
 #include "larp/loader/replay.h"
 #include "larp/loader/threads.h"
 #include "larp/loader/tls_watch.h"
+#include "larp/pe/image.h"
 
 using namespace larp;
 
@@ -516,6 +517,25 @@ TEST(loader_watchdog_quit_flag_needs_the_build_and_the_trap) {
   CHECK(!hooks::watchdog_quit_flag(base, hash).has_value());
   CHECK(!hooks::watchdog_heartbeat(base, hash).has_value());
   VirtualFree(mem, 0, MEM_RELEASE);
+}
+
+TEST(pe_relocations_reject_wrapped_target_rvas) {
+  std::array<u8, 10> bytes{};
+  const u32 page = 0xFFFF'F800;
+  const u32 block_size = static_cast<u32>(bytes.size());
+  const u16 entry = 0xA900;  // DIR64 at offset 0x900 wraps the page RVA.
+  std::memcpy(bytes.data(), &page, sizeof page);
+  std::memcpy(bytes.data() + 4, &block_size, sizeof block_size);
+  std::memcpy(bytes.data() + 8, &entry, sizeof entry);
+
+  const pe::Section section{".reloc", 0x1000, static_cast<u32>(bytes.size()), 0, static_cast<u32>(bytes.size()), 0};
+  pe::ImageInfo info{};
+  info.sections = std::span<const pe::Section>(&section, 1);
+  info.dirs[pe::kDirBaseReloc] = {section.rva, static_cast<u32>(bytes.size())};
+  Arena arena;
+  const auto result = pe::relocations(info, bytes, arena);
+  REQUIRE(!result.has_value());
+  CHECK(result.error().code == Errc::Malformed);
 }
 
 // larp-loader replay.rs test at 06c7b857: the passes of a call count from the

@@ -435,6 +435,7 @@ struct TableConstants {
 struct Built {
   FlatMap<u32, TableConstants> constants;
   bool made = false;
+  bool repeated_slots = false;
   u64 part = 0;
   u64 list = 0;
   u64 live = 0;

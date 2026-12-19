@@ -2,6 +2,8 @@
 // modules/placement.rs; the header has the module's text).
 #include "larp/hle/modules/placement.h"
 
+#include "placement_internal.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -32,18 +34,6 @@ namespace {
 
 // Processors the console gives a title, numbered from 0.
 
-// Why the host has no core for each console processor.
-struct NoCores {
-  enum Kind : u8 {
-    NotTold,  // the host would not describe its cores
-    Groups,   // its processors are in more than one group: a thread's mask names processors of one group only
-    Few,      // it has `cores` cores of its fastest kind, fewer than the console has processors
-  };
-  Kind kind;
-  usize cores = 0;
-};
-
-using Cores = std::expected<std::array<u64, kConsoleProcessors>, NoCores>;
 using ClassedCores = std::expected<std::vector<std::pair<u8, u64>>, NoCores>;
 
 // `RelationProcessorCore`.
@@ -69,23 +59,6 @@ void emit_text(LogSite& site, std::initializer_list<LogArg> head, const char* na
     piece_name = "+";
   } while (!text.empty() && n < args.size());
   log_emit(site, std::span<const LogArg>(args.data(), n));
-}
-
-// The processors of `mask` as text: "8-12", "0-7, 13".
-std::string listed(u64 mask) {
-  std::string out;
-  u32 n = 0;
-  while (n < 64) {
-    if (((mask >> n) & 1) == 0) {
-      ++n;
-      continue;
-    }
-    const u32 first = n;
-    while (n < 64 && ((mask >> n) & 1) == 1) ++n;
-    if (!out.empty()) out += ", ";
-    out += (n - 1 == first) ? std::format("{}", first) : std::format("{}-{}", first, n - 1);
-  }
-  return out;
 }
 
 bool ascii_ieq(std::string_view a, std::string_view b) noexcept {
@@ -383,74 +356,7 @@ void report() {
 // `CREATE_SUSPENDED`.
 constexpr u32 kCreateSuspended = 4;
 
-// What the layer does with a mask the title places a thread with, in `title`.
-struct Placed {
-  enum Kind : u8 {
-    Host,     // a mask of console processors: these host processors
-    Dropped,  // a mask of console processors on a host with no core for each: the thread is not placed
-    AsItIs,   // not console processors (none, or one past the console's: the title's mask of "all"): to the host as it is
-  };
-  Kind kind;
-  u64 mask = 0;
-};
-
-Placed placed(u64 mask) {
-  if (mask == 0 || (mask >> kConsoleProcessors) != 0) return Placed{Placed::AsItIs};
-  const Cores& all = cores();
-  if (!all) return Placed{Placed::Dropped};
-  u64 host = 0;
-  for (usize k = 0; k < kConsoleProcessors; ++k) {
-    if (((mask >> k) & 1) == 1) host |= (*all)[k];
-  }
-  return Placed{Placed::Host, host};
-}
-
-// Says each mask of console processors the title places threads with once,
-// with what became of it.
-void said(u64 mask, std::optional<u64> host, bool done) {
-  struct Said {
-    std::mutex lock;
-    std::vector<u64> masks;
-  };
-  static Said* const told = new Said;
-  const std::scoped_lock lock(told->lock);
-  if (std::find(told->masks.begin(), told->masks.end(), mask) != told->masks.end()) return;
-  told->masks.push_back(mask);
-  const std::string console = listed(mask);
-  if (host) {
-    const std::string host_text = listed(*host);
-    LARP_LOG(Debug, "hle.placement",
-             "thread placement: the title places a thread on console processors; it runs on the host's",
-             log_arg("console", console), log_arg("host", host_text), log_arg("accepted", done));
-  } else {
-    LARP_LOG(Debug, "hle.placement",
-             "thread placement: the title places a thread on console processors; not passed on",
-             log_arg("console", console));
-  }
-}
-
 }  // namespace
-
-std::optional<u64> audio_affinity_mask(std::span<const std::pair<u8, u64>> cores, u64 allowed,
-                                       AudioCores policy) noexcept {
-  if (policy == AudioCores::All || allowed == 0 || cores.empty()) return std::nullopt;
-  u8 fastest = 0;
-  for (const auto& [efficiency, mask] : cores) {
-    if (mask != 0) fastest = std::max(fastest, efficiency);
-  }
-  u64 selected = 0;
-  for (const auto& [efficiency, mask] : cores) {
-    if (efficiency != fastest) continue;
-    const u64 available = mask & allowed;
-    if (policy == AudioCores::Fast) {
-      selected |= available;
-    } else if (available != 0) {
-      selected |= u64{1} << std::countr_zero(available);
-    }
-  }
-  if (selected == 0 || selected == allowed) return std::nullopt;
-  return selected;
-}
 
 void audio_thread() {
   static const std::optional<u64> mask = []() -> std::optional<u64> {
@@ -518,7 +424,7 @@ void* CreateThread(const void* attributes, usize stack, const void* start_routin
         [&] { return create(attributes, stack, start_routine, parameter, create_flags, id); },
         [] { return static_cast<u32>(::GetLastError()); }, [](u32 ms) { ::Sleep(ms); },
         [stack](u32 error, u32 attempt) {
-          LARP_LOG(Error, "hle.placement", "CreateThread: the title's thread could not be started",
+          LARP_LOG_RATE(Error, 2, 0xFF, "hle.placement", "CreateThread: the title's thread could not be started",
                    log_arg("error", error), log_arg("stack", stack), log_arg("attempt", attempt));
           // Keep the final host error visible to the title after logging.
           ::SetLastError(error);
@@ -554,7 +460,7 @@ i32 SetThreadGroupAffinity(void* thread, const GroupAffinity* affinity, GroupAff
   // The title passes a `GROUP_AFFINITY` (read without assuming alignment).
   GroupAffinity asked;
   std::memcpy(&asked, affinity, sizeof asked);
-  const Placed where = mode() == Mode::Title ? placed(static_cast<u64>(asked.mask)) : Placed{Placed::Dropped};
+  const Placed where = place_group(mode(), static_cast<u64>(asked.mask), &cores);
   switch (where.kind) {
     case Placed::AsItIs:
       return set(thread, affinity, previous);
@@ -574,65 +480,6 @@ i32 SetThreadGroupAffinity(void* thread, const GroupAffinity* affinity, GroupAff
   if (previous == nullptr) return 1;
   // What the thread has, as the call would have told it.
   return LARP_HLE_HOST("kernel32.dll", "GetThreadGroupAffinity", i32(void*, GroupAffinity*))(thread, previous);
-}
-
-Mode parse_mode(std::optional<std::string_view> value, bool amd) {
-  static constexpr std::string_view kWords[] = {"fast", "title", "free"};
-  static constexpr std::string_view kAmdWords[] = {"fast", "ccd", "title", "free"};
-  const std::optional<std::string_view> word =
-      switches::word_in("LARP_CORES", value, amd ? std::span<const std::string_view>(kAmdWords) : std::span<const std::string_view>(kWords));
-  if (word == "ccd") return Mode::Ccd;
-  if (word == "title") return Mode::Title;
-  if (word == "free") return Mode::Free;
-  return Mode::Fast;
-}
-
-std::optional<bool> parse_ccd_pin(std::optional<std::string_view> value) {
-  bool unknown = false;
-  const std::optional<bool> pin = perfsw::switch_value(value, &unknown);
-  if (unknown)
-    log_text(Level::Warn, "hle.placement",
-             std::format("LARP_CCD_PIN: \"{}\" is none of 1, on, true, yes, 0, off, false, no; ignored", *value));
-  return pin;
-}
-
-usize largest_cache_domains(std::span<const std::pair<u64, u64>> caches, u64 fast) {
-  std::optional<u64> largest;
-  for (const auto& [size, mask] : caches) {
-    if ((mask & fast) != 0 && (!largest || size > *largest)) largest = size;
-  }
-  if (!largest) return 0;
-  std::vector<u64> masks;
-  for (const auto& [size, mask] : caches) {
-    if (size == *largest && (mask & fast) != 0) masks.push_back(mask & fast);
-  }
-  std::sort(masks.begin(), masks.end());
-  masks.erase(std::unique(masks.begin(), masks.end()), masks.end());
-  return masks.size();
-}
-
-u64 largest_cache_mask(std::span<const std::pair<u64, u64>> caches, u64 fast, bool one_domain) {
-  std::optional<u64> largest;
-  for (const auto& [size, mask] : caches) {
-    if ((mask & fast) != 0 && (!largest || size > *largest)) largest = size;
-  }
-  if (!largest) return 0;
-  std::vector<u64> masks;
-  for (const auto& [size, mask] : caches) {
-    if (size == *largest && (mask & fast) != 0) masks.push_back(mask & fast);
-  }
-  std::sort(masks.begin(), masks.end());
-  masks.erase(std::unique(masks.begin(), masks.end()), masks.end());
-  std::stable_sort(masks.begin(), masks.end(),
-                   [](u64 a, u64 b) { return std::countr_zero(a) < std::countr_zero(b); });
-  if (one_domain && masks.size() > 1) {
-    for (const u64 mask : masks) {
-      if (static_cast<usize>(std::popcount(mask)) >= kConsoleProcessors) return mask;
-    }
-  }
-  u64 all = 0;
-  for (const u64 mask : masks) all |= mask;
-  return all;
 }
 
 HleModule module() {

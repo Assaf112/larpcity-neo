@@ -122,6 +122,7 @@ struct At;
 const Mips* g_m = nullptr;
 uptr g_base = 0;
 const Layer* g_layer = nullptr;
+uptr (*g_tls_block_for_test)() noexcept = nullptr;
 
 const Layer& layer() noexcept { return *g_layer; }
 
@@ -1327,10 +1328,10 @@ std::atomic<u64> g_no_image{0};
 // The calling thread's static TLS block exists: as the title tests it (byte
 // +8 of the block) before it uses a readback item, and makes it.
 void tls_ready(const At& t) {
-  // The TEB's pointer to the calling thread's TLS array, and the title's
-  // slot in it by the title's `TlsIndex`.
-  const uptr array = static_cast<uptr>(__readgsqword(0x58));
-  const uptr block = get<uptr>(array + 8 * static_cast<usize>(get<u32>(t.g(t.m.globals.tls_index))));
+  // The title's block: the loader redirects the title's own TLS-array loads to
+  // the index it gave the image and zeroes the title's `_tls_index` global, so
+  // the block comes from `title_tls_block()`, as the readback's write does.
+  const uptr block = title_tls_block();
   if (get<u8>(block + 8) == 0) t.call0(t.m.calls.tls_init);
 }
 
@@ -2227,6 +2228,7 @@ u64 wind_levels(u64 entry) {
 }  // namespace
 
 uptr title_tls_block() noexcept {
+  if (g_tls_block_for_test) return g_tls_block_for_test();
   // The TEB's pointer to the calling thread's TLS array; it has a slot for
   // every TLS index of the process.
   const uptr array = static_cast<uptr>(__readgsqword(0x58));
@@ -2261,7 +2263,11 @@ void set_for_test(const Mips* table, uptr base, const Layer* l) noexcept {
   g_layer = l;
 }
 
+void set_tls_block_for_test(uptr (*block)() noexcept) noexcept { g_tls_block_for_test = block; }
+
 std::vector<u8> rows_memory_for_test(u64 handle, usize len) { return *rows_memory(handle, len); }
+
+void tls_ready_for_test() noexcept { tls_ready(at()); }
 
 Replacements replacements() noexcept {
   return {.residency_update = &residency_update,

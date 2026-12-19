@@ -4,6 +4,7 @@
 #include "larp/gpu/capture.h"
 
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -196,6 +197,28 @@ TEST(gpu_capture_frames_and_picture) {
   CK(std::vector<u8>(out.begin(), out.begin() + 14) == want);
   const usize iend = 41 + idat_len + 4;
   CK(iend + 12 == g_written.size() && std::string(reinterpret_cast<const char*>(&g_written[iend + 4]), 4) == "IEND");
+
+  cp::detail::forget_for_tests();
+  cp::set_capture_calls(saved);
+}
+
+TEST(gpu_capture_rejects_invalid_rows_before_reading_pixels) {
+  const cp::CaptureCalls saved = cp::capture_calls();
+  cp::set_capture_calls(stand_ins());
+  g_folder = "C:\\cap";
+  cp::detail::forget_for_tests();
+  g_seen.clear();
+  g_written.clear();
+  g_written_to.clear();
+
+  cp::save(1, 0, 1, 0, false, {});
+  cp::save(2, 1, 0, 4, false, {});
+  cp::save(3, 2, 1, 7, false, std::vector<u8>(8));
+  cp::save(4, 2, 2, 8, false, std::vector<u8>(15));
+  cp::save(5, 2, 3, std::numeric_limits<usize>::max(), false, {});
+  CK(g_seen.size() == 5);
+  CK(g_written.empty());
+  CK(g_written_to.empty());
 
   cp::detail::forget_for_tests();
   cp::set_capture_calls(saved);

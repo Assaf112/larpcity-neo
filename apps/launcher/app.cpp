@@ -138,6 +138,7 @@ void page_play(Build& b, const State& s, const Result<LaunchPlan>& plan) {
   Item& hero = b.add(Kind::Hero, s.run == Run::Running ? "The game is running"
                                  : plan.has_value()    ? "Ready to play"
                                                        : "Not ready to play");
+  hero.tone = s.run == Run::Running || plan.has_value() ? Tone::Good : Tone::Warn;
   hero.note = wide(s.game_dir ? std::format("Game folder: {}", utf8(*s.game_dir))
                               : std::string("Choose the game folder below first."));
   hero.options = {wide(s.flavor != Flavor::Nvidia ? "AMD build" : "NVIDIA build"),

@@ -128,12 +128,12 @@ Theme theme_of(bool dark) noexcept {
     t.card = rgb(0x1D2027);
     t.field = rgb(0x272B34);
     t.text = rgb(0xF3F4F7);
-    t.dim = rgb(0x9CA2AF);
+    t.dim = rgb(0xB0B7C6);
     t.line = rgb(0x30343E);
-    t.accent = rgb(0x6E56F8);
-    t.accent_hover = rgb(0x8069FF);
-    t.accent_down = rgb(0x5A43E2);
-    t.accent_text = rgb(0xA897FF);
+    t.accent = rgb(0x6046DC);
+    t.accent_hover = rgb(0x7056ED);
+    t.accent_down = rgb(0x5036C2);
+    t.accent_text = rgb(0xBCAEFF);
     t.on_accent = rgb(0xFFFFFF);
     t.hover = rgb(0x323743);
     t.warn = rgb(0x2B2416);
@@ -147,18 +147,18 @@ Theme theme_of(bool dark) noexcept {
     t.card = rgb(0xFFFFFF);
     t.field = rgb(0xECEEF3);
     t.text = rgb(0x15171C);
-    t.dim = rgb(0x5B6170);
+    t.dim = rgb(0x50586A);
     t.line = rgb(0xDCDFE6);
     t.accent = rgb(0x5B43E6);
-    t.accent_hover = rgb(0x6E56F8);
+    t.accent_hover = rgb(0x7056ED);
     t.accent_down = rgb(0x4A33CF);
     t.accent_text = rgb(0x5B43E6);
     t.on_accent = rgb(0xFFFFFF);
     t.hover = rgb(0xE2E5EC);
     t.warn = rgb(0xFFF5DC);
-    t.warn_ink = rgb(0xC07F12);
+    t.warn_ink = rgb(0x98620C);
     t.good = rgb(0xE4F6EA);
-    t.good_ink = rgb(0x1E8E4F);
+    t.good_ink = rgb(0x157441);
     t.scrim = rgb(0x10121A, 0.40f);
   }
   return t;
@@ -190,13 +190,13 @@ Result<void> Canvas::init() {
   };
   const Spec faces[] = {
       {text, 14.0f, DWRITE_FONT_WEIGHT_NORMAL},       // Body
-      {little, 12.5f, DWRITE_FONT_WEIGHT_NORMAL},      // Small
+      {little, 13.0f, DWRITE_FONT_WEIGHT_NORMAL},      // Small
       {text, 14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD},    // Bold
       {display, 28.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD}, // Heading
       {L"Consolas", 12.5f, DWRITE_FONT_WEIGHT_NORMAL},  // Mono
       {display, 20.0f, DWRITE_FONT_WEIGHT_BOLD},      // Brand
       {display, 18.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD}, // Big
-      {little, 11.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD},   // Caps
+      {little, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD},   // Caps
       {display, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD}, // Title
   };
   static_assert(sizeof faces / sizeof faces[0] == static_cast<usize>(Face::Count));
@@ -295,33 +295,39 @@ float Canvas::place(std::vector<Item>& items, float x, float y, float width) {
         // card is narrow.
         const bool has_button = i + 1 < items.size() && items[i + 1].kind == Kind::Button && items[i + 1].big;
         const float button_w = has_button ? std::max(208.0f, measure(items[i + 1].text, Face::Big, 1000).w + 88) : 0;
-        const bool beside = has_button && width - 64 - button_w - 32 >= 280;
-        const float text_w = width - 64 - (beside ? button_w + 32 : 0);
-        float ty = y + 32;
-        ty += measure(item.text, Face::Heading, text_w).h + 4;
-        if (!item.note.empty()) ty += measure(item.note, Face::Body, text_w).h;
-        // The tags.
-        float tx = x + 32;
-        float tag_top = ty + 16;
+        const float inset = 24;
+        const float inner = width - 2 * inset;
+        const bool beside = has_button && inner - button_w - 32 >= 280;
+        const float text_w = inner - (beside ? button_w + 32 : 0);
+        const float left = x + inset;
+        const float top = y + inset;
+        float bottom = top + measure(item.text, Face::Heading, text_w).h;
+        if (!item.note.empty()) bottom += 4 + measure(item.note, Face::Body, text_w).h;
+        item.control = {left, top, left + text_w, bottom};  // text column, never focusable
+        if (beside) {
+          bottom = std::max(bottom, top + kBig);
+          const float by = std::floor((top + bottom - kBig) / 2);
+          buttons(i + 1, i + 1, left + inner - button_w, by, button_w);
+        }
+
+        // Let the configuration use the whole row below both the folder path and the Play button.
+        float tx = left;
+        float tag_top = bottom + 20;
         for (const std::wstring& tag : item.options) {
-          const float w = std::min(measure(tag, Face::Small, 1000).w + 24, text_w);
-          if (tx > x + 32 && tx + w > x + 32 + text_w) {
-            tx = x + 32;
-            tag_top += 32;
+          const Size size = measure(tag, Face::Small, inner - 24);
+          const float w = size.h > 24 ? inner : std::min(size.w + 24, inner);
+          if (tx > left && tx + w > left + inner) {
+            tx = left;
+            tag_top = bottom + 8;
           }
-          item.parts.push_back({tx, tag_top, tx + w, tag_top + 24});
+          const float tag_bottom = tag_top + std::max(28.0f, size.h + 8);
+          item.parts.push_back({tx, tag_top, tx + w, tag_bottom});
+          bottom = std::max(bottom, tag_bottom);
           tx += w + 8;
         }
-        float bottom = item.options.empty() ? ty : tag_top + 24;
-        if (has_button && !beside) bottom = buttons(i + 1, i + 1, x + 32, bottom + 24, width - 64);
-        bottom += 32;
-        if (has_button && beside) {
-          bottom = std::max(bottom, y + kBig + 64);
-          const float by = std::floor(y + (bottom - y - kBig) / 2);
-          buttons(i + 1, i + 1, x + width - 32 - button_w, by, button_w);
-        }
+        if (has_button && !beside) bottom = buttons(i + 1, i + 1, left, bottom + 24, inner);
+        bottom += inset;
         item.box = {x, y, x + width, bottom};
-        item.control = {x + 32, y + 32, x + 32 + text_w, bottom - 32};  // the text's column; a Hero takes no focus
         if (has_button) ++i;
         y = bottom + 24;
         break;
@@ -409,14 +415,14 @@ void Canvas::layout(View& view, Size size, Input& input) {
   localization::view(view);
   // The tabs, left to right under the header.
   view.nav_boxes.clear();
-  float nx = kPad - 12;
+  const float width = std::min(size.w - 2 * kPad, kMaxContent);
+  const float left = std::floor(std::max(kPad, (size.w - width) / 2));
+  float nx = left - 12;
   for (const std::wstring& tab : view.nav) {
     const float w = measure(tab, Face::Bold, 1000).w + 32;
     view.nav_boxes.push_back({nx, kHeaderHeight + 4, nx + w, kTop - 4});
     nx += w + 4;
   }
-  const float width = std::min(size.w - 2 * kPad, kMaxContent);
-  const float left = std::floor(std::max(kPad, (size.w - width) / 2));
   const float bottom = place(view.items, left, 0, width);
   view.content_height = bottom + 2 * 24;
   input.scroll = std::clamp(input.scroll, 0.0f, std::max(0.0f, view.content_height - (size.h - kTop)));
@@ -494,36 +500,18 @@ void Canvas::paint(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, const
         break;
       case Kind::Hero: {
         const Rect& r = item.box;
-        pen.shadow(r, kCardRadius, theme.dark ? 0.35f : 0.08f);
         pen.fill(r, kCardRadius, theme.card);
-        // A wash of the accent from the card's right, drawn in code.
-        ID2D1RadialGradientBrush* glow = nullptr;
-        ID2D1GradientStopCollection* stops = nullptr;
-        const D2D1_GRADIENT_STOP stop[] = {{0.0f, d2d(theme.accent, theme.dark ? 0.32f : 0.16f)},
-                                           {1.0f, d2d(theme.accent, 0.0f)}};
-        if (SUCCEEDED(target->CreateGradientStopCollection(stop, 2, &stops)) &&
-            SUCCEEDED(target->CreateRadialGradientBrush(
-                D2D1::RadialGradientBrushProperties(D2D1::Point2F(r.r - 120, r.t + r.h() / 2), D2D1::Point2F(0, 0),
-                                                    360, r.h() * 1.1f),
-                stops, &glow))) {
-          target->FillRoundedRectangle(D2D1::RoundedRect(d2d(r), kCardRadius, kCardRadius), glow);
-        }
-        if (glow != nullptr) glow->Release();
-        if (stops != nullptr) stops->Release();
-        pen.stroke(r, kCardRadius, theme.line, 1.0f, 0.8f);
-        const float text_r = item.control.r;
-        float ty = r.t + 32;
-        const Size title = measure(item.text, Face::Heading, text_r - r.l - 32);
-        pen.text(item.text, face(Face::Heading), {r.l + 32, ty, text_r, ty + title.h}, theme.text);
-        ty += title.h + 4;
-        pen.text(item.note, face(Face::Body), {r.l + 32, ty, text_r, r.b}, theme.dim);
+        pen.stroke(r, kCardRadius, theme.line);
+        const Rect& column = item.control;
+        const float title_h = measure(item.text, Face::Heading, column.w()).h;
+        const float title_b = column.t + title_h;
+        pen.fill({r.l + 8, column.t + 4, r.l + 12, title_b - 4}, 2, ink(item.tone));
+        pen.text(item.text, face(Face::Heading), {column.l, column.t, column.r, title_b}, theme.text);
+        pen.text(item.note, face(Face::Body), {column.l, title_b + 4, column.r, column.b}, theme.dim);
         for (usize p = 0; p < item.parts.size() && p < item.options.size(); ++p) {
           const Rect& tag = item.parts[p];
-          pen.fill(tag, 12, p == 0 ? theme.accent : theme.field, p == 0 ? 0.22f : 1.0f);
-          const Size s = measure(item.options[p], Face::Small, 1000);
-          pen.text(item.options[p], face(Face::Small),
-                   {std::floor(tag.l + (tag.w() - s.w) / 2), std::floor(tag.t + (tag.h() - s.h) / 2), tag.r + 40, tag.b},
-                   p == 0 ? theme.accent_text : theme.text);
+          pen.fill(tag, 7, theme.field);
+          pen.text(item.options[p], face(Face::Small), {tag.l + 12, tag.t + 4, tag.r - 12, tag.b}, theme.text);
         }
         break;
       }
@@ -546,8 +534,10 @@ void Canvas::paint(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, const
       case Kind::Button: {
         const Rect& r = item.control;
         const float radius = item.big ? 12.0f : kRadius;
-        if (item.primary) {
-          if (item.big && item.enabled) pen.shadow(r, radius, theme.dark ? 0.30f : 0.10f);
+        if (!item.enabled && item.primary) {
+          pen.fill(r, radius, theme.field);
+        } else if (item.primary) {
+          if (item.big) pen.shadow(r, radius, theme.dark ? 0.30f : 0.10f);
           pen.fill(r, radius, down ? theme.accent_down : hover ? theme.accent_hover : theme.accent, alpha);
           // A lighter top edge, for depth.
           pen.line(r.l + radius, r.t + 0.5f, r.r - radius, r.t + 0.5f, rgb(0xFFFFFF), 1.0f, 0.18f * alpha);
@@ -557,14 +547,15 @@ void Canvas::paint(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, const
         }
         const Face f = item.big ? Face::Big : Face::Bold;
         const Size s = measure(item.text, f, 1000);
-        const float mark = item.big ? 22.0f : 0.0f;  // the Play mark and its gap before the words
+        const float mark = item.big && item.enabled ? 22.0f : 0.0f;  // the Play mark and its gap before the words
         const float tx = std::floor(r.l + (r.w() - s.w - mark) / 2 + mark);
         const float ty = std::floor(r.t + (r.h() - s.h) / 2) + (down ? 1.0f : 0.0f);
-        if (item.big) {
+        if (mark > 0) {
           const float my = r.t + r.h() / 2 + (down ? 1.0f : 0.0f);
           pen.play_mark({tx - mark, my - 7, tx - mark + 12, my + 7}, item.primary ? theme.on_accent : theme.text);
         }
-        pen.text(item.text, face(f), {tx, ty, r.r, r.b}, item.primary ? theme.on_accent : theme.text, alpha);
+        const Color label = !item.enabled ? theme.dim : item.primary ? theme.on_accent : theme.text;
+        pen.text(item.text, face(f), {tx, ty, r.r, r.b}, label);
         if (focus) pen.stroke(grown(r, 4), radius + 4, item.primary ? theme.text : theme.accent_text, 2.0f);
         break;
       }
@@ -659,22 +650,10 @@ void Canvas::draw(ID2D1RenderTarget* target, const View& view, const Theme& them
 
   // The header: the mark, the wordmark and the build; then the tabs.
   pen.fill({0, 0, size.w, kTop}, 0, theme.side);
-  {
-    ID2D1RadialGradientBrush* glow = nullptr;
-    ID2D1GradientStopCollection* stops = nullptr;
-    const D2D1_GRADIENT_STOP stop[] = {{0.0f, d2d(theme.accent, theme.dark ? 0.20f : 0.10f)},
-                                       {1.0f, d2d(theme.accent, 0.0f)}};
-    if (SUCCEEDED(target->CreateGradientStopCollection(stop, 2, &stops)) &&
-        SUCCEEDED(target->CreateRadialGradientBrush(
-            D2D1::RadialGradientBrushProperties(D2D1::Point2F(kPad + 16, 8), D2D1::Point2F(0, 0), 320, 96), stops,
-            &glow)))
-      target->FillRectangle(d2d(Rect{0, 0, size.w, kTop}), glow);
-    if (glow != nullptr) glow->Release();
-    if (stops != nullptr) stops->Release();
-  }
+  const float margin = std::floor(std::max(kPad, (size.w - kMaxContent) / 2));
   pen.line(0, kTop - 0.5f, size.w, kTop - 0.5f, theme.line, 1.0f);
   // The mark: a rounded square of the accent with three bars of a skyline, drawn in code.
-  const Rect mark = {kPad, 12, kPad + 32, 44};
+  const Rect mark = {margin, 12, margin + 32, 44};
   pen.fill(mark, 8, theme.accent);
   pen.fill({mark.l + 7, mark.t + 15, mark.l + 12, mark.b - 7}, 1.5f, theme.on_accent, 0.75f);
   pen.fill({mark.l + 14, mark.t + 8, mark.l + 19, mark.b - 7}, 1.5f, theme.on_accent);
@@ -693,11 +672,11 @@ void Canvas::draw(ID2D1RenderTarget* target, const View& view, const Theme& them
            theme.accent_text);
   // The build, in a chip on the right.
   if (!view.brand_note.empty()) {
-    const float most = std::max(0.0f, size.w - 2 * kPad - (word_l + brand_s.w + 24 - kPad));
+    const float most = std::max(0.0f, size.w - margin - word_l - brand_s.w - 24);
     const Size s = measure(view.brand_note, Face::Small, 1000);
     const float w = std::min(s.w + 24, most);
     if (w > 48) {
-      const Rect chip = {size.w - kPad - w, 16, size.w - kPad, 40};
+      const Rect chip = {size.w - margin - w, 16, size.w - margin, 40};
       pen.fill(chip, 12, theme.field);
       target->PushAxisAlignedClip(d2d(Rect{chip.l + 8, chip.t, chip.r - 8, chip.b}), D2D1_ANTIALIAS_MODE_ALIASED);
       pen.text(view.brand_note, face(Face::Small),
@@ -713,7 +692,7 @@ void Canvas::draw(ID2D1RenderTarget* target, const View& view, const Theme& them
     if (hover && !chosen) pen.fill({r.l, r.t + 4, r.r, r.b - 4}, kRadius, theme.hover, down ? 1.0f : 0.7f);
     const Size s = measure(view.nav[i], Face::Bold, 1000);
     pen.text(view.nav[i], face(Face::Bold), {std::floor(r.l + (r.w() - s.w) / 2), std::floor(r.t + (r.h() - s.h) / 2), r.r + 40, r.b},
-             chosen || hover ? theme.text : theme.dim);
+             chosen ? theme.accent_text : hover ? theme.text : theme.dim);
     if (chosen) pen.fill({r.l + 12, kTop - 3, r.r - 12, kTop + 1}, 2.0f, theme.accent_text);
     if (chosen && page_active && input.focus_ring && input.focus == "nav")
       pen.stroke({r.l, r.t + 2, r.r, r.b - 2}, kRadius, theme.accent_text, 2.0f);

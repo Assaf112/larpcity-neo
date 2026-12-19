@@ -15,6 +15,22 @@
 using namespace larp;
 namespace hooks = larp::app::title_hooks;
 
+TEST(hooks_job_pool_scale)
+{
+  using hooks::detail::job_pool_scale;
+  using hooks::detail::scaled_job_pool_count;
+  CHECK(job_pool_scale(std::nullopt) == 4);
+  CHECK(job_pool_scale("4") == 4);
+  CHECK(job_pool_scale(" 64 ") == 64);
+  CHECK(job_pool_scale("128") == 64);
+  CHECK(job_pool_scale("0") == 1);
+  CHECK(job_pool_scale("OFF") == 1);
+  CHECK(job_pool_scale("bad") == 1);
+  CHECK(scaled_job_pool_count(1024, 4) == 4096);
+  CHECK(scaled_job_pool_count(5000, 4) == 5000);
+  CHECK(scaled_job_pool_count(2048, 64) == 4096);
+}
+
 // Upstream 948acdd9 (#4447): the output's changes are said, but not at the end.
 TEST(hooks_audio_output_changes_not_said_while_ending) {
   using hooks::detail::audio_change_reported;

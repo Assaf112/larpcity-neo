@@ -145,6 +145,31 @@ TEST(gpu_descriptor_concurrent_view_reuse) {
   ds::set_descriptor_hooks(hooks);
 }
 
+TEST(gpu_descriptor_release_log_capacity_and_overflow) {
+  // Keep main's current release-log bound exercised independently of the
+  // opt-in 16x capacity in #184.
+  constexpr usize kReleaseLogCapacity = usize{1} << 14;
+  ds::detail::reset();
+  for (usize i = 0; i <= kReleaseLogCapacity; ++i) {
+    const usize resource = 0x100000 + i * 16;
+    const ds::View view = ds::Shader{resource, std::nullopt};
+    const auto entry = ds::detail::entry_kept(view, 0);
+    CK(ds::view_at(entry[0], entry[1]) == view);
+    ds::forget(resource);
+    if (i + 1 == kReleaseLogCapacity) {
+      const u64 count = ds::ended_count();
+      const auto all = ds::ended_in(0, count);
+      CK(all.has_value() && all->size() == kReleaseLogCapacity);
+    }
+  }
+  const u64 count = ds::ended_count();
+  CK(count == kReleaseLogCapacity + 1);
+  CK(!ds::ended_in(0, count));
+  const auto last = ds::ended_in(count - 1, count);
+  CK(last.has_value() && last->size() == 1);
+  ds::detail::reset();
+}
+
 TEST(gpu_descriptor_heaps) {
   gpu::device::install();  // a heap's parent is the device
   const ob::This dev = gpu::device::device();

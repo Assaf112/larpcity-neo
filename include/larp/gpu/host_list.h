@@ -496,25 +496,38 @@ namespace larp::gpu::host {
 template <class T, usize N>
 class SmallBatch {
  public:
+  void reserve(usize n) {
+    if (n <= N) return;
+    if (!on_heap_) {
+      heap_.reserve(n);
+      heap_.assign(inline_.begin(), inline_.begin() + inline_count_);
+      on_heap_ = true;
+      return;
+    }
+    heap_.reserve(n);
+  }
   void push_back(const T& value) {
-    if (heap_.empty()) {
+    if (!on_heap_) {
       if (inline_count_ < N) {
         inline_[inline_count_++] = value;
         return;
       }
       heap_.reserve(2u * N);
       heap_.assign(inline_.begin(), inline_.end());
+      on_heap_ = true;
     }
     heap_.push_back(value);
   }
-  [[nodiscard]] bool empty() const noexcept { return heap_.empty() && inline_count_ == 0; }
-  [[nodiscard]] usize size() const noexcept { return heap_.empty() ? inline_count_ : heap_.size(); }
-  [[nodiscard]] const T* data() const noexcept { return heap_.empty() ? inline_.data() : heap_.data(); }
+  [[nodiscard]] bool empty() const noexcept { return on_heap_ ? heap_.empty() : inline_count_ == 0; }
+  [[nodiscard]] usize size() const noexcept { return on_heap_ ? heap_.size() : inline_count_; }
+  [[nodiscard]] usize capacity() const noexcept { return on_heap_ ? heap_.capacity() : N; }
+  [[nodiscard]] const T* data() const noexcept { return on_heap_ ? heap_.data() : inline_.data(); }
   [[nodiscard]] std::span<const T> view() const noexcept { return {data(), size()}; }
 
  private:
   std::array<T, N> inline_{};
   usize inline_count_ = 0;
+  bool on_heap_ = false;
   std::vector<T> heap_;
 };
 

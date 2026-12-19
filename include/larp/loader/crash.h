@@ -144,9 +144,9 @@ inline constexpr u32 kCmpFlags = 0x8d5;
 // the record has fewer than two parameters.
 [[nodiscard]] std::string access_violation_detail(const _EXCEPTION_RECORD& record);
 
-// The AMD-only instructions done in the handler (clzero, monitorx, mwaitx,
-// a clwb or a whole clwb loop, extrq/insertq): whether `info` was one, the
-// context then being past it (for tests).
+// The AMD-only instructions done in the handler (monitorx, mwaitx, a clwb
+// or a whole clwb loop, extrq/insertq): whether `info` was one, the context
+// then being past it (for tests).
 bool emulate_amd_only(_EXCEPTION_POINTERS* info) noexcept;
 
 // The vectored handler itself (for tests): EXCEPTION_CONTINUE_SEARCH (0)

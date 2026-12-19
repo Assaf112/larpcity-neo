@@ -71,7 +71,20 @@ struct Window {
   ID2D1HwndRenderTarget* target = nullptr;
   float scale = 1.0f;  // pixels to a device-independent pixel
   bool tracking = false;
+  bool minimized = false;
   bool close_when_ended = false;
+
+  void release_target() {
+    if (target != nullptr) target->Release();
+    target = nullptr;
+  }
+
+  // The app owns the state. Drop the duplicate page and Direct2D buffers while
+  // minimized or waiting out a run after Close. Restore from the latest state.
+  void discard_view() {
+    release_target();
+    view = {};
+  }
 
   [[nodiscard]] ui::Size size() const {
     RECT r{};
@@ -93,6 +106,7 @@ struct Window {
 
   // The view anew from the state, placed for the window as it is.
   void refresh() {
+    if (minimized || close_when_ended) return;
     view = app->view();
     if (ui::find_item(view, input.open) == nullptr) input.open.clear();
     canvas.layout(view, size(), input);
@@ -110,11 +124,18 @@ struct Window {
         // A sheet takes the focus to its first control and gives it back to the page.
         input.focus.clear();
       }
+      refresh();
+    } else {
+      // Pressed state, focus and popup selection are painted from Input.
+      InvalidateRect(hwnd, nullptr, FALSE);
     }
-    refresh();
   }
 
   void paint() {
+    if (minimized || close_when_ended) {
+      ValidateRect(hwnd, nullptr);
+      return;
+    }
     if (target == nullptr) {
       RECT r{};
       GetClientRect(hwnd, &r);
@@ -130,10 +151,7 @@ struct Window {
     if (target != nullptr) {
       target->BeginDraw();
       canvas.draw(target, view, theme, input, size());
-      if (target->EndDraw() == D2DERR_RECREATE_TARGET) {
-        target->Release();
-        target = nullptr;
-      }
+      if (target->EndDraw() == D2DERR_RECREATE_TARGET) release_target();
     }
     ValidateRect(hwnd, nullptr);
   }
@@ -150,7 +168,19 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
     case WM_PAINT: w->paint(); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_SIZE:
-      if (w->target != nullptr) w->target->Resize(D2D1::SizeU(LOWORD(lparam), HIWORD(lparam)));
+      if (w->close_when_ended) return 0;
+      if (wparam == SIZE_MINIMIZED) {
+        w->minimized = true;
+        w->discard_view();
+        return 0;
+      }
+      if (w->minimized) {
+        w->minimized = false;
+        w->refresh();
+        return 0;
+      }
+      if (w->target != nullptr && FAILED(w->target->Resize(D2D1::SizeU(LOWORD(lparam), HIWORD(lparam)))))
+        w->release_target();
       w->canvas.layout(w->view, w->size(), w->input);
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
@@ -225,14 +255,21 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
       if (!key) break;
       bool handled = false;
       const std::string focus = w->input.focus;
+      float scroll = w->input.scroll;
+      float sheet_scroll = w->input.sheet_scroll;
       const std::optional<ui::Action> action = ui::on_key(w->view, w->input, *key, GetKeyState(VK_SHIFT) < 0,
                                                           GetKeyState(VK_CONTROL) < 0, &handled);
       if (!handled) break;
       w->act(action);
-      if (focus != w->input.focus || action) {
-        w->canvas.reveal(w->view, w->size(), w->input);
-        w->canvas.layout(w->view, w->size(), w->input);
+      // A real action already laid out its new view. Tab and popup navigation
+      // can reuse the existing geometry unless the viewport actually moves.
+      if (action) {
+        scroll = w->input.scroll;
+        sheet_scroll = w->input.sheet_scroll;
       }
+      if (focus != w->input.focus || action) w->canvas.reveal(w->view, w->size(), w->input);
+      if (scroll != w->input.scroll || sheet_scroll != w->input.sheet_scroll)
+        w->canvas.layout(w->view, w->size(), w->input);
       return 0;
     }
     case WM_KILLFOCUS:
@@ -252,6 +289,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
       // While the game runs the launcher stays until it has ended (it still has the log to finish), out of sight.
       if (w->app->s.run == Run::Running) {
         w->close_when_ended = true;
+        w->discard_view();
         ShowWindow(hwnd, SW_HIDE);
         return 0;
       }
@@ -310,7 +348,7 @@ int run_window(const Path& root, HINSTANCE instance, int show) {
     DispatchMessageW(&message);
   }
   SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-  if (w.target != nullptr) w.target->Release();
+  w.release_target();
   w.factory->Release();
   return 0;
 }

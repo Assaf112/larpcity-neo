@@ -20,6 +20,7 @@
 #include "larp/hle/modules/display.h"
 #include "larp/hle/modules/lifecycle.h"
 #include "larp/hle/modules/storage.h"
+#include "larp/hle/modules/xasync.h"
 #include "larp/hle/modules/xgame.h"
 #include "larp/hle/modules/xgameruntime.h"
 #include "larp/hle/modules/xgamesave.h"
@@ -862,6 +863,22 @@ bool hdr_on(f32 out[3]) {
   return true;
 }
 }  // namespace
+
+TEST(display_deferral_validates_null_arguments_and_uri_capture_are_unsupported) {
+  using Acquire = Hresult(const Object*, void**);
+  using Close = void(const Object*, void*);
+  using Uri = Hresult(const Object*, const void*, const char*);
+  using Capture = Hresult(const Object*, const void*, void*);
+  const auto* shell = &display::shell_object;
+  const auto* capture = &display::capture_object;
+  const Hresult acquired = slot<Acquire>(*shell, 4)(shell, nullptr);
+  slot<Close>(*shell, 5)(shell, nullptr);
+  const Hresult uri = slot<Uri>(*shell, 3)(shell, nullptr, "https://example.invalid/");
+  const Hresult captured = slot<Capture>(*capture, 5)(capture, nullptr, nullptr);
+  CHECK(acquired == hle::xasync::kInvalidArg);
+  CHECK(uri == rt::kNotSupported);
+  CHECK(captured == rt::kNotSupported);
+}
 
 TEST(display_hdr_mode_follows_the_layer) {
   using TryEnableHdr = u32(const Object*, u32, void*);

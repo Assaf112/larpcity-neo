@@ -754,7 +754,7 @@ if(WIN32)
   # Keyboard key caps for the title's button prompts (LARP_PROMPTS): the style's choice and the hook's placing.
   target_sources(larp PRIVATE apps/larp/prompts.cpp apps/larp/prompts_style.cpp)
   # What `larp run` reads and decides before the title's image is touched (run.rs, main.rs).
-  target_sources(larp PRIVATE apps/larp/start.cpp)
+  target_sources(larp PRIVATE apps/larp/start.cpp apps/larp/start_win.cpp)
   # `larp nv-profile` (nvprofile.rs).
   target_sources(larp PRIVATE apps/larp/nvprofile.cpp)
   # `larp zip-logs` (ziplogs.rs).
@@ -1075,7 +1075,8 @@ if(LARP_TESTS)
     apps/larp/mips.cpp apps/larp/subrender.cpp apps/larp/subrender_thunks.asm apps/larp/heap_events.cpp)
   # The prompt style's choice and the keys the key caps show.
   target_sources(larp_unit PRIVATE tests/unit/apps/prompts_test.cpp apps/larp/prompts_style.cpp)
-  target_sources(larp_unit PRIVATE tests/unit/apps/start_test.cpp apps/larp/start.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/apps/start_test.cpp tests/unit/apps/start_win_test.cpp
+    apps/larp/start.cpp apps/larp/start_win.cpp)
   # Regressions taken from pull requests of the public repository (larpcity-neo#7, #9, #10), a file each.
   target_sources(larp_unit PRIVATE tests/unit/hle/script_press_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/hle/async_pending_test.cpp)

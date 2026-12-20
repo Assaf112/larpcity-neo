@@ -290,24 +290,28 @@ TEST(config_ignores_relative_environment_defaults) {
   // Linux roots: XDG_CACHE_HOME and XDG_DATA_HOME, else ~/.cache and
   // ~/.local/share; a relative base is no base (the XDG rule).
   const SavedPath xdg_cache(L"XDG_CACHE_HOME"), xdg_data(L"XDG_DATA_HOME"), home(L"HOME");
-  REQUIRE(_wputenv_s(L"XDG_CACHE_HOME", L"/xdg") == 0);
-  REQUIRE(_wputenv_s(L"XDG_DATA_HOME", L"/xdg-data") == 0);
-  REQUIRE(_wputenv_s(L"HOME", L"/home") == 0);
+  // Set first, asserted after: the environment is the process's, so what changes it is not to hang on an assertion.
+  bool set = _wputenv_s(L"XDG_CACHE_HOME", L"/xdg") == 0;
+  set = _wputenv_s(L"XDG_DATA_HOME", L"/xdg-data") == 0 && set;
+  set = _wputenv_s(L"HOME", L"/home") == 0 && set;
+  REQUIRE(set);
   {
     const auto config = Config::load();
     REQUIRE(config.has_value());
     CHECK(config->cache_dir == Path("/xdg") / "larp-neo" / "cache");
     CHECK(config->data_dir == Path("/xdg-data") / "larp-neo" / "data");
   }
-  REQUIRE(_wputenv_s(L"XDG_CACHE_HOME", L"relative") == 0);
-  REQUIRE(_wputenv_s(L"XDG_DATA_HOME", L"relative") == 0);
+  set = _wputenv_s(L"XDG_CACHE_HOME", L"relative") == 0;
+  set = _wputenv_s(L"XDG_DATA_HOME", L"relative") == 0 && set;
+  REQUIRE(set);
   {
     const auto config = Config::load();
     REQUIRE(config.has_value());
     CHECK(config->cache_dir == Path("/home") / ".cache" / "larp-neo" / "cache");
     CHECK(config->data_dir == Path("/home") / ".local" / "share" / "larp-neo" / "data");
   }
-  REQUIRE(_wputenv_s(L"HOME", L"relative") == 0);
+  set = _wputenv_s(L"HOME", L"relative") == 0;
+  REQUIRE(set);
 #else
 #error "larpcity builds on Windows and Linux only"
 #endif

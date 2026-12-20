@@ -209,6 +209,7 @@ std::array<u8, 32> translation_settings() {
     hash.str("NVIDIA_WAVE32_SDK_LAYOUT");
   if (options.heap_first_lane) hash.str("AMD_PIXEL_FIRST_LANE");
   if (options.rdna2_heap_fix) hash.str("AMD_RDNA2_DIVERGENT_COMPUTE");
+  if (options.coherent_views) hash.str("AMD_COHERENT_COMPUTE_VIEWS");
   if (options.native_f16) {
     hash.pod(static_cast<u8>(options.supports_f16));
   }
@@ -640,7 +641,7 @@ bool affects_blobs(std::string_view key) {
   // translation_settings hashes the resolved values, including adapter defaults.
   // Spelling the effective value explicitly must not invalidate the same warmup.
   if (upper == "LARP_COMMITTED_GUARD" || upper == "LARP_JOIN_EDGES" || upper == "LARP_HEAP_FIRST_LANE" ||
-      upper == "LARP_HEAP_NONUNIFORM")
+      upper == "LARP_HEAP_NONUNIFORM" || upper == "LARP_COHERENT_VIEWS")
     return false;
   if (neo_runtime_only(upper)) return false;
   return !std::ranges::any_of(kRuntimeOnlyPrefixes, [&](std::string_view prefix) { return upper.starts_with(prefix); });

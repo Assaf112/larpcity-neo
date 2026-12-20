@@ -8,7 +8,7 @@
 extern "C" {
 // In: r11 = the function's Entry; everything else as the function's caller left it. The thunk is title code
 // (Win64): it reads the two words below and calls the four larp_replay_* helpers.
-void larp_replay_thunk();
+void LARP_TITLE_ABI larp_replay_thunk();
 
 // Where the thread's TLS array holds the title's block (the index by 8), and the offset in the block of the flag
 // byte. Read by the thunk.

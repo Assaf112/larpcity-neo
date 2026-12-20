@@ -14,10 +14,10 @@ extern "C" {
 std::atomic<larp::uptr> larp_replay_tls_slot{0};
 std::atomic<larp::uptr> larp_replay_flag_at{0};
 
-larp::u32 larp_replay_begin(const void* entry);
-void larp_replay_pass(const void* entry, larp::u32 left);
-void larp_replay_restore(const void* entry);
-void larp_replay_end(const void* entry);
+larp::u32 LARP_TITLE_ABI larp_replay_begin(const void* entry);
+void LARP_TITLE_ABI larp_replay_pass(const void* entry, larp::u32 left);
+void LARP_TITLE_ABI larp_replay_restore(const void* entry);
+void LARP_TITLE_ABI larp_replay_end(const void* entry);
 }
 
 static_assert(sizeof(std::atomic<larp::uptr>) == sizeof(larp::uptr), "the thunk reads these as plain words");
@@ -210,7 +210,7 @@ usize replayed() noexcept { return g_replayed.load(std::memory_order_relaxed); }
 
 // Called by the thunk with the flag 0, before the function's first run: how
 // many more runs follow it.
-extern "C" larp::u32 larp_replay_begin(const void* entry) {
+extern "C" larp::u32 LARP_TITLE_ABI larp_replay_begin(const void* entry) {
   using namespace larp::replay;
   // An entry of `replay_install`, never freed.
   if (static_cast<const detail::Entry*>(entry)->dirty != 0) {
@@ -226,7 +226,7 @@ extern "C" larp::u32 larp_replay_begin(const void* entry) {
 
 // Before each added run (`left` of them still to make, this one counted):
 // the thread's bytes say it records for that slot.
-extern "C" void larp_replay_pass(const void*, larp::u32 left) {
+extern "C" void LARP_TITLE_ABI larp_replay_pass(const void*, larp::u32 left) {
   using namespace larp::replay;
   const std::optional<larp::usize> taken = detail::replay_slot(left);
   if (!taken) return;
@@ -247,7 +247,7 @@ extern "C" void larp_replay_pass(const void*, larp::u32 left) {
 // After the added runs, before the function runs as the title called it
 // (last, so what it leaves in the calling thread's own state is what the
 // title left there): the thread's two bytes as they were.
-extern "C" void larp_replay_restore(const void*) {
+extern "C" void LARP_TITLE_ABI larp_replay_restore(const void*) {
   using namespace larp::replay;
   const bool faked = t_faked;
   t_faked = false;
@@ -258,7 +258,7 @@ extern "C" void larp_replay_restore(const void*) {
   *reinterpret_cast<larp::u8*>(title_block + larp_replay_flag_at.load(std::memory_order_relaxed)) = 0;
 }
 
-extern "C" void larp_replay_end(const void* entry) {
+extern "C" void LARP_TITLE_ABI larp_replay_end(const void* entry) {
   using namespace larp::replay;
   // An entry of `replay_install`, never freed.
   const larp::u32 dirty = static_cast<const detail::Entry*>(entry)->dirty;

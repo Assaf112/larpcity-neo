@@ -10,9 +10,9 @@
 #include "larp/core/base.h"
 
 extern "C" {
-void larp_after_thunk();
-larp::uptr larp_after_enter(larp::uptr site, larp::uptr back, larp::uptr first);
-larp::uptr larp_after_leave();
+void LARP_TITLE_ABI larp_after_thunk();
+larp::uptr LARP_TITLE_ABI larp_after_enter(larp::uptr site, larp::uptr back, larp::uptr first);
+larp::uptr LARP_TITLE_ABI larp_after_leave();
 }
 
 namespace larp::after {
@@ -23,7 +23,7 @@ namespace {
 // call's rcx and the site's cookie).
 struct Site {
   uptr callee;
-  void (*after)(uptr, uptr);
+  void LARP_TITLE_ABI (*after)(uptr, uptr);
   uptr cookie;
 };
 
@@ -47,7 +47,8 @@ thread_local std::vector<Call> t_under_way;
 
 }  // namespace
 
-detour::Res<> call_after(uptr target, std::span<const u8, 5> old, void (*after)(uptr, uptr), uptr cookie) noexcept {
+detour::Res<> call_after(uptr target, std::span<const u8, 5> old, void LARP_TITLE_ABI (*after)(uptr, uptr),
+                         uptr cookie) noexcept {
   i32 rel = 0;
   std::memcpy(&rel, old.data() + 1, 4);
   const uptr callee = target + 5 + static_cast<uptr>(static_cast<i64>(rel));
@@ -77,7 +78,7 @@ detour::Res<> call_after(uptr target, std::span<const u8, 5> old, void (*after)(
 }  // namespace larp::after
 
 // Called by the thunk: notes the call, returns the function to jump to.
-extern "C" larp::uptr larp_after_enter(larp::uptr site, larp::uptr back, larp::uptr first) {
+extern "C" larp::uptr LARP_TITLE_ABI larp_after_enter(larp::uptr site, larp::uptr back, larp::uptr first) {
   using namespace larp::after;
   t_under_way.push_back(Call{site, back, first});
   Sites& s = sites();
@@ -87,7 +88,7 @@ extern "C" larp::uptr larp_after_enter(larp::uptr site, larp::uptr back, larp::u
 
 // Called by the thunk when the function returned: runs what was asked for,
 // returns the address to go back to.
-extern "C" larp::uptr larp_after_leave() {
+extern "C" larp::uptr LARP_TITLE_ABI larp_after_leave() {
   using namespace larp::after;
   if (t_under_way.empty()) larp::fatal_message(0, "a call that was entered");
   const Call call = t_under_way.back();

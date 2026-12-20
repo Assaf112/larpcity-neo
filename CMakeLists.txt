@@ -866,6 +866,7 @@ if(LARP_TESTS)
     tests/unit/loader/crash_test.cpp
     tests/unit/loader/crash_report_test.cpp
     tests/unit/loader/loader_test.cpp
+    tests/unit/loader/callhook_test.cpp
     tests/unit/pipeline/cache_test.cpp
     tests/unit/hle/hle1_test.cpp
     tests/unit/hle/hle2_test.cpp

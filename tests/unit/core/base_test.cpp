@@ -46,3 +46,22 @@ TEST(base_align) {
   CHECK(align_up(4096, 4096) == 4096);
   CHECK(is_pow2(64) && !is_pow2(0) && !is_pow2(96));
 }
+
+namespace {
+
+// More arguments than registers, floating point among them: the two conventions differ in each.
+u64 LARP_TITLE_ABI title_side(u64 a, double b, u64 c, u64 d, u64 e, u64 f) {
+  return a + 10 * static_cast<u64>(b) + 100 * c + 1000 * d + 10'000 * e + 100'000 * f;
+}
+
+}  // namespace
+
+TEST(base_title_abi) {
+  // Called through its pointer type, as the title's code is.
+  u64 (LARP_TITLE_ABI* volatile call)(u64, double, u64, u64, u64, u64) = &title_side;
+  CHECK(call(1, 2.0, 3, 4, 5, 6) == 654'321);
+#if defined(__linux__)
+  // Two types there, so that neither is taken for the other.
+  static_assert(!std::is_same_v<void LARP_TITLE_ABI(int), void(int)>);
+#endif
+}

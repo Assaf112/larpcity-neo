@@ -1,8 +1,17 @@
-// The system check's decisions and texts (syscheck.h); what asks Windows is syscheck_win.cpp.
+// The system check's decisions, texts and run (syscheck.h); what asks Windows is syscheck_win.cpp.
 #include "syscheck.h"
 
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <iterator>
+#include <utility>
+
+#include "larp/core/log.h"
+#include "larp/hle/settings.h"
+#include "syscheck_platform.h"
 
 namespace larp::app::syscheck {
 
@@ -419,6 +428,76 @@ std::string file_text(const Profile& pc, const Current& now, const Advice& advic
     for (const std::string& note : advice.notes) text += std::format("- {}.\r\n", note);
   }
   return text;
+}
+
+namespace platform {
+
+std::string trimmed(std::string v) {
+  while (!v.empty() && (v.back() == ' ' || v.back() == '\0')) v.pop_back();
+  usize from = 0;
+  while (from < v.size() && v[from] == ' ') ++from;
+  return v.substr(from);
+}
+
+}  // namespace platform
+
+Current current_run(bool series_s) {
+  Current now;
+  now.mode = gfxmode::current();
+  now.mode_chosen = gfxmode::chosen_by_player();
+#if defined(LARP_FLAVOR_AMD) || defined(LARP_CPP_AMD)
+  now.amd_flavor = true;
+#endif
+  now.series_s = series_s;
+  if (const auto off = platform::env_text("LARP_NO_ADVISOR")) now.advisor_off = platform::trimmed(*off) == "1";
+  now.preload_threads = platform::env_text("LARP_PRELOAD_THREADS");
+  for (const std::string_view key : {"resolution", "frame_rate", "upscaler", "upscaler_mode", "frame_generation",
+                                     "texture_detail", "rt_dynamic_shadows", "bvh_quality"}) {
+    if (std::optional<std::string> value = hle::settings::running_text(key))
+      now.settings.emplace(std::string(key), std::move(*value));
+  }
+  return now;
+}
+
+Report check(const Path& game_dir, const Current& now) {
+  Report report;
+  const auto began = std::chrono::steady_clock::now();
+  report.pc = probe(game_dir);
+  const auto ended = std::chrono::steady_clock::now();
+  report.probe_ms = std::chrono::duration<double, std::milli>(ended - began).count();
+  report.now = now;
+  report.advice = recommend(report.pc, now);
+  return report;
+}
+
+Vendor run(const Path& title_exe, bool series_s) {
+  const Report report =
+      check(title_exe.has_parent_path() ? title_exe.parent_path() : Path("."), current_run(series_s));
+  const Profile& pc = report.pc;
+  const Current& now = report.now;
+  const Advice& advice = report.advice;
+  const double ms = report.probe_ms;
+  for (const std::string& line : block(pc, now, advice)) std::printf("%s\n", line.c_str());
+  std::fflush(stdout);
+  for (const std::string& line : advisor_lines(pc, now, advice)) std::fprintf(stderr, "%s\n", line.c_str());
+  std::fflush(stderr);
+
+  std::string written = "not written (no options.ini above the program's folder)";
+  if (const std::optional<Path> folder = platform::options_folder()) {
+    const Path file = *folder / "recommended-settings.txt";
+    const std::string text = file_text(pc, now, advice);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.flush();
+    written = out ? "written" : "could not be written";
+  }
+  log_text(Level::Info, "larp::run",
+           std::format("system check: {:.1f} ms; recommended graphics_mode {} ({}), {} thing(s) to change, {} note(s); "
+                       "recommended-settings.txt {}",
+                       ms, gfxmode::name(advice.mode),
+                       advice.mode_why.empty() ? "nothing asks for another" : advice.mode_why, advice.items.size(),
+                       advice.notes.size(), written));
+  return pc.confirmed_vendor();
 }
 
 }  // namespace larp::app::syscheck

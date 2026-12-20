@@ -8,6 +8,7 @@
 #include "check.h"
 #include "../../../apps/larp/start.h"
 #include "../../../apps/larp/syscheck.h"
+#include "../../../apps/larp/syscheck_platform.h"
 
 using namespace larp;
 namespace syscheck = larp::app::syscheck;
@@ -423,4 +424,13 @@ TEST(syscheck_asks_this_pc_quickly_and_without_failing) {
   CHECK(report.pc.card == pc.card && report.pc.vram_mb == pc.vram_mb && report.now.mode == Mode::Lowest);
   CHECK(report.advice.mode == syscheck::recommend(report.pc, chosen).mode);
   CHECK(item_of(report.advice, "graphics_mode") == nullptr && report.probe_ms >= 0.0);
+}
+
+TEST(syscheck_trimmed_takes_spaces_at_both_ends_and_nuls_at_the_end) {
+  using syscheck::platform::trimmed;
+  CHECK(trimmed("").empty() && trimmed("   ").empty());
+  CHECK(trimmed("  a") == "a" && trimmed("a  ") == "a" && trimmed(" a b ") == "a b");
+  // The registry's strings can end in NULs, with spaces before them.
+  CHECK(trimmed(std::string("a \0\0", 4)) == "a");
+  CHECK(trimmed(std::string("\0a", 2)) == std::string("\0a", 2));
 }

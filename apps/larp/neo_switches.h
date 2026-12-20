@@ -74,6 +74,9 @@ struct Machine {
   u64 commit_headroom_gib = 0;
 };
 
+// This PC's (neo_switches_win.cpp).
+[[nodiscard]] Machine this_machine();
+
 // The released layer's variables the Neo switches set, as (variable, value), and a note for each decision
 // (also for one not taken). `env` gives a variable's value, none if unset.
 using Env = std::function<std::optional<std::string>(std::string_view)>;

@@ -1,4 +1,4 @@
-// The system check's questions to Windows and its run (syscheck.h). Every probe is a few calls with no
+// The system check's questions to Windows (syscheck.h). Every probe is a few calls with no
 // device made and no network; one that fails leaves its field unknown.
 #include <windows.h>
 
@@ -13,18 +13,16 @@
 
 #include <algorithm>
 #include <bit>
-#include <cstdio>
 #include <cstdlib>
 #include <format>
-#include <fstream>
 #include <memory>
 #include <new>
+#include <string>
 #include <system_error>
 
-#include "larp/core/log.h"
-#include "larp/hle/settings.h"
 #include "start.h"
 #include "syscheck.h"
+#include "syscheck_platform.h"
 
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -45,13 +43,6 @@ std::string utf8(std::wstring_view w) {
   std::string out(static_cast<usize>(n), '\0');
   WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
   return out;
-}
-
-std::string trimmed(std::string v) {
-  while (!v.empty() && (v.back() == ' ' || v.back() == '\0')) v.pop_back();
-  usize from = 0;
-  while (from < v.size() && v[from] == ' ') ++from;
-  return v.substr(from);
 }
 
 std::optional<u32> reg_dword(HKEY root, const wchar_t* key, const wchar_t* value) {
@@ -177,7 +168,7 @@ u32 rated_mhz() {
 
 void probe_processor(Profile& pc) {
   const wchar_t* const key = L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
-  pc.cpu = trimmed(utf8(reg_text(HKEY_LOCAL_MACHINE, key, L"ProcessorNameString")));
+  pc.cpu = platform::trimmed(utf8(reg_text(HKEY_LOCAL_MACHINE, key, L"ProcessorNameString")));
   pc.mhz = reg_dword(HKEY_LOCAL_MACHINE, key, L"~MHz");
   pc.set_rated_mhz(rated_mhz());
   DWORD size = 0;
@@ -286,8 +277,23 @@ void probe_windows(Profile& pc) {
   if (GetSystemPowerStatus(&power) != 0 && power.ACLineStatus <= 1) pc.on_battery = power.ACLineStatus == 0;
 }
 
-std::optional<std::string> env_text(const wchar_t* var) {
-  const wchar_t* const value = _wgetenv(var);
+}  // namespace
+
+Profile probe(const Path& game_dir) {
+  Profile pc;
+  probe_card(pc);
+  probe_processor(pc);
+  probe_memory(pc);
+  pc.game_on_hdd = drive_seeks(game_dir);
+  probe_display(pc);
+  probe_windows(pc);
+  return pc;
+}
+
+namespace platform {
+
+std::optional<std::string> env_text(std::string_view var) {
+  const wchar_t* const value = _wgetenv(std::wstring(var.begin(), var.end()).c_str());
   if (value == nullptr) return std::nullopt;
   return utf8(value);
 }
@@ -303,81 +309,6 @@ std::optional<Path> options_folder() {
   return folder;
 }
 
-}  // namespace
-
-Profile probe(const Path& game_dir) {
-  Profile pc;
-  probe_card(pc);
-  probe_processor(pc);
-  probe_memory(pc);
-  pc.game_on_hdd = drive_seeks(game_dir);
-  probe_display(pc);
-  probe_windows(pc);
-  return pc;
-}
-
-Current current_run(bool series_s) {
-  Current now;
-  now.mode = gfxmode::current();
-  now.mode_chosen = gfxmode::chosen_by_player();
-#if defined(LARP_FLAVOR_AMD) || defined(LARP_CPP_AMD)
-  now.amd_flavor = true;
-#endif
-  now.series_s = series_s;
-  if (const auto off = env_text(L"LARP_NO_ADVISOR")) now.advisor_off = trimmed(*off) == "1";
-  now.preload_threads = env_text(L"LARP_PRELOAD_THREADS");
-  for (const std::string_view key : {"resolution", "frame_rate", "upscaler", "upscaler_mode", "frame_generation",
-                                     "texture_detail", "rt_dynamic_shadows", "bvh_quality"}) {
-    if (std::optional<std::string> value = hle::settings::running_text(key))
-      now.settings.emplace(std::string(key), std::move(*value));
-  }
-  return now;
-}
-
-Report check(const Path& game_dir, const Current& now) {
-  Report report;
-  LARGE_INTEGER frequency{};
-  LARGE_INTEGER began{};
-  LARGE_INTEGER ended{};
-  QueryPerformanceFrequency(&frequency);
-  QueryPerformanceCounter(&began);
-  report.pc = probe(game_dir);
-  QueryPerformanceCounter(&ended);
-  const double ticks = static_cast<double>(ended.QuadPart - began.QuadPart);
-  report.probe_ms = frequency.QuadPart > 0 ? ticks * 1000.0 / static_cast<double>(frequency.QuadPart) : 0.0;
-  report.now = now;
-  report.advice = recommend(report.pc, now);
-  return report;
-}
-
-Vendor run(const Path& title_exe, bool series_s) {
-  const Report report =
-      check(title_exe.has_parent_path() ? title_exe.parent_path() : Path("."), current_run(series_s));
-  const Profile& pc = report.pc;
-  const Current& now = report.now;
-  const Advice& advice = report.advice;
-  const double ms = report.probe_ms;
-  for (const std::string& line : block(pc, now, advice)) std::printf("%s\n", line.c_str());
-  std::fflush(stdout);
-  for (const std::string& line : advisor_lines(pc, now, advice)) std::fprintf(stderr, "%s\n", line.c_str());
-  std::fflush(stderr);
-
-  std::string written = "not written (no options.ini above the program's folder)";
-  if (const std::optional<Path> folder = options_folder()) {
-    const Path file = *folder / "recommended-settings.txt";
-    const std::string text = file_text(pc, now, advice);
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    out.flush();
-    written = out ? "written" : "could not be written";
-  }
-  log_text(Level::Info, "larp::run",
-           std::format("system check: {:.1f} ms; recommended graphics_mode {} ({}), {} thing(s) to change, {} note(s); "
-                       "recommended-settings.txt {}",
-                       ms, gfxmode::name(advice.mode),
-                       advice.mode_why.empty() ? "nothing asks for another" : advice.mode_why, advice.items.size(),
-                       advice.notes.size(), written));
-  return pc.confirmed_vendor();
-}
+}  // namespace platform
 
 }  // namespace larp::app::syscheck

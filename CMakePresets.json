@@ -12,17 +12,29 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "LARP_RUST_GPU": "OFF" } },
     { "name": "mingw-gcc-release", "generator": "Ninja", "binaryDir": "${sourceDir}/../larpcity-neo-build/mingw-gcc-release",
       "toolchainFile": "${sourceDir}/cmake/Toolchain-mingw-gcc.cmake",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "LARP_RUST_GPU": "OFF" } }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "LARP_RUST_GPU": "OFF" } },
+    { "name": "linux-gcc-debug", "generator": "Ninja", "binaryDir": "${sourceDir}/../larpcity-neo-build/linux-gcc-debug",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++",
+                        "CMAKE_CXX_SCAN_FOR_MODULES": "OFF" } },
+    { "name": "linux-gcc-release", "generator": "Ninja", "binaryDir": "${sourceDir}/../larpcity-neo-build/linux-gcc-release",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++",
+                        "CMAKE_CXX_SCAN_FOR_MODULES": "OFF" } }
   ],
   "buildPresets": [
     { "name": "msvc-debug", "configurePreset": "msvc-debug" },
     { "name": "msvc-release", "configurePreset": "msvc-release" },
     { "name": "mingw-gcc-debug", "configurePreset": "mingw-gcc-debug" },
-    { "name": "mingw-gcc-release", "configurePreset": "mingw-gcc-release" }
+    { "name": "mingw-gcc-release", "configurePreset": "mingw-gcc-release" },
+    { "name": "linux-gcc-debug", "configurePreset": "linux-gcc-debug" },
+    { "name": "linux-gcc-release", "configurePreset": "linux-gcc-release" }
   ],
   "testPresets": [
     { "name": "msvc-debug", "configurePreset": "msvc-debug", "output": { "outputOnFailure": true } },
     { "name": "msvc-release", "configurePreset": "msvc-release", "output": { "outputOnFailure": true } },
-    { "name": "mingw-gcc-debug", "configurePreset": "mingw-gcc-debug", "output": { "outputOnFailure": true } }
+    { "name": "mingw-gcc-debug", "configurePreset": "mingw-gcc-debug", "output": { "outputOnFailure": true } },
+    { "name": "linux-gcc-debug", "configurePreset": "linux-gcc-debug", "output": { "outputOnFailure": true } },
+    { "name": "linux-gcc-release", "configurePreset": "linux-gcc-release", "output": { "outputOnFailure": true } }
   ]
 }

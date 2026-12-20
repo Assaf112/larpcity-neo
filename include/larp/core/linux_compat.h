@@ -20,7 +20,7 @@
 #define _ReturnAddress() __builtin_return_address(0)
 #endif
 
-namespace larp::posix_compat {
+namespace larp::linux_compat {
 // UTF-8 to wchar_t (UTF-32 here) and back, for the environment (whose bytes are UTF-8 on Linux).
 inline std::wstring widen(const char* s) {
   std::wstring out;
@@ -56,14 +56,14 @@ inline std::string narrow(const wchar_t* s) {
   }
   return out;
 }
-}  // namespace larp::posix_compat
+}  // namespace larp::linux_compat
 
 // MSVC: the variable as wide text, or null. The pointer is the calling thread's, good until its next call.
 inline wchar_t* _wgetenv(const wchar_t* name) {
-  const char* v = std::getenv(larp::posix_compat::narrow(name).c_str());
+  const char* v = std::getenv(larp::linux_compat::narrow(name).c_str());
   if (!v) return nullptr;
   static thread_local std::wstring value;
-  value = larp::posix_compat::widen(v);
+  value = larp::linux_compat::widen(v);
   return value.data();
 }
 
@@ -73,14 +73,14 @@ inline int _putenv_s(const char* name, const char* value) {
   return (value == nullptr || *value == '\0' ? ::unsetenv(name) : ::setenv(name, value, 1)) == 0 ? 0 : errno;
 }
 inline int _wputenv_s(const wchar_t* name, const wchar_t* value) {
-  const std::string n = larp::posix_compat::narrow(name);
-  return (*value ? ::setenv(n.c_str(), larp::posix_compat::narrow(value).c_str(), 1) : ::unsetenv(n.c_str())) == 0
+  const std::string n = larp::linux_compat::narrow(name);
+  return (*value ? ::setenv(n.c_str(), larp::linux_compat::narrow(value).c_str(), 1) : ::unsetenv(n.c_str())) == 0
              ? 0
              : errno;
 }
 // _wputenv_s(name, path.c_str()): the path is already narrow (UTF-8) here.
 inline int _wputenv_s(const wchar_t* name, const char* value) {
-  const std::string n = larp::posix_compat::narrow(name);
+  const std::string n = larp::linux_compat::narrow(name);
   return (*value ? ::setenv(n.c_str(), value, 1) : ::unsetenv(n.c_str())) == 0 ? 0 : errno;
 }
 

@@ -1,4 +1,4 @@
-// larp core's operating-system layer on POSIX (Linux): platform_win.cpp's
+// larp core's operating-system layer on Linux: platform_win.cpp's
 // counterpart for the pure libraries and their tests (design §10.2 file 6:
 // "Unit on both operating systems"). It keeps Windows' rules where callers
 // rely on them: reservations on 64 KiB boundaries, a release by base alone,
@@ -12,7 +12,7 @@
 // away again. The fallback costs a signal and an mprotect per page and frame: the title ran at 3-7 fps with it.
 
 #if !defined(__linux__)
-#error "platform_posix.cpp is the Linux implementation (CMakeLists.txt builds it on Linux only)"
+#error "platform_linux.cpp is the Linux implementation (CMakeLists.txt builds it on Linux only)"
 #endif
 
 #include <fcntl.h>

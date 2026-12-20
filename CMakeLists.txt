@@ -9,7 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(LARP_TESTS "Build unit tests" ON)
 option(LARP_TRACY "Build with the Tracy profiler client (zones in include/larp/core/prof.h)" OFF)
 
-# Windows (MSVC, or MinGW-w64 GCC as a cross-build) and Linux. src/core/platform_posix.cpp and the Linux build
+# Windows (MSVC, or MinGW-w64 GCC as a cross-build) and Linux. src/core/platform_linux.cpp and the Linux build
 # (cmake/LinuxTests.cmake) use Linux's own interfaces (userfaultfd, PAGEMAP_SCAN, futex), so another Unix
 # (macOS, the BSDs) stops here rather than failing later on a Linux header.
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -138,7 +138,7 @@ if(MINGW)
   include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/include/mingw)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # The MSVC CRT calls the shared sources make on a path.
-  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${PROJECT_SOURCE_DIR}/include/larp/core/posix_compat.h>")
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${PROJECT_SOURCE_DIR}/include/larp/core/linux_compat.h>")
 endif()
 
 include(cmake/LarpTarget.cmake)
@@ -156,7 +156,7 @@ larp_library(larp_core
   src/core/config.cpp
   src/core/i18n.cpp
   $<$<PLATFORM_ID:Windows>:src/core/platform_win.cpp>
-  $<$<PLATFORM_ID:Linux>:src/core/platform_posix.cpp>)
+  $<$<PLATFORM_ID:Linux>:src/core/platform_linux.cpp>)
 if(LARP_TRACY)
   # Every library, test and tool links larp_core, so the client's headers and compile definitions reach every target
   # that includes include/larp/core/prof.h.

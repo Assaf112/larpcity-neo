@@ -63,19 +63,26 @@ struct HoldsW final : Source {
   }
 };
 
-}  // namespace
-
-// The script's keys come on top of the host's, each once, and leave the host's alone when they come up.
-TEST(input_script_keys_are_held_on_top_of_the_hosts) {
+// The keys held with HoldsW as the host and `text` as the script.
+std::vector<u8> held_with(const char* text) {
   std::wstring saved;
   if (const wchar_t* const v = _wgetenv(L"LARP_INPUT_SCRIPT")) saved = v;
   const std::filesystem::path file = check::temp_dir() / "keys.txt";
-  std::ofstream(file, std::ios::binary) << "0s key-down W\n0s key-down A\n0s key-down B\n0s key-up B\n0s key-up W\n";
+  std::ofstream(file, std::ios::binary) << text;
   _wputenv_s(L"LARP_INPUT_SCRIPT", file.wstring().c_str());
   const std::unique_ptr<Source> source = script::wrap(std::make_unique<HoldsW>());
   _wputenv_s(L"LARP_INPUT_SCRIPT", saved.c_str());
   (void)source->pad(0);
   std::vector<u8> held;
   for (const KeyState& k : source->keys()) held.push_back(k.virtual_key);
-  CHECK(held == (std::vector<u8>{'W', 'A'}));
+  return held;
+}
+
+}  // namespace
+
+// The script's keys come on top of the host's, each once, and leave the host's alone when they come up.
+TEST(input_script_keys_are_held_on_top_of_the_hosts) {
+  CHECK(held_with("0s key-down W\n0s key-down A\n0s key-down B\n0s key-up B\n0s key-up W\n") ==
+        (std::vector<u8>{'W', 'A'}));
+  CHECK(held_with("0s key-down W\n0s key-down A\n") == (std::vector<u8>{'W', 'A'}));  // W by both: once
 }

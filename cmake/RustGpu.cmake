@@ -97,10 +97,12 @@ endif()
 # Neo's performance switches (apps/larp/neo_switches.h): the switch file beside the program and what the
 # start sets of the released layer's variables. In the program whatever its GPU layer, and in the unit tests.
 if(TARGET larp)
-  target_sources(larp PRIVATE apps/larp/neo_switches.cpp)
+  target_sources(larp PRIVATE apps/larp/neo_switches.cpp apps/larp/neo_switches_win.cpp)
 endif()
 if(TARGET larp_unit)
-  target_sources(larp_unit PRIVATE tests/unit/apps/neo_switches_test.cpp apps/larp/neo_switches.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/apps/neo_switches_test.cpp
+    tests/unit/apps/neo_switches_win_test.cpp
+    apps/larp/neo_switches.cpp apps/larp/neo_switches_win.cpp)
 endif()
 
 # The graphics mode and the system check of the start (apps/larp/graphics_mode.h, syscheck.h,

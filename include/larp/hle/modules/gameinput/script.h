@@ -1,5 +1,5 @@
-// Scripted gamepad input, `LARP_INPUT_SCRIPT=<path>`: timed steps that press
-// host pad slot 0's buttons, sticks and triggers, for runs nobody plays
+// Scripted input, `LARP_INPUT_SCRIPT=<path>`: timed steps that press host pad
+// slot 0's buttons, sticks and triggers, and keys, for runs nobody plays
 // (port of larp-hle modules/gameinput/script.rs). Slot 0 is then always
 // connected: the script's state on top of the host pad there (buttons added,
 // a stick or trigger the script sets taking its value), or the script's
@@ -15,6 +15,10 @@
 //           stick <l|r> <x> <y>     -1 to 1, up positive; held until the
 //                                   next; 0 0 hands it back to the host
 //           trigger <l|r> <v>       0 to 1; 0 hands it back to the host
+//           key-down <key> | key-up <key>
+//
+// Keys: a letter or digit, or a virtual key's number as 0x<hex>. They are held
+// on top of the host's, and need no focus.
 //
 // Buttons: A, B, X, Y, MENU, VIEW, UP, DOWN, LEFT, RIGHT, LEFT_SHOULDER,
 // RIGHT_SHOULDER, LEFT_STICK, RIGHT_STICK (any case). Each step happens
@@ -49,9 +53,9 @@ struct When {
 
 /// What a step does.
 struct What {
-  enum class Kind : u8 { Press, Down, Up, Stick, Trigger };
+  enum class Kind : u8 { Press, Down, Up, Stick, Trigger, KeyDown, KeyUp };
   Kind kind = Kind::Down;
-  u32 button = 0;     // Press, Down, Up
+  u32 button = 0;     // Press, Down, Up; KeyDown, KeyUp: the virtual key
   Duration held{};    // Press
   usize side = 0;     // Stick, Trigger: left (0) or right (1)
   float x = 0.0f;     // Stick; Trigger's value
@@ -64,6 +68,9 @@ struct What {
     return What{Kind::Stick, 0, Duration{}, s, x, y};
   }
   static constexpr What trigger(usize s, float v) noexcept { return What{Kind::Trigger, 0, Duration{}, s, v, 0.0f}; }
+  static constexpr What key(Kind kind, u32 virtual_key) noexcept {
+    return What{kind, virtual_key, Duration{}, 0, 0.0f, 0.0f};
+  }
   friend constexpr bool operator==(const What&, const What&) = default;
 };
 
@@ -95,6 +102,8 @@ struct Script {
   std::vector<std::pair<Instant, u32>> releases;
   std::array<std::optional<std::pair<float, float>>, 2> sticks{};
   std::array<std::optional<float>, 2> triggers{};
+  /// Virtual keys held, in the order they went down.
+  std::vector<u8> keys;
 
   /// Brings the script up to `now` (`frame`: frames begun): releases first,
   /// so a press made in this poll is seen down by at least one reading.

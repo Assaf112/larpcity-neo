@@ -302,7 +302,7 @@ TEST(hle6a_script_bad_lines) {
     const auto r = sc::parse(text);
     return !r.has_value() && r.error().line == line && r.error().what == what;
   };
-  CHECK(bad("0s down A\n1s jump A\n", 2, "not a step (press, down, up, stick, trigger)"));
+  CHECK(bad("0s down A\n1s jump A\n", 2, "not a step (press, down, up, stick, trigger, key-down, key-up)"));
   CHECK(bad("soon down A\n", 1, "`soon` is no time (`<seconds>s` or `f<frame>`)"));
   CHECK(bad("fx down A\n", 1, "bad frame `fx`"));
   CHECK(bad("-1s down A\n", 1, "bad time `-1s`"));
@@ -311,7 +311,7 @@ TEST(hle6a_script_bad_lines) {
   CHECK(bad("1s stick m 0 0\n", 1, "`m` is neither l nor r"));
   CHECK(bad("1s stick l 2 0\n", 1, "`2` is not a number from -1 to 1"));
   CHECK(bad("\n\n1s trigger l -0.5\n", 3, "`-0.5` is not a number from 0 to 1"));
-  CHECK(bad("1s press\n", 1, "not a step (press, down, up, stick, trigger)"));
+  CHECK(bad("1s press\n", 1, "not a step (press, down, up, stick, trigger, key-down, key-up)"));
 }
 
 TEST(hle6a_script_steps) {

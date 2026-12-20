@@ -429,6 +429,97 @@ TEST(gpu_shader_cache_is_in_front_of_the_translator) {
   CHECK(!sc::host_shader(container(0x0300'0000)).has_value() && g_translations == 8);
 }
 
+TEST(gpu_shader_cache_pack_preserves_loose_entries_and_recovers_damage) {
+  const Path root = check::temp_dir() / "larp-unit-shader-pack";
+  const Path pack = root / "translated" / "pso.pack";
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+  REQUIRE(!ec);
+  struct Cleanup {
+    const Path& root;
+    sc::TranslatorHooks hooks = sc::translator_hooks();
+    u32 translations = g_translations.load();
+    bool wave = g_wave32.load();
+    ~Cleanup() {
+      sc::detail::reset();
+      sc::set_translator_hooks(hooks);
+      g_translations = translations;
+      g_wave32 = wave;
+      std::error_code error;
+      std::filesystem::remove_all(root, error);
+      CHECK(!error);
+    }
+  } cleanup{root};
+  sc::detail::reset();
+  sc::set_translator_hooks(whole_translator());
+  g_wave32 = false;
+  g_translations = 0;
+  const auto legacy = container(0x201), fresh = container(0x202);
+  sc::detail::open_cache(root, false);
+  const bool loose = static_cast<bool>(sc::host_shader(legacy));
+  REQUIRE(loose);
+  sc::detail::reset();
+  sc::detail::open_cache(root, true);
+  const bool migrated = static_cast<bool>(sc::host_shader(legacy));
+  REQUIRE(migrated);
+  CHECK(g_translations == 1);
+  REQUIRE(std::filesystem::is_regular_file(pack));
+  sc::checkpoint();
+  CHECK(std::filesystem::is_regular_file(pack.parent_path() / "pso.idx"));
+
+  std::barrier start(4);
+  std::atomic<unsigned> good{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 4; ++i) {
+    threads.emplace_back([&] {
+      start.arrive_and_wait();
+      if (auto shader = sc::host_shader(fresh); shader && shader->stage == shader::HwStage::Cs) ++good;
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  CHECK(good == 4 && g_translations == 2);
+  const bool masked = static_cast<bool>(sc::host_shader_quad_masked(fresh));
+  REQUIRE(masked);
+  g_wave32 = true;
+  const bool wave32 = static_cast<bool>(sc::host_shader(fresh));
+  REQUIRE(wave32);
+  g_wave32 = false;
+  CHECK(g_translations == 4);
+  sc::detail::reset();
+  REQUIRE(std::filesystem::is_regular_file(root / "translated" / "pso.idx"));
+  sc::detail::open_cache(root, true);
+  const bool cached = static_cast<bool>(sc::host_shader(fresh));
+  REQUIRE(cached);
+  const bool cached_masked = static_cast<bool>(sc::host_shader_quad_masked(fresh));
+  REQUIRE(cached_masked);
+  CHECK(g_translations == 4);
+  sc::detail::reset();
+
+  // Damage every payload while preserving the original index. The old loose entry still works.
+  std::filesystem::resize_file(pack, 0, ec);
+  REQUIRE(!ec);
+  sc::detail::open_cache(root, true);
+  const bool recovered = static_cast<bool>(sc::host_shader(legacy));
+  REQUIRE(recovered);
+  const bool rebuilt = static_cast<bool>(sc::host_shader(fresh));
+  REQUIRE(rebuilt);
+  const bool reused = static_cast<bool>(sc::host_shader(fresh));
+  REQUIRE(reused);
+  CHECK(g_translations == 5);
+  sc::detail::reset();
+  // Make both the archive and all loose entry directories unwritable, even as administrator.
+  std::filesystem::remove_all(root, ec);
+  REQUIRE(!ec);
+  sc::detail::open_cache(root, false);
+  std::filesystem::remove_all(root, ec);
+  REQUIRE(!ec);
+  const bool blocked = static_cast<bool>(std::ofstream(root).good());
+  REQUIRE(blocked);
+  const bool fallback = static_cast<bool>(sc::host_shader(fresh));
+  REQUIRE(fallback);
+  CHECK(g_translations == 6);
+}
+
 TEST(gpu_pipeline_created_lists_on_disk) {
   fresh_pipeline_cache();
   const auto vs = container(0x0100'0001), ps = container(0x0200'0001);

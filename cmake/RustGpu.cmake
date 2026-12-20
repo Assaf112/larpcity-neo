@@ -101,6 +101,7 @@ if(TARGET larp)
 endif()
 if(TARGET larp_unit)
   target_sources(larp_unit PRIVATE tests/unit/apps/neo_switches_test.cpp
+    tests/unit/apps/neo_switches_win_test.cpp
     apps/larp/neo_switches.cpp apps/larp/neo_switches_win.cpp)
 endif()
 

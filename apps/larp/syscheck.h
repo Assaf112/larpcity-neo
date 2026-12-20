@@ -159,6 +159,9 @@ struct Report {
   double probe_ms = 0.0;  // what asking Windows took
 };
 [[nodiscard]] Report check(const Path& game_dir, const Current& now);
+// Writes `text` as recommended-settings.txt into `folder`, in place of what is there, and says how it went, for the
+// log. None: there is no such folder, and nothing is written.
+[[nodiscard]] std::string_view write_recommended(const std::optional<Path>& folder, std::string_view text);
 // The whole check, after hle::settings::load. `title_exe`: the title's program (its folder is the
 // game's); `series_s`: the console this run is.
 // Return a vendor for profile advice only when a single hardware adapter is confirmed.

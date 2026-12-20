@@ -470,6 +470,14 @@ Report check(const Path& game_dir, const Current& now) {
   return report;
 }
 
+std::string_view write_recommended(const std::optional<Path>& folder, std::string_view text) {
+  if (!folder) return "not written (no options.ini above the program's folder)";
+  std::ofstream out(*folder / "recommended-settings.txt", std::ios::binary | std::ios::trunc);
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  out.flush();
+  return out ? "written" : "could not be written";
+}
+
 Vendor run(const Path& title_exe, bool series_s) {
   const Report report =
       check(title_exe.has_parent_path() ? title_exe.parent_path() : Path("."), current_run(series_s));
@@ -482,15 +490,7 @@ Vendor run(const Path& title_exe, bool series_s) {
   for (const std::string& line : advisor_lines(pc, now, advice)) std::fprintf(stderr, "%s\n", line.c_str());
   std::fflush(stderr);
 
-  std::string written = "not written (no options.ini above the program's folder)";
-  if (const std::optional<Path> folder = platform::options_folder()) {
-    const Path file = *folder / "recommended-settings.txt";
-    const std::string text = file_text(pc, now, advice);
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    out.flush();
-    written = out ? "written" : "could not be written";
-  }
+  const std::string_view written = write_recommended(platform::options_folder(), file_text(pc, now, advice));
   log_text(Level::Info, "larp::run",
            std::format("system check: {:.1f} ms; recommended graphics_mode {} ({}), {} thing(s) to change, {} note(s); "
                        "recommended-settings.txt {}",

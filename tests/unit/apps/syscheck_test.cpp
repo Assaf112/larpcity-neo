@@ -1,7 +1,11 @@
 // apps/larp syscheck.h: the recommendation for written PCs, the one-line recommendation's condition, and
 // the texts. Nothing is applied by any of it.
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -433,4 +437,81 @@ TEST(syscheck_trimmed_takes_spaces_at_both_ends_and_nuls_at_the_end) {
   // The registry's strings can end in NULs, with spaces before them.
   CHECK(trimmed(std::string("a \0\0", 4)) == "a");
   CHECK(trimmed(std::string("\0a", 2)) == std::string("\0a", 2));
+}
+
+namespace {
+
+// A variable of the process for a test's length; the rest of the suite shares the environment.
+struct Variable {
+  std::wstring name, was;
+  explicit Variable(const wchar_t* n) : name(n) {
+    if (const wchar_t* const v = _wgetenv(n)) was = v;
+    set(L"");
+  }
+  ~Variable() { set(was.c_str()); }
+  // An empty value takes the variable away.
+  void set(const wchar_t* value) const { _wputenv_s(name.c_str(), value); }
+};
+
+std::string text_of(const Path& file) {
+  std::ifstream in(file, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+
+}  // namespace
+
+TEST(syscheck_current_run_reads_the_runs_variables) {
+  const Variable advisor(L"LARP_NO_ADVISOR");
+  const Variable preload(L"LARP_PRELOAD_THREADS");
+  const Current bare = syscheck::current_run(false);
+  CHECK(!bare.advisor_off && !bare.preload_threads && !bare.series_s);
+  CHECK(syscheck::current_run(true).series_s);
+  // Off for 1 alone; cmd's `set X=1 & ...` leaves a space behind it.
+  for (const wchar_t* const off : {L"1", L" 1 ", L"1  "}) {
+    advisor.set(off);
+    CHECK(syscheck::current_run(false).advisor_off);
+  }
+  for (const wchar_t* const on : {L"0", L"11", L" ", L"yes"}) {
+    advisor.set(on);
+    CHECK(!syscheck::current_run(false).advisor_off);
+  }
+  // As it was set, in UTF-8.
+  preload.set(L" \u00e49");
+  CHECK(syscheck::current_run(false).preload_threads == std::optional<std::string>(" \xC3\xA4" "9"));
+}
+
+TEST(syscheck_check_says_its_time_in_milliseconds) {
+  // The probe is nearly all of check(), so the two times are close. A pause of this thread between the clocks can
+  // part them: asked again then.
+  bool close = false;
+  for (int attempt = 0; attempt < 5 && !close; ++attempt) {
+    const auto began = std::chrono::steady_clock::now();
+    const syscheck::Report report = syscheck::check(std::filesystem::temp_directory_path(), Current{});
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    CHECK(report.probe_ms > 0.0 && report.probe_ms <= ms);
+    close = report.probe_ms >= ms / 10.0;
+  }
+  CHECK(close);
+}
+
+TEST(syscheck_recommended_settings_are_written_anew_or_said_not_to_be) {
+  const Path folder = check::temp_dir() / "syscheck-recommended";
+  const Path file = folder / "recommended-settings.txt";
+  std::error_code ec;
+  std::filesystem::remove_all(folder, ec);
+  REQUIRE(std::filesystem::create_directories(folder, ec));
+  CHECK(syscheck::write_recommended(std::nullopt, "text").starts_with("not written"));
+  CHECK(syscheck::write_recommended(folder, "a first, longer text\n") == "written");
+  CHECK(text_of(file) == "a first, longer text\n");
+  // Nothing of the text before stays behind a shorter one.
+  CHECK(syscheck::write_recommended(folder, "short\n") == "written" && text_of(file) == "short\n");
+  CHECK(syscheck::write_recommended(folder, "") == "written" && text_of(file).empty());
+  // A folder in its place, and a folder that is gone: said, and nothing made.
+  std::filesystem::remove(file, ec);
+  REQUIRE(std::filesystem::create_directory(file, ec));
+  CHECK(syscheck::write_recommended(folder, "text") == "could not be written");
+  CHECK(std::filesystem::is_directory(file, ec));
+  std::filesystem::remove_all(folder, ec);
+  CHECK(syscheck::write_recommended(folder, "text") == "could not be written");
+  CHECK(!std::filesystem::exists(folder, ec));
 }

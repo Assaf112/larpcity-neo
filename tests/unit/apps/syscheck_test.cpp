@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
 
 #include "check.h"
 #include "../../../apps/larp/start.h"
@@ -453,6 +455,23 @@ struct Variable {
   void set(const wchar_t* value) const { _wputenv_s(name.c_str(), value); }
 };
 
+// A folder for a test's length, away again on every way out of it.
+struct Folder {
+  Path path;
+  bool made = false;
+  explicit Folder(Path p) : path(std::move(p)) {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+    made = std::filesystem::create_directories(path, ec);
+  }
+  ~Folder() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+  Folder(const Folder&) = delete;
+  Folder& operator=(const Folder&) = delete;
+};
+
 std::string text_of(const Path& file) {
   std::ifstream in(file, std::ios::binary);
   return {std::istreambuf_iterator<char>(in), {}};
@@ -495,11 +514,11 @@ TEST(syscheck_check_says_its_time_in_milliseconds) {
 }
 
 TEST(syscheck_recommended_settings_are_written_anew_or_said_not_to_be) {
-  const Path folder = check::temp_dir() / "syscheck-recommended";
+  const Folder scratch(check::temp_dir() / "syscheck-recommended");
+  REQUIRE(scratch.made);
+  const Path& folder = scratch.path;
   const Path file = folder / "recommended-settings.txt";
   std::error_code ec;
-  std::filesystem::remove_all(folder, ec);
-  REQUIRE(std::filesystem::create_directories(folder, ec));
   CHECK(syscheck::write_recommended(std::nullopt, "text").starts_with("not written"));
   CHECK(syscheck::write_recommended(folder, "a first, longer text\n") == "written");
   CHECK(text_of(file) == "a first, longer text\n");
@@ -508,7 +527,9 @@ TEST(syscheck_recommended_settings_are_written_anew_or_said_not_to_be) {
   CHECK(syscheck::write_recommended(folder, "") == "written" && text_of(file).empty());
   // A folder in its place, and a folder that is gone: said, and nothing made.
   std::filesystem::remove(file, ec);
-  REQUIRE(std::filesystem::create_directory(file, ec));
+  // Kept first: REQUIRE evaluates its argument again when it fails.
+  const bool in_place = std::filesystem::create_directory(file, ec);
+  REQUIRE(in_place);
   CHECK(syscheck::write_recommended(folder, "text") == "could not be written");
   CHECK(std::filesystem::is_directory(file, ec));
   std::filesystem::remove_all(folder, ec);

@@ -3,7 +3,10 @@
 #include <Zydis/Zydis.h>
 
 #include <cstring>
+#include <expected>
 #include <filesystem>
+#include <span>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -325,6 +328,134 @@ TEST(relocate_move_data_changes_nothing_on_an_error) {
     CHECK(homes.error().code == c.code);
     CHECK(image.bytes == before);
   }
+}
+
+namespace {
+// Two code sections, each with an instruction that reads the data, and move_data's calls on stand-ins: a block where
+// the test says, and sections that refuse to be written. The image is plain memory; nothing of it is run.
+struct TwoSections {
+  static constexpr u32 kImage = 0x5000, kFirst = 0x1000, kSecond = 0x2000, kData = 0x3000, kFunctions = 0x4000;
+  std::vector<u8> bytes = std::vector<u8>(kImage, 0);
+  TwoSections() {
+    const usize optional = headers(bytes, kImage);
+    put<u16>(bytes, kPe + 6, 3);
+    const u32 sections[3][2] = {{kFirst, 0x60000020u}, {kSecond, 0x60000020u}, {kData, 0xC0000040u}};
+    for (usize i = 0; i < 3; ++i) {
+      const usize at = optional + kOptionalSize + 40 * i;
+      put<u32>(bytes, at + 8, 0x1000);
+      put<u32>(bytes, at + 12, sections[i][0]);
+      put<u32>(bytes, at + 36, sections[i][1]);
+    }
+    put<u32>(bytes, optional + kDirectories + 8 * 3, kFunctions);
+    put<u32>(bytes, optional + kDirectories + 8 * 3 + 4, 24);
+    u32 entry = kFunctions;
+    for (const u32 code : {kFirst, kSecond}) {
+      bytes[code] = 0x8B;  // mov eax, [rip + the data]; ret
+      bytes[code + 1] = 0x05;
+      put<u32>(bytes, code + 2, kData - (code + 6));
+      bytes[code + 6] = 0xC3;
+      put<u32>(bytes, entry, code);
+      put<u32>(bytes, entry + 4, code + 7);
+      entry += 12;
+    }
+    for (u32 i = 0; i < 0x100; ++i) bytes[kData + i] = static_cast<u8>(i * 7 + 1);
+  }
+  [[nodiscard]] uptr base() const { return reinterpret_cast<uptr>(bytes.data()); }
+  [[nodiscard]] i32 field(u32 code) const {
+    i32 v;
+    std::memcpy(&v, bytes.data() + code + 2, 4);
+    return v;
+  }
+};
+
+uptr g_block = 0;                // where near_block's stand-in says the block is
+std::vector<void*> g_released;
+std::vector<uptr> g_patched;     // the sections asked for, in order
+std::vector<usize> g_refused;    // which of these calls fail, counted from 0
+
+constexpr relocate::detail::MoveCalls kStandIns{
+    [](uptr, usize, usize) noexcept -> Result<u8*> { return reinterpret_cast<u8*>(g_block); },
+    [](void* at, usize, vm::FunctionRef<void()> write) noexcept -> Result<void> {
+      const usize call = g_patched.size();
+      g_patched.push_back(reinterpret_cast<uptr>(at));
+      for (const usize refused : g_refused)
+        if (refused == call) return err(Errc::Platform);
+      write();
+      return {};
+    },
+    [](void* at) noexcept { g_released.push_back(at); }};
+
+std::expected<std::vector<uptr>, relocate::MoveError> move_with(const TwoSections& image, uptr block,
+                                                                std::vector<usize> refused) {
+  g_block = block;
+  g_released.clear();
+  g_patched.clear();
+  g_refused = std::move(refused);
+  const relocate::Moved moved{TwoSections::kData, 64, 256, 2};
+  return relocate::detail::move_data(image.base(), std::span(&moved, 1), kStandIns);
+}
+}  // namespace
+
+// A block the code cannot reach is given back, and no code was written.
+TEST(relocate_move_data_gives_a_block_out_of_reach_back) {
+  const TwoSections image;
+  const std::vector<u8> before = image.bytes;
+  const uptr far_block = (image.base() & ~uptr{0xFFFF}) + (uptr{1} << 32);
+  const auto homes = move_with(image, far_block, {});
+  REQUIRE(!homes.has_value());
+  CHECK(homes.error().code == relocate::MoveErrc::Reach);
+  CHECK(g_released == std::vector<void*>{reinterpret_cast<void*>(far_block)});
+  CHECK(g_patched.empty());
+  CHECK(image.bytes == before);
+}
+
+// A code section that cannot be written: those before it are aimed back first, then the block is given back.
+TEST(relocate_move_data_undoes_the_sections_before_a_refused_one) {
+  // The block is in the image's own spare bytes, so it is in reach wherever the image is.
+  constexpr u32 kSpare = TwoSections::kData + 0x400;
+  for (const usize refused : {usize{0}, usize{1}}) {
+    TwoSections image;
+    const std::vector<u8> before = image.bytes;
+    const uptr block = image.base() + kSpare;
+    const auto homes = move_with(image, block, {refused});
+    REQUIRE(!homes.has_value());
+    CHECK(homes.error().code == relocate::MoveErrc::Protect);
+    CHECK(homes.error().at == (refused == 0 ? TwoSections::kFirst : TwoSections::kSecond));
+    CHECK(g_released == std::vector<void*>{reinterpret_cast<void*>(block)});
+    std::vector<uptr> asked{image.base() + TwoSections::kFirst};
+    if (refused == 1) asked.insert(asked.end(), {image.base() + TwoSections::kSecond, asked[0]});
+    CHECK(g_patched == asked);
+    CHECK(std::memcmp(image.bytes.data(), before.data(), TwoSections::kData) == 0);
+  }
+}
+
+// If a section cannot be aimed back either, its code still points at the block: that has to stay.
+TEST(relocate_move_data_keeps_the_block_while_code_points_at_it) {
+  constexpr u32 kSpare = TwoSections::kData + 0x400;
+  const TwoSections image;
+  const i32 second = image.field(TwoSections::kSecond);
+  const uptr block = image.base() + kSpare;
+  const auto homes = move_with(image, block, {1, 2});
+  REQUIRE(!homes.has_value());
+  CHECK(homes.error().code == relocate::MoveErrc::Protect);
+  CHECK(homes.error().at == TwoSections::kSecond);
+  CHECK(g_released.empty());
+  CHECK(image.base() + TwoSections::kFirst + 6 + static_cast<i64>(image.field(TwoSections::kFirst)) == block);
+  CHECK(image.field(TwoSections::kSecond) == second);
+}
+
+// What succeeds keeps its block, and both sections are aimed at it.
+TEST(relocate_move_data_keeps_the_block_it_moved_to) {
+  constexpr u32 kSpare = TwoSections::kData + 0x400;
+  const TwoSections image;
+  const uptr block = image.base() + kSpare;
+  const auto homes = move_with(image, block, {});
+  REQUIRE(homes.has_value());
+  REQUIRE(homes->size() == 1);
+  CHECK((*homes)[0] == block);
+  CHECK(g_released.empty());
+  for (const u32 code : {TwoSections::kFirst, TwoSections::kSecond})
+    CHECK(image.base() + code + 6 + static_cast<i64>(image.field(code)) == block);
 }
 
 TEST(relocate_move_data_of_nothing_is_nothing) {

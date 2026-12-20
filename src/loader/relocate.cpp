@@ -335,7 +335,8 @@ std::vector<std::optional<u32>> function_ends(uptr base, std::span<const u32> st
   return out;
 }
 
-std::expected<std::vector<uptr>, MoveError> move_data(uptr base, std::span<const Moved> moved) {
+std::expected<std::vector<uptr>, MoveError> detail::move_data(uptr base, std::span<const Moved> moved,
+                                                              const MoveCalls& calls) {
   auto found = search(base, moved);
   if (!found) return std::unexpected(found.error());
   if (moved.empty()) return std::vector<uptr>{};
@@ -348,8 +349,16 @@ std::expected<std::vector<uptr>, MoveError> move_data(uptr base, std::span<const
   };
   usize total = 0;
   for (const auto& m : moved) total += span_of(m);
-  auto block = tls::near_block(base + found->lowest, found->highest - found->lowest, total);
+  auto block = calls.near_block(base + found->lowest, found->highest - found->lowest, total);
   if (!block) return std::unexpected(MoveError{MoveErrc::NoRoom, 0, static_cast<u32>(total)});
+  // Given back on every way out, unless code points at it.
+  struct Block {
+    void* at;
+    void (*release)(void*) noexcept;
+    ~Block() {
+      if (at != nullptr) release(at);
+    }
+  } held{*block, calls.release};
   std::vector<uptr> homes;
   homes.reserve(moved.size());
   uptr next = reinterpret_cast<uptr>(*block);
@@ -357,7 +366,11 @@ std::expected<std::vector<uptr>, MoveError> move_data(uptr base, std::span<const
     homes.push_back(next + (m.rva & 63u));
     next += span_of(m);
   }
-  std::vector<std::pair<u32, i32>> aimed;
+  struct Aimed {
+    u32 field;
+    i32 old, now;
+  };
+  std::vector<Aimed> aimed;
   aimed.reserve(found->sites.size());
   for (const auto& s : found->sites) {
     const i64 delta = static_cast<i64>(homes[s.range]) - static_cast<i64>(base + moved[s.range].rva);
@@ -365,24 +378,35 @@ std::expected<std::vector<uptr>, MoveError> move_data(uptr base, std::span<const
     std::memcpy(&old, reinterpret_cast<const void*>(base + s.field), 4);
     const i64 v = i64{old} + delta;
     if (v < INT32_MIN || v > INT32_MAX) return std::unexpected(MoveError{MoveErrc::Reach, s.range, s.field});
-    aimed.emplace_back(s.field, static_cast<i32>(v));
+    aimed.push_back({s.field, old, static_cast<i32>(v)});
   }
   // The ranges' bytes first, then the code, section by section.
   for (usize i = 0; i < moved.size(); ++i)
     std::memcpy(reinterpret_cast<void*>(homes[i]), reinterpret_cast<const void*>(base + moved[i].rva), moved[i].len);
-  for (const auto& [sb, se] : found->code) {
-    void* start = reinterpret_cast<void*>(base + sb);
-    const usize len = se - sb;
-    if (auto r = vm::patch_code(start, len,
-                                [&] {
-                                  for (const auto& [field, value] : aimed)
-                                    if (sb <= field && field < se)
-                                      std::memcpy(reinterpret_cast<void*>(base + field), &value, 4);
-                                });
-        !r)
-      return std::unexpected(MoveError{MoveErrc::Protect, 0, sb});
+  const auto aim = [&](std::pair<u32, u32> section, i32 Aimed::*value) {
+    const auto [sb, se] = section;
+    return calls.patch_code(reinterpret_cast<void*>(base + sb), se - sb, [&] {
+      for (const Aimed& a : aimed)
+        if (sb <= a.field && a.field < se) std::memcpy(reinterpret_cast<void*>(base + a.field), &(a.*value), 4);
+    });
+  };
+  for (usize i = 0; i < found->code.size(); ++i) {
+    if (aim(found->code[i], &Aimed::now)) continue;
+    bool undone = true;
+    for (usize k = i; k-- > 0;) undone = aim(found->code[k], &Aimed::old).has_value() && undone;
+    if (!undone) held.at = nullptr;
+    return std::unexpected(MoveError{MoveErrc::Protect, 0, found->code[i].first});
   }
+  held.at = nullptr;
   return homes;
+}
+
+std::expected<std::vector<uptr>, MoveError> move_data(uptr base, std::span<const Moved> moved) {
+  constexpr detail::MoveCalls calls{
+      &tls::near_block,
+      [](void* at, usize len, vm::FunctionRef<void()> write) noexcept { return vm::patch_code(at, len, write); },
+      &vm::release};
+  return detail::move_data(base, moved, calls);
 }
 
 }  // namespace larp::relocate

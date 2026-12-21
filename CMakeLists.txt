@@ -221,6 +221,7 @@ larp_library(larp_loader
   src/loader/image/address.cpp
   src/loader/console_insn.cpp
   src/loader/relocate.cpp
+  $<$<PLATFORM_ID:Windows>:src/loader/relocate_win.cpp>
   src/loader/tls.cpp
   $<$<PLATFORM_ID:Windows>:src/loader/tls_win.cpp>
   src/loader/detour.cpp
@@ -866,6 +867,7 @@ if(LARP_TESTS)
     tests/unit/loader/crash_test.cpp
     tests/unit/loader/crash_report_test.cpp
     tests/unit/loader/loader_test.cpp
+    tests/unit/loader/relocate_test.cpp
     tests/unit/loader/callhook_test.cpp
     tests/unit/pipeline/cache_test.cpp
     tests/unit/hle/hle1_test.cpp

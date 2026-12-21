@@ -11,7 +11,7 @@
 // `search` and `function_ends` read an image mapped in this process (refdiff
 // reloc: identical to the Rust on system DLLs mapped with
 // DONT_RESOLVE_DLL_REFERENCES); `move_data` does the move itself, its code
-// writes through vm::patch_code on both platforms.
+// writes through vm::patch_code.
 #pragma once
 
 #include <expected>
@@ -63,6 +63,7 @@ struct Found {
 // first ret within 256 bytes), or nullopt.
 [[nodiscard]] std::vector<std::optional<u32>> function_ends(uptr base, std::span<const u32> starts);
 
+#if defined(_WIN32)
 // Moves each range to memory of ours near the image (keeping its address
 // modulo 64: some stores need alignment) and re-aims the code at it. Returns
 // where each range now is. On an error the code is as it was and the memory is
@@ -72,9 +73,10 @@ struct Found {
 // `base`: the title's image of the build `moved` was written for; no title
 // code runs yet.
 [[nodiscard]] std::expected<std::vector<uptr>, MoveError> move_data(uptr base, std::span<const Moved> moved);
+#endif
 
 namespace detail {
-// What move_data asks of the system; tests put failing ones in their place.
+// What move_data asks of the system, and the move itself on every platform; tests put failing calls in their place.
 struct MoveCalls {
   Result<u8*> (*near_block)(uptr base, usize size, usize len) noexcept;
   Result<void> (*patch_code)(void* at, usize len, vm::FunctionRef<void()> write) noexcept;

@@ -80,3 +80,6 @@ set_property(TARGET larp_unit PROPERTY LINK_LIBRARIES ${kLinuxTestLibs})
 target_sources(larp_unit PRIVATE tests/unit/core/platform_linux_test.cpp)
 add_test(NAME larp_unit_write_watch_mprotect COMMAND larp_unit vm_write_watch)
 set_tests_properties(larp_unit_write_watch_mprotect PROPERTIES ENVIRONMENT "LARP_WRITE_WATCH=mprotect")
+
+# relocate.cpp's search and move, linked and run while larp_loader itself still waits.
+target_sources(larp_unit PRIVATE src/loader/relocate.cpp tests/unit/loader/relocate_test.cpp)

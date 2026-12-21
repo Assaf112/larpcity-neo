@@ -8,9 +8,10 @@
 // range, or an image-base-relative displacement that could reach it,
 // refuses the move.
 //
-// This file has the read-only half: `search` and `function_ends`, on an
-// image mapped in this process. refdiff reloc: identical to the Rust on
-// system DLLs mapped with DONT_RESOLVE_DLL_REFERENCES.
+// `search` and `function_ends` read an image mapped in this process (refdiff
+// reloc: identical to the Rust on system DLLs mapped with
+// DONT_RESOLVE_DLL_REFERENCES); `move_data` does the move itself, its code
+// writes through vm::patch_code.
 #pragma once
 
 #include <expected>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include "larp/core/base.h"
+#include "larp/core/platform.h"
 
 namespace larp::relocate {
 
@@ -64,11 +66,24 @@ struct Found {
 #if defined(_WIN32)
 // Moves each range to memory of ours near the image (keeping its address
 // modulo 64: some stores need alignment) and re-aims the code at it. Returns
-// where each range now is. On an error nothing was changed, except Protect:
-// a code section that could not be made writable after others were.
+// where each range now is. On an error the code is as it was and the memory is
+// given back. One exception: after Protect (a code section that could not be
+// made writable), a section aimed at the memory before it is aimed back; if
+// that fails too, the memory stays, so that no code points at freed memory.
 // `base`: the title's image of the build `moved` was written for; no title
 // code runs yet.
 [[nodiscard]] std::expected<std::vector<uptr>, MoveError> move_data(uptr base, std::span<const Moved> moved);
 #endif
+
+namespace detail {
+// What move_data asks of the system, and the move itself on every platform; tests put failing calls in their place.
+struct MoveCalls {
+  Result<u8*> (*near_block)(uptr base, usize size, usize len) noexcept;
+  Result<void> (*patch_code)(void* at, usize len, vm::FunctionRef<void()> write) noexcept;
+  void (*release)(void* at) noexcept;
+};
+[[nodiscard]] std::expected<std::vector<uptr>, MoveError> move_data(uptr base, std::span<const Moved> moved,
+                                                                    const MoveCalls& calls);
+}  // namespace detail
 
 }  // namespace larp::relocate

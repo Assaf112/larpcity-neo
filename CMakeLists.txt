@@ -272,6 +272,7 @@ larp_library(larp_gpu
   $<$<PLATFORM_ID:Windows>:src/gpu/list_win.cpp>
   src/gpu/query.cpp
   src/gpu/formats.cpp
+  src/gpu/descriptor_record.cpp
   $<$<PLATFORM_ID:Windows>:src/gpu/descriptor_record_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/descriptor_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/gpu/descriptor_host_win.cpp>)
@@ -866,6 +867,7 @@ if(LARP_TESTS)
     tests/unit/loader/crash_test.cpp
     tests/unit/loader/crash_report_test.cpp
     tests/unit/loader/loader_test.cpp
+    tests/unit/loader/relocate_test.cpp
     tests/unit/loader/callhook_test.cpp
     tests/unit/pipeline/cache_test.cpp
     tests/unit/hle/hle1_test.cpp

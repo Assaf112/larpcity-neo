@@ -4,6 +4,7 @@
 #include "larp/gpu/capture.h"
 
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -46,6 +47,9 @@ bool g_now_file = false;
 std::vector<std::string> g_seen;
 std::vector<u8> g_written;
 std::string g_written_to;
+HRESULT g_map_result = E_FAIL;
+void* g_map_data = nullptr;
+usize g_unmaps = 0;
 
 std::optional<std::string> env(std::string_view name) {
   const char* v = name == "LARP_CAPTURE" ? g_folder : name == "LARP_CAPTURE_FRAMES" ? g_frames : nullptr;
@@ -71,6 +75,11 @@ std::optional<std::string> spawn(std::string_view name, std::function<void()> wo
 void log_line(Level level, std::string_view text) {
   g_seen.push_back((level == Level::Warn ? "W:" : level == Level::Debug ? "D:" : "T:") + std::string(text));
 }
+HRESULT map_buffer(ID3D12Resource*, void** data) {
+  *data = g_map_data;
+  return g_map_result;
+}
+void unmap_buffer(ID3D12Resource*) { ++g_unmaps; }
 
 cp::CaptureCalls stand_ins() {
   cp::CaptureCalls c;
@@ -198,6 +207,58 @@ TEST(gpu_capture_frames_and_picture) {
   CK(iend + 12 == g_written.size() && std::string(reinterpret_cast<const char*>(&g_written[iend + 4]), 4) == "IEND");
 
   cp::detail::forget_for_tests();
+  cp::set_capture_calls(saved);
+}
+
+TEST(gpu_capture_rejects_invalid_rows_before_reading_pixels) {
+  const cp::CaptureCalls saved = cp::capture_calls();
+  cp::set_capture_calls(stand_ins());
+  g_folder = "C:\\cap";
+  cp::detail::forget_for_tests();
+  g_seen.clear();
+  g_written.clear();
+  g_written_to.clear();
+
+  cp::save(1, 0, 1, 0, false, {});
+  cp::save(2, 1, 0, 4, false, {});
+  cp::save(3, 2, 1, 7, false, std::vector<u8>(8));
+  cp::save(4, 2, 2, 8, false, std::vector<u8>(15));
+  cp::save(5, 2, 3, std::numeric_limits<usize>::max(), false, {});
+  CK(g_seen.size() == 5);
+  CK(g_written.empty());
+  CK(g_written_to.empty());
+
+  cp::detail::forget_for_tests();
+  cp::set_capture_calls(saved);
+}
+
+TEST(gpu_capture_unmaps_a_successful_null_readback_map) {
+  const cp::CaptureCalls saved = cp::capture_calls();
+  cp::set_capture_calls(stand_ins());
+  cp::CaptureCalls calls = cp::capture_calls();
+  calls.map = &map_buffer;
+  calls.unmap = &unmap_buffer;
+  cp::set_capture_calls(calls);
+
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+  footprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  footprint.Footprint.Width = 1;
+  footprint.Footprint.Height = 1;
+  footprint.Footprint.RowPitch = 4;
+  g_map_result = S_OK;
+  g_map_data = nullptr;
+  g_unmaps = 0;
+  g_seen.clear();
+  g_written.clear();
+  cp::save_read_back(1, nullptr, footprint);
+  CK(g_unmaps == 1);
+  CK(g_seen.empty() && g_written.empty());
+
+  g_map_result = E_FAIL;
+  g_unmaps = 0;
+  cp::save_read_back(1, nullptr, footprint);
+  CK(g_unmaps == 0);
+
   cp::set_capture_calls(saved);
 }
 

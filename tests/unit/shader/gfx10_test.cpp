@@ -67,6 +67,10 @@ TEST(gfx10_branches_and_errors) {
   CHECK(!g::name(g::Encoding::Sopp, 0x7f));
 }
 
+TEST(gfx10_encoding_name_rejects_invalid_values) {
+  CHECK(g::encoding_name(static_cast<g::Encoding>(0xFF)) == "unknown");
+}
+
 #include "larp/shader/gfx10_fields.h"
 
 TEST(gfx10_fields_known_forms) {

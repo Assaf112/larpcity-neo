@@ -309,6 +309,14 @@ bool rdna2_heap_fix_for(HostVendor vendor, bool rdna2, std::string_view setting)
   return rdna2;
 }
 
+bool coherent_views_for(HostVendor vendor, std::string_view setting) noexcept {
+  // larp #1119, from CNF-Larp-linux-amd. NVIDIA's SM shares one
+  // cache across the group and would pay for coherent views for nothing.
+  if (vendor != HostVendor::Amd) return false;
+  setting = trimmed(setting);
+  return setting.empty() || setting == "default" || setting == "1" || setting == "on";
+}
+
 TranslationOptions translation_options() {
   static const bool convert = env("LARP_NATIVE_F16") == "convert";
   static const TranslationOptions requested = {
@@ -318,11 +326,13 @@ TranslationOptions translation_options() {
   static const auto layout = env("LARP_DXIL_LAYOUT").value_or("");
   static const auto first_lane = env("LARP_HEAP_FIRST_LANE").value_or("");
   static const auto per_lane = env("LARP_HEAP_NONUNIFORM").value_or("");
+  static const auto coherent = env("LARP_COHERENT_VIEWS").value_or("");
   const auto adapter = g_host_adapter.load(std::memory_order_relaxed);
   const auto vendor = adapter.vendor;
   result.rdna2_heap_fix = rdna2_heap_fix_for(vendor, adapter.rdna2, per_lane);
   result.sdk_layout = sdk_layout_for(vendor, layout, host_max_wave());
   result.heap_first_lane = heap_first_lane_for(vendor, first_lane);
+  result.coherent_views = coherent_views_for(vendor, coherent);
   result.convert_half = convert;
   result.supports_f16 = requested.native_f16 && g_host_native_f16.load(std::memory_order_relaxed);
   static const bool compact = env("LARP_COMPACT_HALF") == "1";

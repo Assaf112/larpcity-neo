@@ -1105,7 +1105,7 @@ struct State {
     message.dropped = dropped;
     dropped = 0;
     message.usec = static_cast<u32>(usec());
-    std::memcpy(message.data, data.data(), data.size());
+    if (!data.empty()) std::memcpy(message.data, data.data(), data.size());
     messages.push_back(message);
   }
 };

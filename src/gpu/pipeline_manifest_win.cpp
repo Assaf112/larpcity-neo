@@ -40,7 +40,7 @@ namespace {
 
 // Variables of these names change nothing a blob's name follows from: runtime
 // knobs, logging and this switch itself.
-constexpr std::array<std::string_view, 15> kRuntimeOnly = {
+constexpr std::array<std::string_view, 16> kRuntimeOnly = {
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -49,6 +49,7 @@ constexpr std::array<std::string_view, 15> kRuntimeOnly = {
     "LARP_QUAD_VARIANT_WAIT",
     "LARP_PIPELINE_WAIT_MS",
     "LARP_PIPELINE_HOLD_PRIORITY",
+    "LARP_PIPELINE_OOM_RETRY",
     "LARP_PIPELINE_BLOBS_MEMORY_MB",
     "LARP_WORKER_STACK_MB",
     "LARP_LOG",
@@ -111,6 +112,9 @@ constexpr auto kNeoRuntimeNames = std::to_array<std::string_view>({
     "LARP_BUFFER_HEAP_MB",
     "LARP_COLD_SCRATCH",
     "LARP_EXPOSURE_WAIT",
+    "LARP_PLANE_MAIN_HEAP",
+    // When new tile mappings go to the graphics queue changes no PSO description.
+    "LARP_TILES_AFTER_COPIES",
     // Recording-thread priority and copy batching/feeding change scheduling, not a PSO description.
     "LARP_OPT_RECORD_PRIORITY",
     "LARP_OPT_COPY_BATCH",
@@ -205,6 +209,7 @@ std::array<u8, 32> translation_settings() {
     hash.str("NVIDIA_WAVE32_SDK_LAYOUT");
   if (options.heap_first_lane) hash.str("AMD_PIXEL_FIRST_LANE");
   if (options.rdna2_heap_fix) hash.str("AMD_RDNA2_DIVERGENT_COMPUTE");
+  if (options.coherent_views) hash.str("AMD_COHERENT_COMPUTE_VIEWS");
   if (options.native_f16) {
     hash.pod(static_cast<u8>(options.supports_f16));
   }
@@ -636,7 +641,7 @@ bool affects_blobs(std::string_view key) {
   // translation_settings hashes the resolved values, including adapter defaults.
   // Spelling the effective value explicitly must not invalidate the same warmup.
   if (upper == "LARP_COMMITTED_GUARD" || upper == "LARP_JOIN_EDGES" || upper == "LARP_HEAP_FIRST_LANE" ||
-      upper == "LARP_HEAP_NONUNIFORM")
+      upper == "LARP_HEAP_NONUNIFORM" || upper == "LARP_COHERENT_VIEWS")
     return false;
   if (neo_runtime_only(upper)) return false;
   return !std::ranges::any_of(kRuntimeOnlyPrefixes, [&](std::string_view prefix) { return upper.starts_with(prefix); });

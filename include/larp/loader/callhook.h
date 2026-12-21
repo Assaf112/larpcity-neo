@@ -44,10 +44,10 @@ struct Regs {
 static_assert(sizeof(Regs) == 9 * 8);
 
 // Called before the hooked code, with the saved registers.
-using Before = void (*)(Regs*);
+using Before = void LARP_TITLE_ABI (*)(Regs*);
 // Called when a function whose return an after_stub took returns: its
 // `rax`, and the slot to write the real return address into.
-using After = void (*)(u64, u64*);
+using After = void LARP_TITLE_ABI (*)(u64, u64*);
 
 // Whether `code` (5 bytes at address `site`) is `call target`.
 [[nodiscard]] bool is_call_to(std::span<const u8> code, uptr site, uptr target) noexcept;

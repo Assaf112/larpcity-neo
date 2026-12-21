@@ -26,6 +26,7 @@ Lower::Lower(const Parts& x, Fixed& fixed, const IeeeUses& ieee, const std::map<
       reordered_(x.st.bools),
       phi_at_(fixed.phi_at),
       readers_(fixed.readers),
+      group_values_(fixed.group_values),
       params_(fixed.params),
       descriptors_(fixed.descriptors),
       scalar_(fixed.scalar),
@@ -79,6 +80,20 @@ Lower::Lower(const Parts& x, Fixed& fixed, const IeeeUses& ieee, const std::map<
     }
     return false;
   };
+  // A compute program whose threads hand each other data through memory across its group
+  // barriers (writes and reads of views, `s_barrier`): mark its UAVs globally coherent.
+  // The console runs a group on one CU (shared vector cache); an AMD RDNA host runs it
+  // on a WGP (two CUs with separate caches), where a read after the barrier can observe
+  // stale bytes rewritten by the other CU (tearing NPC mouths in `0aa7934094794dbf`,
+  // larp #1119). On for AMD hosts; `LARP_COHERENT_VIEWS=0` turns it off. (Ported from
+  // CNF-Larp-linux-amd, as larp's AMD source had it.)
+  const auto views = [](const ir::Inst& i) {
+    return std::holds_alternative<gfx10::fields::Image>(i.fields) ||
+           std::holds_alternative<gfx10::fields::Buffer>(i.fields);
+  };
+  s.coherent_views = x.options.coherent_views && x.native.stage == HwStage::Cs && fixed.writes_uavs &&
+                     any_inst([](const ir::Inst& i) { return i.name() == "s_barrier"; }) &&
+                     any_inst([&](const ir::Inst& i) { return views(i) && i.name().contains("load"); });
   bool console_lanes = false;
   // LDS accesses get a group barrier each (a console wave split in two host waves)
   bool split_lds = false;
@@ -103,6 +118,9 @@ Lower::Lower(const Parts& x, Fixed& fixed, const IeeeUses& ieee, const std::map<
     if (own) {
       s.lds_dwords = std::min(s.lds_dwords, *own);
     }
+    // Protect the guest allocation before reserving wave-exchange scratch.
+    // Adapted from larp-more-better 5c6340cd (larp-frontier lineage).
+    guest_lds_words_ = s.lds_dwords;
     // each host wave on its own, with no barrier but the console's (by_hash's own barriers)
     const bool own_barriers = own.has_value() && detail::switches.local_waves;
     // Code reading other lanes needs the console's wave size and

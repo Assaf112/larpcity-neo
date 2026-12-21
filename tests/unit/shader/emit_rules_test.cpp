@@ -630,6 +630,119 @@ TEST(emit_rdna2_compute_marks_only_dynamic_indices_after_optimisation) {
   }
 }
 
+TEST(emit_coherent_views_default_to_amd_and_respect_explicit_opt_out) {
+  using Vendor = em::HostVendor;
+  for (const Vendor vendor : {Vendor::Other, Vendor::Intel, Vendor::Nvidia, Vendor::Amd}) {
+    for (const char* setting : {"0", " off ", " 0 ", "01", "1x"}) CHECK(!em::coherent_views_for(vendor, setting));
+    for (const char* setting : {"", " ", "default", " on ", "1", " 1 "})
+      CHECK(em::coherent_views_for(vendor, setting) == (vendor == Vendor::Amd));
+  }
+}
+
+TEST(emit_coherent_views_change_only_compute_cache_rules) {
+  using Stage = shader::HwStage;
+  const auto key = [](Stage stage, bool coherent) {
+    shader::NativeProgram p;
+    p.stage = stage;
+    p.code = words_of({0xbf81'0000});
+    if (stage == Stage::Ps) p.io = shader::PsIo{};
+    em::TranslationOptions options;
+    options.coherent_views = coherent;
+    std::vector<u64> tags;
+    const auto result = bh::detail::rules_digest(&p, std::nullopt, 1, false, bh::scoped_digests(), &tags, &options);
+    CHECK(has(tags, 33) == (stage == Stage::Cs && coherent));
+    return result;
+  };
+  for (const Stage stage : {Stage::Ls, Stage::Hs, Stage::Es, Stage::Gs, Stage::Vs, Stage::Ps, Stage::Ms, Stage::Cs})
+    CHECK((key(stage, false) != key(stage, true)) == (stage == Stage::Cs));
+}
+
+TEST(emit_coherent_views_set_bit_14_on_uav_heap_handles_only) {
+  namespace bc = em::bitcode;
+  // One heap handle annotated with `props0`; the module's bytes.
+  const auto build = [](bool coherent, bool ordered, u32 props0) {
+    em::shader::Shader s(false);
+    s.coherent_views = coherent;
+    s.ordered_views = ordered;
+    const auto row = s.table_slot(s.entry, s.m.i32_const(32));
+    const auto index = s.m.cast(s.entry, bc::Cast::Bitcast, s.m.extract(s.entry, row, 0), s.t.i32);
+    const auto h = s.heap_handle(s.entry, index, false, false, {props0, 0});
+    const auto sink = s.m.function("consume", s.m.func_ty(s.m.void_ty(), {s.t.handle}), bc::Attr::NoUnwind, false);
+    s.m.call(s.entry, sink, {h});
+    s.m.terminate(s.entry, bc::Term::ret());
+    s.m.optimise(em::kOptAll);
+    CHECK(!s.m.failed());
+    return s.m.write();
+  };
+  for (const u32 kind : {10u, 11u, 12u}) {
+    const u32 uav = kind | 0x1000;
+    REQUIRE(build(false, false, uav).has_value());
+    // A UAV: the handle's properties are exactly the view's with bit 14 (globally coherent) added.
+    CHECK(build(true, false, uav) == build(false, false, uav | 0x4000));
+    CHECK(build(true, false, uav) != build(false, false, uav));
+    // Beside a rasterizer ordered view (bit 13).
+    CHECK(build(true, true, uav) == build(false, false, uav | 0x2000 | 0x4000));
+    // An SRV is left alone.
+    CHECK(build(true, false, kind) == build(false, false, kind));
+  }
+}
+
+TEST(emit_coherent_views_mark_compute_programs_that_share_views_across_a_barrier) {
+  // s_mov_b32 s5, 0; s_load_dwordx4 s[8:11], s[4:5], 0; [s_barrier;]
+  // buffer_store_format_xyzw v[1:4], v0, s[8:11], null; [s_barrier;]
+  // buffer_load_format_xyzw v[1:4], v0, s[8:11], null; [buffer_store_format_xyzw v[1:4], ...;] s_endpgm.
+  enum Barrier { None, Between, First };
+  const auto lower = [](Barrier barrier, bool store_after, bool coherent) -> std::optional<std::vector<u8>> {
+    std::vector<u32> words = {0xBE85'0380, 0xF408'0202, 0xFA00'0000};
+    if (barrier == First) words.push_back(0xBF8A'0000);
+    words.insert(words.end(), {0xE01C'0000, 0x7D02'0100});
+    if (barrier == Between) words.push_back(0xBF8A'0000);
+    words.insert(words.end(), {0xE00C'0000, 0x7D02'0100});
+    if (store_after) words.insert(words.end(), {0xE01C'0000, 0x7D02'0100});
+    words.push_back(0xBF81'0000);
+    shader::NativeProgram n;
+    n.stage = shader::HwStage::Cs;
+    n.vgprs = 8;
+    n.io = shader::ComputeIo{5u << 1, {64, 1, 1}};
+    n.layout = {{shader::RootType::Constants, 0, 4, 0, 0, 0}, {shader::RootType::Table, 0, 1, 0, 4, 1}};
+    n.used = {{shader::ResourceType::Uav, shader::RootType::Table, 0, 0, 0, 4, 4, 1}};
+    n.code.resize(words.size() * 4);
+    std::memcpy(n.code.data(), words.data(), n.code.size());
+    const auto p = ir::build(n.code, false, n.vgprs);
+    if (!p) return std::nullopt;
+    const auto st = shader::structure::structure(*p);
+    const auto io = shader::io::raise(*p, n);
+    if (!st || !io) return std::nullopt;
+    const auto res = shader::resource::track(*p, n.layout, n.stage, &*st);
+    if (!res) return std::nullopt;
+    em::TranslationOptions options;
+    options.coherent_views = coherent;
+    const auto out = em::lower::lower({n, *p, *st, *io, *res, {}, {}, {}, 0, options});
+    if (!out) return std::nullopt;
+#ifdef _WIN32
+    if (auto validator = em::Validator::load(em::Validator::default_path())) {
+      auto bytes = out->dxil;
+      const auto result = validator->validate(bytes);
+      if (!result) std::printf("coherent views validation failed %s\n", result.error().c_str());
+      if (!result) return std::nullopt;
+    }
+#endif
+    return out->dxil;
+  };
+  for (const Barrier barrier : {None, Between, First})
+    for (const bool store_after : {false, true})
+      for (const bool coherent : {false, true}) CHECK(lower(barrier, store_after, coherent).has_value());
+  // Written, then read after the group barrier: the view's handles are globally coherent.
+  CHECK(lower(Between, true, true) != lower(Between, true, false));
+  CHECK(lower(Between, false, true) != lower(Between, false, false));
+  // The rule asks only whether the program writes views, reads views and has a group barrier, not in which
+  // order or of which view: a barrier ahead of the write marks the views too.
+  CHECK(lower(First, false, true) != lower(First, false, false));
+  // No group barrier: as before.
+  CHECK(lower(None, true, true) == lower(None, true, false));
+  CHECK(lower(None, false, true) == lower(None, false, false));
+}
+
 TEST(emit_native_intel_early_discard_tracks_the_adapter_and_explicit_overrides) {
   using Host = em::HostVendor;
   const auto off = em::parse_no_live_quads("0");

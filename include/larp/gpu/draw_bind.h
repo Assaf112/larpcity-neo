@@ -105,7 +105,12 @@ template <class A, class St, class P>
   [[maybe_unused]] auto memo = a.memo_scope(list);
   // The pass that gave a depth plane what shaders wrote to its twin left
   // the list with state of its own.
-  if (a.pass_state_left(list)) st.set_again(list);
+  if (a.pass_state_left(list)) {
+    if constexpr (requires { st.set_again(list, true); })
+      st.set_again(list, true);
+    else
+      st.set_again(list);
+  }
   if (compute || a.draws_by_pipeline()) {
     a.mark(list, static_cast<u64>(a.id(p.pso)), [&] { return a.pipeline_name(p); });
   } else {

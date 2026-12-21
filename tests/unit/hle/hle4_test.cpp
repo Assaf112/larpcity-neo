@@ -1058,6 +1058,38 @@ TEST(audio_coprocessor_messages) {
   m->release(acp);
 }
 
+TEST(audio_coprocessor_disconnect_posts_an_empty_payload) {
+  audio::Acp* raw = nullptr;
+  const audio::Hresult created = audio::AcpHalCreate(&raw);
+  CHECK(created == kOk);
+  if (created != kOk || raw == nullptr) return;
+
+  const auto* methods = *reinterpret_cast<const audio::detail::AcpMethods* const*>(raw);
+  const auto release = [methods](audio::Acp* acp) { methods->release(acp); };
+  const std::unique_ptr<audio::Acp, decltype(release)> acp(raw, release);
+
+  const audio::Hresult connected = methods->connect(acp.get(), 1, 1);
+  CHECK(connected == kOk);
+  if (connected != kOk) return;
+
+  const u32 kinds = audio::detail::kDisconnected;
+  const audio::Hresult registered = methods->submit(acp.get(), audio::detail::kRegisterMessages, 0, 0, &kinds, 0);
+  CHECK(registered == kOk);
+  if (registered != kOk) return;
+
+  const audio::Hresult disconnected = methods->disconnect(acp.get());
+  CHECK(disconnected == kOk);
+  if (disconnected != kOk) return;
+
+  audio::Message message{};
+  const bool popped = methods->pop_message(acp.get(), &message);
+  CHECK(popped);
+  if (popped) {
+    CHECK(message.kind == audio::detail::kDisconnected);
+    CHECK(std::ranges::all_of(message.data, [](u8 byte) { return byte == 0; }));
+  }
+}
+
 TEST(audio_xma_new_work_is_seen_between_complete_rounds) {
   std::vector<u32> busy{0, 2};
   std::vector<u32> order;

@@ -10,23 +10,12 @@
 #include <iterator>
 #include <system_error>
 
-#include <windows.h>
-
-#include <dxgi1_6.h>
-
 #include "cli.h"
 #include "larp/core/log.h"
 #include "larp/hle/perf_switch.h"
 #include "larp/hle/runtime.h"
 #include "larp/hle/settings.h"
-
-// (larp/hle/modules/gameinput.h is not for a file that has <windows.h>: its pad names are macros there.)
-namespace larp::hle::gameinput {
-void shutdown();
-}
-
-// first_card() asks DXGI; nothing else of the start does.
-#pragma comment(lib, "dxgi.lib")
+#include "start_platform.h"
 
 namespace larp::app::start {
 
@@ -207,51 +196,6 @@ ResidencyDecision residency_by_card(bool switch_on, std::optional<std::wstring_v
   return low ? ResidencyDecision{ResidencyChoice::LowMemoryOff, true} : ResidencyDecision{ResidencyChoice::Left, false};
 }
 
-std::optional<Card> first_card() {
-  IDXGIFactory1* factory = nullptr;
-  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))) || factory == nullptr)
-    return std::nullopt;
-  // Prefer the high-performance adapter. The renderer may skip it if device creation fails.
-  IDXGIFactory6* by_preference = nullptr;
-  if (FAILED(factory->QueryInterface(__uuidof(IDXGIFactory6), reinterpret_cast<void**>(&by_preference))))
-    by_preference = nullptr;
-  const auto next = [&](UINT i, IDXGIAdapter1** adapter) {
-    return by_preference != nullptr
-               ? by_preference->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                                                           __uuidof(IDXGIAdapter1), reinterpret_cast<void**>(adapter))
-               : factory->EnumAdapters1(i, adapter);
-  };
-  std::optional<Card> found;
-  IDXGIAdapter1* adapter = nullptr;
-  for (UINT i = 0; !found && next(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
-    if (adapter == nullptr) break;
-    DXGI_ADAPTER_DESC1 desc{};
-    if (SUCCEEDED(adapter->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
-      Card card;
-      card.name = utf8(std::wstring_view(desc.Description, wcsnlen(desc.Description, std::size(desc.Description))));
-      card.vendor = desc.VendorId;
-      card.luid = std::bit_cast<u64>(desc.AdapterLuid);
-      card.dedicated_bytes = desc.DedicatedVideoMemory;
-      // What the host lets this process use of it now, for the log: an 8 GiB
-      // card can have less than 7 GiB of budget (why upstream closed #3764).
-      IDXGIAdapter3* newer = nullptr;
-      if (SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&newer))) &&
-          newer != nullptr) {
-        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-        if (SUCCEEDED(newer->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
-          card.budget_bytes = info.Budget;
-        newer->Release();
-      }
-      found = std::move(card);
-    }
-    adapter->Release();
-    adapter = nullptr;
-  }
-  if (by_preference != nullptr) by_preference->Release();
-  factory->Release();
-  return found;
-}
-
 void choose_residency_priority() {
   const bool on = hle::perfsw::residency_by_card.on();
   const wchar_t* const env = _wgetenv(L"LARP_RESIDENCY_PRIORITY");
@@ -311,12 +255,12 @@ std::string describe_game_dir(const std::optional<Path>& path) {
 
 QuietTitleWatchdog::QuietTitleWatchdog(uptr flag) {
   worker_ = std::thread([this, flag] {
-    SetThreadDescription(GetCurrentThread(), L"larp-watchdog-off");
+    platform::name_watchdog_thread();
     // The guard joins this worker before the mapped image is dropped, so the
     // writable byte stays valid for the worker's life.
     std::unique_lock lock(mu_);
     while (!stop_) {
-      InterlockedOr8(reinterpret_cast<char*>(flag), 1);
+      platform::set_flag_bit(flag);
       wake_.wait_for(lock, std::chrono::milliseconds(500), [this] { return stop_; });
     }
   });
@@ -334,23 +278,5 @@ QuietTitleWatchdog::~QuietTitleWatchdog() {
 }
 
 bool title_watchdog_off(std::optional<std::string_view> value) noexcept { return value && trimmed(*value) == "0"; }
-
-namespace {
-
-BOOL WINAPI console_notice(DWORD kind) {
-  static constexpr std::string_view kWhat[] = {"Ctrl+C", "Ctrl+Break", "the console window was closed"};
-  const std::string_view what = kind < std::size(kWhat)        ? kWhat[kind]
-                                : kind == CTRL_LOGOFF_EVENT   ? std::string_view("the user logged off")
-                                : kind == CTRL_SHUTDOWN_EVENT ? std::string_view("Windows is shutting down")
-                                                              : std::string_view("a console notice");
-  hle::gameinput::shutdown();
-  log_text(Level::Warn, "larp::run", std::format("ending: {} (the system ends the process now; no crash)", what));
-  log_flush();
-  return FALSE;  // on to the default handler, which ends the process
-}
-
-}  // namespace
-
-void report_console_notices() { SetConsoleCtrlHandler(&console_notice, TRUE); }
 
 }  // namespace larp::app::start

@@ -9,6 +9,13 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(LARP_TESTS "Build unit tests" ON)
 option(LARP_TRACY "Build with the Tracy profiler client (zones in include/larp/core/prof.h)" OFF)
 
+# Windows (MSVC, or MinGW-w64 GCC as a cross-build) and Linux. src/core/platform_linux.cpp and the Linux build
+# (cmake/LinuxTests.cmake) use Linux's own interfaces (userfaultfd, PAGEMAP_SCAN, futex), so another Unix
+# (macOS, the BSDs) stops here rather than failing later on a Linux header.
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Windows" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "${CMAKE_SYSTEM_NAME} is not supported: larpcity builds on Windows and Linux")
+endif()
+
 # Inlining (neo): CMake's RelWithDebInfo default, which the step build also passes, is /O2 /Ob1, so the
 # compiler inlines only functions declared inline: small accessors (a lock's constructor, an atomic load, a
 # vector's size) stay calls on the per-draw paths. /Ob2 lets it inline any function it judges worth it, as
@@ -100,9 +107,14 @@ else()
   add_compile_options(-Wall -Wextra -Werror "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>")
 endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-  # GCC (16.2 or later): the MinGW-w64 cross-build (cmake/Toolchain-mingw-gcc.cmake).
-  if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16.2)
-    message(FATAL_ERROR "GCC ${CMAKE_CXX_COMPILER_VERSION}: GCC 16.2 or later is needed")
+  # GCC (15 or later): the MinGW-w64 cross-build (cmake/Toolchain-mingw-gcc.cmake) and the Linux build. 14 lacks
+  # std::format's debug specifier ({:?}). The Linux build is tested with 15 and 16; the cross-build with 16 only.
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)
+    message(FATAL_ERROR "GCC ${CMAKE_CXX_COMPILER_VERSION}: GCC 15 or later is needed")
+  endif()
+  # GCC before 16 warns falsely inside libstdc++'s inlined allocators (std::vector, std::string) at -O2 (seen with 14).
+  if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wno-free-nonheap-object;-Wno-stringop-overflow>")
   endif()
   # -fno-strict-aliasing and -ffp-contract=off as design/ARCHITECTURE.md §1.2 sets them (bit-exact floats against
   # the Rust); off the warnings GCC has and MSVC/clang do not (MSVC pragmas, false positives in libstdc++,
@@ -124,6 +136,9 @@ if(MINGW)
   # The assembler makes every aligned vector move an unaligned one (as fast on an aligned address).
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-Wa,-muse-unaligned-vector-move>")
   include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/include/mingw)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # The MSVC CRT calls the shared sources make on a path.
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${PROJECT_SOURCE_DIR}/include/larp/core/linux_compat.h>")
 endif()
 
 include(cmake/LarpTarget.cmake)
@@ -140,7 +155,8 @@ larp_library(larp_core
   src/core/perf_log.cpp
   src/core/config.cpp
   src/core/i18n.cpp
-  $<IF:$<PLATFORM_ID:Windows>,src/core/platform_win.cpp,src/core/platform_posix.cpp>)
+  $<$<PLATFORM_ID:Windows>:src/core/platform_win.cpp>
+  $<$<PLATFORM_ID:Linux>:src/core/platform_linux.cpp>)
 if(LARP_TRACY)
   # Every library, test and tool links larp_core, so the client's headers and compile definitions reach every target
   # that includes include/larp/core/prof.h.
@@ -555,7 +571,7 @@ larp_library(larp_shader
   src/shader/emit/bitcode.cpp
   src/shader/emit/pairs.cpp
   src/shader/emit/container.cpp
-  src/shader/emit/validator_win.cpp)
+  $<$<PLATFORM_ID:Windows>:src/shader/emit/validator_win.cpp>)
 target_link_libraries(larp_shader PUBLIC larp_core larp_formats)
 # larp-shader emit/wave.rs, counted.rs and threading.rs.
 target_sources(larp_shader PRIVATE src/shader/emit/wave.cpp src/shader/emit/counted.cpp src/shader/emit/threading.cpp)
@@ -614,7 +630,9 @@ target_sources(larp_shader PRIVATE src/shader/io.cpp src/shader/emit/shader.cpp 
 larp_library(larp_hle
   src/hle/gpu_hooks.cpp
   src/hle/registry.cpp
+  src/hle/host.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/host_win.cpp>
+  src/hle/runtime.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/runtime_win.cpp>
   src/hle/resolver.cpp
   src/hle/pending.cpp
@@ -622,7 +640,9 @@ larp_library(larp_hle
   src/hle/modules/kernel.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/kernel_win.cpp>
   $<$<PLATFORM_ID:Windows>:src/hle/modules/files_win.cpp>
+  src/hle/modules/placement.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/placement_win.cpp>
+  src/hle/modules/waits.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/waits_win.cpp>
   src/hle/modules/gameinput.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/gameinput_win.cpp>
@@ -662,6 +682,7 @@ larp_library(larp_hle
   $<$<PLATFORM_ID:Windows>:src/hle/modules/lifecycle_win.cpp>
   src/hle/modules/storage.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/storage_win.cpp>
+  src/hle/modules/display.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/display_win.cpp>
   src/hle/modules/xgamesave.cpp
   $<$<PLATFORM_ID:Windows>:src/hle/modules/xgamesave_win.cpp>
@@ -733,7 +754,7 @@ if(WIN32)
   # Keyboard key caps for the title's button prompts (LARP_PROMPTS): the style's choice and the hook's placing.
   target_sources(larp PRIVATE apps/larp/prompts.cpp apps/larp/prompts_style.cpp)
   # What `larp run` reads and decides before the title's image is touched (run.rs, main.rs).
-  target_sources(larp PRIVATE apps/larp/start.cpp)
+  target_sources(larp PRIVATE apps/larp/start.cpp apps/larp/start_win.cpp)
   # `larp nv-profile` (nvprofile.rs).
   target_sources(larp PRIVATE apps/larp/nvprofile.cpp)
   # `larp zip-logs` (ziplogs.rs).
@@ -845,6 +866,7 @@ if(LARP_TESTS)
     tests/unit/loader/crash_test.cpp
     tests/unit/loader/crash_report_test.cpp
     tests/unit/loader/loader_test.cpp
+    tests/unit/loader/callhook_test.cpp
     tests/unit/pipeline/cache_test.cpp
     tests/unit/hle/hle1_test.cpp
     tests/unit/hle/hle2_test.cpp
@@ -1053,7 +1075,8 @@ if(LARP_TESTS)
     apps/larp/mips.cpp apps/larp/subrender.cpp apps/larp/subrender_thunks.asm apps/larp/heap_events.cpp)
   # The prompt style's choice and the keys the key caps show.
   target_sources(larp_unit PRIVATE tests/unit/apps/prompts_test.cpp apps/larp/prompts_style.cpp)
-  target_sources(larp_unit PRIVATE tests/unit/apps/start_test.cpp apps/larp/start.cpp)
+  target_sources(larp_unit PRIVATE tests/unit/apps/start_test.cpp tests/unit/apps/start_win_test.cpp
+    apps/larp/start.cpp apps/larp/start_win.cpp)
   # Regressions taken from pull requests of the public repository (larpcity-neo#7, #9, #10), a file each.
   target_sources(larp_unit PRIVATE tests/unit/hle/script_press_test.cpp)
   target_sources(larp_unit PRIVATE tests/unit/hle/async_pending_test.cpp)
@@ -2270,3 +2293,8 @@ include(cmake/Launcher.cmake)
 
 # The MinGW-w64 GCC cross-build: GNU counterparts of MASM, #pragma comment(lib) and /DELAYLOAD.
 include(cmake/MinGW.cmake)
+
+# The Linux build: what it builds and tests until the loader, HLE and GPU layer are ported.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  include(cmake/LinuxTests.cmake)
+endif()

@@ -2,8 +2,6 @@
 
 #include <windows.h>
 
-#include <psapi.h>
-
 #include <cstdlib>
 #include <format>
 #include <fstream>
@@ -108,18 +106,6 @@ struct FileResult : SwitchFile {
 FileResult& file_result() {
   static FileResult result;
   return result;
-}
-
-Machine this_machine() {
-  Machine pc;
-  MEMORYSTATUSEX mem{};
-  mem.dwLength = sizeof mem;
-  if (GlobalMemoryStatusEx(&mem) != 0) pc.ram_gib = mem.ullTotalPhys >> 30;
-  PERFORMANCE_INFORMATION info{};
-  info.cb = sizeof info;
-  if (K32GetPerformanceInfo(&info, sizeof info) != 0 && info.CommitLimit > info.CommitTotal)
-    pc.commit_headroom_gib = (static_cast<u64>(info.CommitLimit - info.CommitTotal) * info.PageSize) >> 30;
-  return pc;
 }
 
 }  // namespace

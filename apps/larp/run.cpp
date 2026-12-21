@@ -536,6 +536,7 @@ int run(const RunArgs& args, const nvprofile::StartHeap& heap) {
     title_hooks::render_phases_create(hash, base);
     title_hooks::reflex(hash, base);
     title_hooks::global_tables(hash, base);
+    title_hooks::job_pool(hash, base);
     title_hooks::descriptor_tables(hash, base);
     title_hooks::wcheap_final(hash, base);
     // The upscaler's imports (imports.h).

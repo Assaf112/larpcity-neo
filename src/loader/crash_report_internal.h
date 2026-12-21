@@ -15,6 +15,10 @@ struct CodeName {
   std::string_view note;
 };
 
+[[nodiscard]] inline bool image_range_fits(u32 image_size, u32 rva, u64 size) noexcept {
+  return rva != 0 && rva <= image_size && size <= u64{image_size} - rva;
+}
+
 // The named code, or null.
 [[nodiscard]] const CodeName* code_entry(u32 code) noexcept;
 

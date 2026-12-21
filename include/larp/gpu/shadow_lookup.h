@@ -45,6 +45,7 @@ struct Made {
 };
 
 struct LookupHooks {
+  bool (*direct_slab)() = nullptr;
   // host: a buffer of the copies' pool in the PC's memory, mapped (Host::shared_buffer).
   Made (*shared_buffer)(u64 size) = nullptr;
   // host: an unordered-access buffer in the card's memory (Host::uav_buffer).
@@ -157,13 +158,14 @@ void memory_line();
 
 // An upload of title memory to a copy in the card's memory, waiting for the
 // next submission: the caller copies `len` bytes from `offset` in `upload`
-// to the start of `copy` ahead of the submission's lists.
+// to `dst_at` in `copy` ahead of the submission's lists.
 struct OwnedSend {
   ShadowRef copy;
   staging::Kept upload;
   u64 offset = 0;
   u64 len = 0;
   std::optional<usize> arena;
+  u64 dst_at = 0;
   [[nodiscard]] bool own_buffer() const noexcept { return !arena; }
 };
 // The whole of `copy`'s buffer goes up from title memory (ShadowHooks::owned_upload).

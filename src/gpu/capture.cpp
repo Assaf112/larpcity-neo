@@ -203,6 +203,16 @@ void save(u64 n, u32 width, u32 height, usize pitch, bool bgra, std::span<const 
 }
 
 void detail::save_as(std::string_view name, u32 width, u32 height, usize pitch, bool bgra, std::span<const u8> rows) {
+  if (width == 0 || height == 0 || width > ~usize{0} / 4) {
+    warn("capture: picture not saved; invalid dimensions");
+    return;
+  }
+  const usize row_bytes = static_cast<usize>(width) * 4;
+  if (pitch < row_bytes || (height > 1 && pitch > (~usize{0} - row_bytes) / (height - 1)) ||
+      rows.size() < static_cast<usize>(height - 1) * pitch + row_bytes) {
+    warn("capture: picture not saved; rows do not cover the image");
+    return;
+  }
   const std::optional<std::string>& f = folder();
   if (!f) return;
   const u32 w = std::max<u32>(width / 2, 1);
@@ -322,6 +332,10 @@ void save_read_back(u64 frame, ID3D12Resource* buffer, const D3D12_PLACED_SUBRES
   }
   void* data = nullptr;
   if (FAILED(C().map(buffer, &data))) return;
+  if (data == nullptr) {
+    C().unmap(buffer);
+    return;
+  }
   const usize len = static_cast<usize>(f.RowPitch) * static_cast<usize>(f.Height);
   save(frame, f.Width, f.Height, f.RowPitch, bgra, std::span<const u8>(static_cast<const u8*>(data), len));
   C().unmap(buffer);

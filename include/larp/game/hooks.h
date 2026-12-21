@@ -674,6 +674,14 @@ LARP_GAME_STRUCT(StreamPager, LARP_GAME_HOOKS_STREAM_PAGER_FIELDS);
   F(blocks, usize)
 LARP_GAME_STRUCT(GlobalTables, LARP_GAME_HOOKS_GLOBAL_TABLES_FIELDS);
 
+/// The frame task graph's parallel-for context pool. Only its maker's call
+/// of the shared lookup is retargeted, so the other title pools are untouched.
+#define LARP_GAME_HOOKS_JOB_POOL_FIELDS(F) \
+  F(size_lookup, CallSite)                  \
+  F(lookup, usize)                          \
+  F(hash, u32)
+LARP_GAME_STRUCT(JobPool, LARP_GAME_HOOKS_JOB_POOL_FIELDS);
+
 /// What describes the title's descriptor tables to the layer. A transient
 /// table is filled whole by one of two functions and bound right after; the
 /// persistent tables of the global blocks are objects made once at init.
@@ -1065,6 +1073,7 @@ LARP_GAME_STRUCT(FirstPerson, LARP_GAME_HOOKS_FIRST_PERSON_FIELDS);
   /* thread; token 0 runs the item as WaitFrameEventX(origin).             */ \
   F(post_frame_token, std::optional<Function>)                                \
   F(global_tables, std::optional<GlobalTables>)                               \
+  F(job_pool, std::optional<JobPool>)                                         \
   F(descriptor_tables, std::optional<DescriptorTables>)                       \
   F(wcheap, std::optional<WcHeapWrites>)                                      \
   F(upscaler_mode, std::optional<UpscalerMode>)                               \

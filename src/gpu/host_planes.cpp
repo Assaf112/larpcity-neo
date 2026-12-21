@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "larp/gpu/barriers.h"
+#include "larp/gpu/host_retire.h"
 #include "larp/gpu/layouts.h"
 
 namespace larp::gpu::host {
@@ -37,18 +38,36 @@ struct Made {
 // What the pass draws with: the heap of its views of twins, and per kind of twin (16-bit steps or floats) and depth
 // format the root signature and pipeline, made when first needed (none: the host refused).
 struct PlanePass {
-  ID3D12DescriptorHeap* views = nullptr;
-  usize cpu = 0;
-  u64 gpu = 0;
-  u32 step = 0;
-  std::atomic<u32> next{0};
+  std::shared_ptr<PlaneRing> ring;
+  bool private_attempted = false;
   std::mutex made_mu;
+  std::shared_ptr<PlaneRing> fallback(const PlanesCalls& c);
   std::vector<Made> made;
 
   std::optional<PlanePipeline> pipeline(bool steps, i32 format);
 };
 
-// host.rs's plane_pass(): made once (the Rust's OnceLock), none where there is no host or no heap.
+std::expected<PlaneHeap, WinError> make_views(const PlanesCalls& c, u32 count) {
+  constexpr auto kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+  const auto heap = c.create_descriptor_heap({kind, count, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0});
+  if (!heap) return std::unexpected(heap.error());
+  if (!*heap) return std::unexpected(error_empty());
+  PlaneHeap views{{*heap, c.release}, c.heap_cpu_start(*heap), c.heap_gpu_start(*heap), c.increment_size(kind)};
+  if (!views.cpu || !views.gpu || !views.step) return std::unexpected(error_empty());
+  return views;
+}
+
+std::shared_ptr<PlaneRing> PlanePass::fallback(const PlanesCalls& c) {
+  const std::lock_guard lock(made_mu);
+  if (!private_attempted) {
+    private_attempted = true;
+    if (auto views = make_views(c, kPlaneViews))
+      ring = std::make_shared<PlaneRing>(std::move(*views));
+  }
+  return ring;
+}
+
+// Pipeline state is independent of the optional private descriptor heap.
 std::mutex g_pass_mu;
 bool g_pass_done = false;
 PlanePass* g_pass = nullptr;
@@ -56,24 +75,7 @@ PlanePass* g_pass = nullptr;
 PlanePass* plane_pass() {
   const std::lock_guard lock(g_pass_mu);
   if (g_pass_done) return g_pass;
-  PlanePass* made = nullptr;
-  const PlanesCalls& c = calls();
-  if (c.host()) {
-    const D3D12_DESCRIPTOR_HEAP_TYPE kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    D3D12_DESCRIPTOR_HEAP_DESC desc{};
-    desc.Type = kind;
-    desc.NumDescriptors = kPlaneViews;
-    desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-    desc.NodeMask = 0;
-    if (const auto views = c.create_descriptor_heap(desc)) {
-      made = new PlanePass;  // lives as long as the process (reset_plane_pass leaks it)
-      made->cpu = c.heap_cpu_start(*views);
-      made->gpu = c.heap_gpu_start(*views);
-      made->step = c.increment_size(kind);
-      made->views = *views;
-    }
-  }
-  g_pass = made;
+  if (calls().host()) g_pass = new PlanePass;
   g_pass_done = true;
   return g_pass;
 }
@@ -195,6 +197,7 @@ void set_planes_calls(const PlanesCalls& c) {
   take(merged.copy_region, c.copy_region);
   take(merged.barrier, c.barrier);
   take(merged.log, c.log);
+  take(merged.retirements, c.retirements);
   const std::lock_guard lock(g_calls_mu);
   g_calls = merged;
   g_calls_set = true;
@@ -219,12 +222,24 @@ std::expected<std::vector<u8>, WinError> compile(std::string_view source, const 
   return std::move(*r.code);
 }
 
-void record_plane_pass(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* plane) {
-  const PlanesCalls& c = calls();
+namespace {
+
+// larp-more-better af6892c, host.rs PlaneViews. Hold both textures and the
+// descriptor allocation through the recording and every submission using it.
+struct PlaneViews {
+  PlaneLease lease;
+  std::shared_ptr<resource::HostTexture> depth, plane;
+};
+
+bool record_pass(const PlanesCalls& c, ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* plane,
+                 const list::HostList* owner, const std::shared_ptr<PlaneViews>& held) {
   // Both asked before either is looked at, as the Rust's tuple is.
   const bool has_host = c.host();
   PlanePass* pass = plane_pass();
-  if (!has_host || pass == nullptr) return;
+  if (!pass) return false;
+  // Callers without a recording owner have no main ring or lifetime for overflow heaps.
+  if (!owner && !pass->fallback(c)) return false;
+  if (!has_host) return false;
   const D3D12_RESOURCE_DESC of = c.desc(depth);
   const D3D12_RESOURCE_DESC twin = c.desc(plane);
   // An R16 typeless twin (53) holds steps, read as R16_UINT (57); an R32 typeless one floats, read as R32_FLOAT
@@ -232,18 +247,31 @@ void record_plane_pass(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, I
   const bool steps = twin.Format == 53;
   const i32 format = of.Format == 44 ? 45 : of.Format == 19 ? 20 : static_cast<i32>(of.Format);
   const std::optional<PlanePipeline> pipeline = pass->pipeline(steps, format);
-  if (!pipeline) return;
+  if (!pipeline) return false;
   const u32 slices = of.DepthOrArraySize;
   const u32 mips = of.MipLevels;
-  if (slices == 0 || mips == 0) return;
-  // Bind invariant descriptor heap, root signature, PSO and topology once before the (slice, mip) loop.
-  c.set_descriptor_heap(list, pass->views);
+  const u32 count = slices * mips;  // Both fields are UINT16.
+  if (!count || count > D3D12_REQ_SUBRESOURCES) return false;
+  PlaneLease& lease = held->lease;
+  const bool kept = owner && lease.take(owner->bound_ring(), count);
+  if (!kept && !lease.take(pass->fallback(c), count)) {
+    auto overflow = make_views(c, count);
+    if (!overflow) {
+      host_list_calls().fail(std::format("depth planes: no overflow heap for {} views ({})", count,
+                                         error_text(overflow.error())));
+      return false;
+    }
+    lease.overflow = std::move(*overflow);
+  }
+  if (owner) owner->hold(held);
+  const PlaneHeap& views = lease.views();
+  if (!kept) c.set_descriptor_heap(list, views.heap.get());
   c.set_root_signature(list, pipeline->root);
   c.set_pipeline(list, pipeline->pipeline);
   c.set_topology(list, static_cast<D3D_PRIMITIVE_TOPOLOGY>(4));
   for (u32 slice = 0; slice < slices; ++slice) {
     for (u32 mip = 0; mip < mips; ++mip) {
-      const u32 slot = pass->next.fetch_add(1, std::memory_order_relaxed) % kPlaneViews;
+      const u32 slot = lease.slot(slice * mips + mip);
       D3D12_SHADER_RESOURCE_VIEW_DESC view{};
       view.Format = static_cast<DXGI_FORMAT>(steps ? 57 : 41);
       view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
@@ -262,9 +290,9 @@ void record_plane_pass(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, I
       // Rust's shifts mask their amount (a release build); a texture has under 64 mips.
       const u32 width = static_cast<u32>(std::max<u64>(of.Width >> (mip & 63), 1));
       const u32 height = std::max<u32>(of.Height >> (mip & 31), 1);
-      const u32 at = slot * pass->step;
-      const usize cpu = pass->cpu + static_cast<usize>(at);
-      const u64 gpu = pass->gpu + u64{at};
+      const usize at = usize{slot} * views.step;
+      const usize cpu = views.cpu + at;
+      const u64 gpu = views.gpu + at;
       c.create_srv(plane, view, cpu);
       c.shows_wrote(cpu, plane, "as a pass's view of a plane");
       c.set_root_table(list, 0, gpu);
@@ -276,6 +304,30 @@ void record_plane_pass(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, I
       resource::g_planes[0].fetch_add(1, std::memory_order_relaxed);
     }
   }
+  return kept;
+}
+
+}  // namespace
+
+bool record_list_plane_pass(const list::HostList& list, const std::shared_ptr<resource::HostTexture>& depth,
+                            const std::shared_ptr<resource::HostTexture>& plane) {
+  // A closed recording can be submitted again. Only retire after the list
+  // lets go, including submissions still registering with the host.
+  const PlanesCalls& c = calls();
+  Retirement& queue = c.retirements ? *c.retirements : retirement();
+  std::shared_ptr<PlaneViews> held(new PlaneViews, [&queue](PlaneViews* views) {
+    queue.retire(Retired(std::unique_ptr<PlaneViews>(views)));
+  });
+  held->depth = depth;
+  held->plane = plane;
+  return record_pass(c, list.list, depth->texture, plane->texture, &list, held);
+}
+
+void record_plane_pass(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* plane) {
+  // No recording owner in the refdiff harness. Never issue real draws through this entry.
+  const PlanesCalls& c = calls();
+  if (c.draw == detail::real_planes_calls().draw) return;
+  (void)record_pass(c, list, depth, plane, nullptr, std::make_shared<PlaneViews>());
 }
 
 void record_twin_copy(ID3D12GraphicsCommandList* list, const resource::HostTexture& depth_texture,

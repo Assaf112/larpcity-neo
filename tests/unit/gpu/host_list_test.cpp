@@ -288,6 +288,32 @@ TEST(gpu_host_list_uses_counts) {
   put_back();
 }
 
+// The ring behind texture_writes_bloom: each slot knows the write it holds, so a
+// slot reused 64 writes on, or one not stored yet, answers all ones.
+TEST(gpu_host_list_texture_writes_bloom_knows_its_writes) {
+  stand_ins();
+  ls::HostList list;
+  const auto t = texture(std::nullopt);
+  const auto r = reinterpret_cast<gpu::object::This>(usize{0x40});
+  const u64 bit = ho::texture_bloom_bit(t.get());
+  const auto write_once = [&] {
+    (void)list.uses(r, t, 0x80);  // a read
+    (void)list.uses(r, t, 0x8);   // then a write
+  };
+  CK(list.texture_writes_bloom(0, 0) == 0);
+  CK(list.texture_writes_bloom(0, 1) == ~u64{0});  // nothing stored for write 0 yet
+  write_once();
+  CK(list.texture_writes() == 1);
+  CK(list.texture_writes_bloom(0, 1) == bit);
+  for (int i = 0; i < 64; ++i) write_once();
+  CK(list.texture_writes() == 65);
+  CK(list.texture_writes_bloom(1, 65) == bit);  // the last 64
+  CK(list.texture_writes_bloom(0, 65) == ~u64{0});  // more than 64
+  CK(list.texture_writes_bloom(0, 1) == ~u64{0});  // write 0's slot now holds write 64
+  CK(list.texture_writes_bloom(65, 66) == ~u64{0});  // not written yet
+  put_back();
+}
+
 TEST(gpu_host_list_own_moved_and_back) {
   stand_ins();
   ls::HostList list;
@@ -330,6 +356,42 @@ TEST(gpu_host_list_own_back_barriers_use_stack_for_small_batches) {
   }
   CK(barriers == 9);
   put_back();
+}
+
+TEST(gpu_host_small_batch_reserve_sets_capacity) {
+  const usize sizes[] = {8, 17, 33};
+  for (const usize n : sizes) {
+    ho::SmallBatch<int, 8> batch;
+    batch.reserve(n);
+    CHECK(batch.capacity() >= n);
+    const usize capacity = batch.capacity();
+    for (usize i = 0; i < n; ++i) batch.push_back(static_cast<int>(i));
+    CHECK(batch.capacity() == capacity);
+    REQUIRE(batch.size() == n);
+    for (usize i = 0; i < n; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+  }
+}
+
+TEST(gpu_host_small_batch_reserve_preserves_elements) {
+  ho::SmallBatch<int, 8> batch;
+  for (usize i = 0; i < 5; ++i) batch.push_back(static_cast<int>(i));
+  CHECK(batch.capacity() == 8);
+  batch.reserve(20);
+  CHECK(batch.capacity() >= 20);
+  REQUIRE(batch.size() == 5);
+  for (usize i = 0; i < 5; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+  for (usize i = 5; i < 12; ++i) batch.push_back(static_cast<int>(i));
+  REQUIRE(batch.size() == 12);
+  for (usize i = 0; i < 12; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+  batch.reserve(64);
+  CHECK(batch.capacity() >= 64);
+  REQUIRE(batch.size() == 12);
+  for (usize i = 0; i < 12; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
+  const usize capacity = batch.capacity();
+  for (usize i = 12; i < 40; ++i) batch.push_back(static_cast<int>(i));
+  CHECK(batch.capacity() == capacity);
+  REQUIRE(batch.size() == 40);
+  for (usize i = 0; i < 40; ++i) CHECK(batch.data()[i] == static_cast<int>(i));
 }
 
 TEST(gpu_host_list_twins) {

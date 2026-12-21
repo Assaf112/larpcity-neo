@@ -373,7 +373,8 @@ std::string_view encoding_name(Encoding e) noexcept {
   static constexpr std::string_view kNames[] = {"Sop2", "Sopk", "Sop1", "Sopc", "Sopp", "Smem", "Vop2",
                                                 "Vop1", "Vopc", "Vop3", "Vop3p", "Vintrp", "Ds", "Mubuf",
                                                 "Mtbuf", "Mimg", "Exp", "Flat", "Global", "Scratch"};
-  return kNames[static_cast<usize>(e)];
+  const usize index = static_cast<usize>(e);
+  return index < std::size(kNames) ? kNames[index] : "unknown";
 }
 
 std::optional<std::string_view> name(Encoding encoding, u16 op) noexcept { return lookup_name(encoding, op); }

@@ -3,6 +3,7 @@
 #include "larp/gpu/host_list.h"
 
 #include <algorithm>
+#include <bit>
 #include <format>
 
 #include "larp/core/hash.h"
@@ -139,6 +140,7 @@ void set_host_list_calls(const HostListCalls& c) noexcept {
   take(merged.cardzones_own, c.cardzones_own);
   take(merged.query_outside, c.query_outside);
   take(merged.record_twin_copy, c.record_twin_copy);
+  take(merged.record_list_plane_pass, c.record_list_plane_pass);
   take(merged.record_plane_pass, c.record_plane_pass);
   take(merged.end_event, c.end_event);
   take(merged.close, c.close);
@@ -211,11 +213,34 @@ bool HostList::uses(object::This resource, const std::shared_ptr<resource::HostT
   if (before == cls) return false;
   uses_changed.fetch_add(1, std::memory_order_relaxed);
   // (A texture the list names first has no draw of the list that made it readable.)
-  if (write && before != 0) texture_writes_.fetch_add(1, std::memory_order_relaxed);
+  if (write && before != 0) {
+    // The count is taken before the slot is stored, and uses() may run on
+    // another thread than texture_writes_bloom() (DLSS-FG inputs): each slot
+    // carries the write it belongs to, so a reader that sees the count before
+    // the slot, or a slot already reused 64 writes on, answers all ones.
+    const u64 seq = texture_writes_.fetch_add(1, std::memory_order_acq_rel);
+    const u64 bit = host::texture_bloom_bit(copy.get());
+    const u64 index = bit == 0 ? kNoBloomBit : static_cast<u64>(std::countr_zero(bit));
+    texture_write_ring_[seq & 63].store((seq + 1) << 7 | index, std::memory_order_release);
+  }
   return true;
 }
 
-u64 HostList::texture_writes() const noexcept { return texture_writes_.load(std::memory_order_relaxed); }
+u64 HostList::texture_writes() const noexcept { return texture_writes_.load(std::memory_order_acquire); }
+
+u64 HostList::texture_writes_bloom(u64 from, u64 to) const noexcept {
+  if (to <= from) return 0;
+  if (to - from > 64) return ~u64{0};
+  u64 mask = 0;
+  for (u64 i = from; i < to; ++i) {
+    const u64 slot = texture_write_ring_[i & 63].load(std::memory_order_acquire);
+    // Not stored yet, or already another write's: unknown.
+    if (slot >> 7 != i + 1) return ~u64{0};
+    const u64 index = slot & 127;
+    if (index != kNoBloomBit) mask |= u64{1} << index;
+  }
+  return mask;
+}
 
 std::pair<u64, u64> HostList::uses_key() const noexcept {
   return {id(), uses_changed.load(std::memory_order_relaxed)};
@@ -296,6 +321,16 @@ void HostList::own_back() const {
   if (!barriers.empty()) host::barrier(list, barriers.view());
 }
 
+void HostList::note_views_bound(std::shared_ptr<host::PlaneRing> ring) const {
+  std::lock_guard lock(twins_mu);
+  views_bound.swap(ring);
+}
+
+std::shared_ptr<host::PlaneRing> HostList::bound_ring() const {
+  std::lock_guard lock(twins_mu);
+  return views_bound;
+}
+
 void HostList::holds_twin(const std::shared_ptr<resource::Twin>& twin) const {
   std::lock_guard lock(twins_mu);
   twins.try_emplace(key(twin.get()), twin);
@@ -340,7 +375,12 @@ void HostList::twin_out(const std::shared_ptr<resource::HostTexture>& depth,
     const std::array<barriers::Texture, 2> written = c.depth_written(*depth);
     c.record_textures(list, std::span(&written[0], 1));
     own_use(plane, kPixelShaderResource);
-    if (c.record_plane_pass != nullptr) c.record_plane_pass(list, depth->texture, plane->texture);
+    if (c.record_list_plane_pass != nullptr) {
+      if (!c.record_list_plane_pass(*this, depth, plane)) views_unbound();
+    } else {
+      views_unbound();
+      if (c.record_plane_pass != nullptr) c.record_plane_pass(list, depth->texture, plane->texture);
+    }
     own_use(plane, kUnorderedAccess);
     c.record_textures(list, std::span(&written[1], 1));
   };
@@ -609,6 +649,7 @@ void HostList::clear() const {
   {
     std::lock_guard lock(twins_mu);
     twins.clear();
+    views_bound.reset();
   }
   pass_state.store(false, std::memory_order_relaxed);
   {

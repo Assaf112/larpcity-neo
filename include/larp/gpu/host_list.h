@@ -54,6 +54,10 @@ struct ID3D12GraphicsCommandList7;
 struct ID3D12Resource;
 struct D3D12_RESOURCE_BARRIER;
 
+namespace larp::gpu::host {
+class PlaneRing;
+}
+
 namespace larp::gpu::shadow {
 struct Shadow;
 }  // namespace larp::gpu::shadow
@@ -150,6 +154,8 @@ struct HostList {
   bool uses(object::This resource, const std::shared_ptr<resource::HostTexture>& copy, u32 wanted) const;
   // How often a texture the list names went from another use to one that writes it.
   [[nodiscard]] u64 texture_writes() const noexcept;
+  // Conservative 64-bit bloom mask of textures written in [from, to). Returns ~u64{0} if > 64 writes.
+  [[nodiscard]] u64 texture_writes_bloom(u64 from, u64 to) const noexcept;
   // (id, how often the last use of a texture it names changed).
   [[nodiscard]] std::pair<u64, u64> uses_key() const noexcept;
   // A barrier of the title's leaves the subresources `sub` of `copy` in host layout `layout` (`written`: the title
@@ -162,6 +168,10 @@ struct HostList {
   [[nodiscard]] std::optional<u32> layout_now(const resource::HostTexture& copy) const;
   // Before the close: every texture of the layer's own the list has out of its resting state goes back to it.
   void own_back() const;
+  // Only an actual title heap bind establishes a ring. Foreign commands can invalidate it.
+  void note_views_bound(std::shared_ptr<host::PlaneRing> ring) const;
+  void views_unbound() const { note_views_bound({}); }
+  [[nodiscard]] std::shared_ptr<host::PlaneRing> bound_ring() const;
   // The list's commands name a depth texture's twin: held until the list is reset.
   void holds_twin(const std::shared_ptr<resource::Twin>& twin) const;
   // Behind a barrier of the title's taking `sub` of depth texture `depth` into unordered access: its twin is given
@@ -359,6 +369,7 @@ struct HostList {
   mutable std::atomic<bool> has_barrier{false};
   mutable std::mutex twins_mu;
   mutable std::unordered_map<usize, std::shared_ptr<resource::Twin>> twins;
+  mutable std::shared_ptr<host::PlaneRing> views_bound;  // Behind twins_mu.
   mutable std::atomic<bool> pass_state{false};
   mutable std::atomic<u64> uses_changed{0};
   mutable std::atomic<u64> texture_writes_{0};
@@ -381,6 +392,10 @@ struct HostList {
   mutable OwnerMutex deferred_mu;
   // Copies the list holds, each at the place its address falls on, 0 for none (written under deferred_mu).
   mutable std::array<std::atomic<usize>, kHeldLately> held_lately{};
+  // Ring of the last 64 written textures (indexed by write & 63): (write + 1) << 7 | the texture's bloom bit index
+  // (kNoBloomBit for none). The write number lets a reader tell a slot not yet stored or already reused.
+  static constexpr u64 kNoBloomBit = 64;
+  mutable std::array<std::atomic<u64>, 64> texture_write_ring_{};
   // What the list does on the CPU when it is submitted (behind deferred_mu; host_defer.h).
   mutable host::Deferred deferred;
   // Upload memory for data the list's draws make, reused after a reset.
@@ -487,25 +502,38 @@ namespace larp::gpu::host {
 template <class T, usize N>
 class SmallBatch {
  public:
+  void reserve(usize n) {
+    if (n <= N) return;
+    if (!on_heap_) {
+      heap_.reserve(n);
+      heap_.assign(inline_.begin(), inline_.begin() + inline_count_);
+      on_heap_ = true;
+      return;
+    }
+    heap_.reserve(n);
+  }
   void push_back(const T& value) {
-    if (heap_.empty()) {
+    if (!on_heap_) {
       if (inline_count_ < N) {
         inline_[inline_count_++] = value;
         return;
       }
       heap_.reserve(2u * N);
       heap_.assign(inline_.begin(), inline_.end());
+      on_heap_ = true;
     }
     heap_.push_back(value);
   }
-  [[nodiscard]] bool empty() const noexcept { return heap_.empty() && inline_count_ == 0; }
-  [[nodiscard]] usize size() const noexcept { return heap_.empty() ? inline_count_ : heap_.size(); }
-  [[nodiscard]] const T* data() const noexcept { return heap_.empty() ? inline_.data() : heap_.data(); }
+  [[nodiscard]] bool empty() const noexcept { return on_heap_ ? heap_.empty() : inline_count_ == 0; }
+  [[nodiscard]] usize size() const noexcept { return on_heap_ ? heap_.size() : inline_count_; }
+  [[nodiscard]] usize capacity() const noexcept { return on_heap_ ? heap_.capacity() : N; }
+  [[nodiscard]] const T* data() const noexcept { return on_heap_ ? heap_.data() : inline_.data(); }
   [[nodiscard]] std::span<const T> view() const noexcept { return {data(), size()}; }
 
  private:
   std::array<T, N> inline_{};
   usize inline_count_ = 0;
+  bool on_heap_ = false;
   std::vector<T> heap_;
 };
 
@@ -545,6 +573,10 @@ struct HostListCalls {
   void (*record_twin_copy)(ID3D12GraphicsCommandList* list, const std::shared_ptr<resource::HostTexture>& depth,
                            const std::shared_ptr<resource::Twin>& twin, const std::array<u32, 6>& sub,
                            bool colour) = nullptr;
+  // The pass keeps its views on this recording. True if the title heaps stayed bound.
+  bool (*record_list_plane_pass)(const list::HostList& list, const std::shared_ptr<resource::HostTexture>& depth,
+                                 const std::shared_ptr<resource::HostTexture>& plane) = nullptr;
+  // Raw call for stand-ins that do not submit GPU work.
   void (*record_plane_pass)(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* plane) = nullptr;
 
   // ---- gpu-host-8b ----
@@ -600,6 +632,16 @@ void set_host_list_calls(const HostListCalls& calls) noexcept;
 
 // host.rs's fresh_id: a number no earlier call gave, never 0 (a host list's id at each reset).
 [[nodiscard]] u64 fresh_id() noexcept;
+
+// 1-bit bloom mask for a HostTexture* pointer (0 = unknown/conservative).
+[[nodiscard]] inline u64 texture_bloom_bit(const void* p) noexcept {
+  if (p == nullptr) return 0;
+  u64 h = static_cast<u64>(reinterpret_cast<uptr>(p)) >> 4;
+  h ^= h >> 33;
+  h *= 0xff51afd7ed558ccdULL;
+  h ^= h >> 33;
+  return u64{1} << (h & 63);
+}
 
 // Sets list.rs's, barriers.rs's, hudless.rs's and draw.rs's HostList entries from HostList (host_list_hooks.cpp),
 // each table read first and its other entries kept.

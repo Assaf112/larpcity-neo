@@ -35,6 +35,7 @@
 #include "larp/core/prof.h"
 #include "larp/gpu/neo_blobs.h"
 #include "larp/gpu/pipeline_parts.h"
+#include "larp/gpu/shader_cache.h"
 #include "larp/gpu/pso_pack.h"
 
 namespace larp::gpu::pipeline::blobs {
@@ -1208,6 +1209,7 @@ void prepare_host() { blobs::prepare_host(); }
 
 void save_pipeline_cache() {
   blobs::end();
+  shader_cache::checkpoint();
   blobs::save_created();
 }
 

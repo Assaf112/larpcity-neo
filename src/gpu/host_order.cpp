@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include "larp/core/log.h"
+#include "larp/core/switch.h"
 
 #include "larp/gpu/cardzones.h"
 #include "larp/gpu/host_flights.h"
@@ -306,22 +307,35 @@ void sends_signal(Host& host, std::array<u64, 2>& submitted, bool late) {
 void tiles_send(Host& host, bool unmaps, const std::function<void(void* queue)>& send) {
   const OrderCalls& c = table();
   send_tile_mappings(
-      unmaps, [&] { relay_calls().behind_copies(host, queues::kGraphics); },
+      unmaps, !unmaps && host.tiles_after_copies(), [&] { relay_calls().behind_copies(host, queues::kGraphics); },
       [&] { graphics_send(host, queues::kSendTiles, [](const Touch&) { return false; }); },
       [&] { host.sends_made.store(true, std::memory_order_relaxed); },
       [&] { c.submit_zone([&] { send(host.queues[queues::kGraphics]); }); });
 }
 
-void send_tile_mappings(bool unmaps, const std::function<void()>& wait_for_copies,
+void send_tile_mappings(bool unmaps, bool after_copies, const std::function<void()>& wait_for_copies,
                         const std::function<void()>& order_graphics_send,
                         const std::function<void()>& mark_graphics_send, const std::function<void()>& send) {
   if (unmaps) {
     wait_for_copies();
     order_graphics_send();
   } else {
+    // (larp-amd / port-gellhorn: a new mapping is no race with the copy queue's writes still in the air)
+    if (after_copies) wait_for_copies();
     mark_graphics_send();
   }
   send();
+}
+
+bool tiles_after_copies_allowed(bool amd, std::optional<std::string_view> setting) {
+  if (!setting) return amd;
+  std::string word(switches::detail::trimmed(*setting));
+  for (char& ch : word) {
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+  }
+  if (word == "1" || word == "on" || word == "true" || word == "yes") return true;
+  if (word == "0" || word == "off" || word == "false" || word == "no") return false;
+  return amd;
 }
 
 void geometry_tiles_sent(Host& host) {

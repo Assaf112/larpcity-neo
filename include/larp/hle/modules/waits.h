@@ -52,6 +52,11 @@ u32 WaitForSingleObjectEx(void* handle, u32 timeout_ms, i32 alertable);
 [[nodiscard]] HleModule module();
 
 namespace detail {
+// The `LARP_WAIT_SPIN_US` window, read once.
+[[nodiscard]] u32 wait_spin_us();
+// `Sleep(ms)` called from `caller`: its place in the main image goes to the
+// GPU layer's title_sleep, which calls `host_sleep`.
+void sleep_from(u32 ms, uptr caller, void (*host_sleep)(u32 ms));
 // WAIT_TIMEOUT.
 inline constexpr u32 kWaitTimeout = 258;
 // A steady clock in nanoseconds.

@@ -12,8 +12,8 @@
 //                stdout (play.log), the [advisor] lines on stderr unless LARP_NO_ADVISOR=1, and
 //                recommended-settings.txt beside options.ini, written anew at each start.
 //
-// Only probe(), check(), current_run() and run() touch the PC (syscheck_win.cpp); everything else takes
-// its PC as a Profile, which is how the unit tests give it written ones.
+// Only probe(), check(), current_run(), write_recommended() and run() touch the PC (probe() is syscheck_win.cpp,
+// the rest syscheck.cpp); everything else takes its PC as a Profile, which is how the unit tests give it written ones.
 #pragma once
 
 #include <map>
@@ -159,6 +159,9 @@ struct Report {
   double probe_ms = 0.0;  // what asking Windows took
 };
 [[nodiscard]] Report check(const Path& game_dir, const Current& now);
+// Writes `text` as recommended-settings.txt into `folder`, in place of what is there, and says how it went, for the
+// log. None: there is no such folder, and nothing is written.
+[[nodiscard]] std::string_view write_recommended(const std::optional<Path>& folder, std::string_view text);
 // The whole check, after hle::settings::load. `title_exe`: the title's program (its folder is the
 // game's); `series_s`: the console this run is.
 // Return a vendor for profile advice only when a single hardware adapter is confirmed.

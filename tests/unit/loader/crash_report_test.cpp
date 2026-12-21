@@ -23,6 +23,7 @@
 #include "larp/ffi/rust_gpu.h"
 #include "larp/loader/crash.h"
 #include "larp/loader/crash_report.h"
+#include "../../../src/loader/crash_report_internal.h"
 
 using namespace larp;
 namespace cd = larp::crash::detail;
@@ -271,6 +272,13 @@ TEST(crash_report_exception_classification) {
   CHECK(crash::code_name(0xC0000409) == "STATUS_STACK_BUFFER_OVERRUN");
   CHECK(crash::code_name(0x887A0005) == "DXGI_ERROR_DEVICE_REMOVED");
   CHECK(crash::code_name(0x12345678).empty());
+}
+
+TEST(crash_report_image_range_bounds) {
+  CHECK(cd::image_range_fits(0x2000, 0x1000, 0x1000));
+  CHECK(!cd::image_range_fits(0x2000, 0x1FFF, 2));
+  CHECK(!cd::image_range_fits(0x2000, 0x2000, 1));
+  CHECK(!cd::image_range_fits(0x2000, 0, 1));
 }
 
 TEST(crash_report_pipeline_context_is_scoped) {

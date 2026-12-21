@@ -1012,7 +1012,7 @@ design/       ARCHITECTURE.md  decisions/
 ref/          structure-compact.md
 include/larp/ core/  jobs/  cas/  pe/  formats/  game/  loader/  shader/  titlemem/  vram/  gpu/  hle/  titleglue/
 src/
-  core/       base.cpp arena.cpp hash.cpp config.cpp policy.cpp log.cpp counters.cpp platform_win.cpp platform_posix.cpp
+  core/       base.cpp arena.cpp hash.cpp config.cpp policy.cpp log.cpp counters.cpp platform_win.cpp platform_linux.cpp
               containers/  hot_poison.h  sites.inc  counters.inc
   jobs/  cas/
   pe/         image.cpp implib.cpp
@@ -1043,7 +1043,7 @@ Public headers live only under `include/larp/<lib>/`. A library's private header
 | 3 | `core/hash.h` | `core/hash.cpp` | BLAKE3-128/256, XXH3, `Key128` | Vectors; equality with Rust keys |
 | 4 | `core/config.h` (with `policy.h`) | `config.cpp`, `policy.cpp` | User directories; rule #1 | Unit (paths, symlinks, junctions) |
 | 5 | `core/log.h` | `core/log.cpp` | Structured, rate-limited, non-blocking log | Unit, TSan |
-| 6 | `core/platform.h` | `platform_win.cpp`, `platform_posix.cpp` | VM, write watch, threads, wait-on-address, mapped files, atomic writes | Unit on both operating systems |
+| 6 | `core/platform.h` | `platform_win.cpp`, `platform_linux.cpp` | VM, write watch, threads, wait-on-address, mapped files, atomic writes | Unit on both operating systems |
 | 7 | `pe/image.h` | `pe/image.cpp` | PE32+ parsing (headers, sections, imports, delay imports, exports, TLS, relocations, CodeView) | Fuzz; `inspect` text diff |
 | 8 | `formats/bcpack.h` | `formats/bcpack.cpp` | BCPack decode for BC1 and BC3–7 | `refdiff`, fuzz-diff |
 | 9 | `formats/texture.h` | `formats/texture.cpp` | Console texture layout, tile and detile | `refdiff` against `ref_texture_layout` and `ref_detile` |

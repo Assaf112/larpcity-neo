@@ -116,6 +116,35 @@ TEST(gpu_host_backs_padded_table_constants) {
   restore(saved);
 }
 
+TEST(gpu_host_backs_suballocated_root_cannot_read_the_next_slice) {
+  const auto saved = cb::readbacks::readbacks_calls();
+  const auto draw = gpu::draw::draw_hooks();
+  install();
+  static sh::ShadowRef slice;
+  auto source = sh::HostRef(made(), [](void* p) { let_go(static_cast<ID3D12Resource*>(p)); });
+  constexpr u64 start = 0x41000000;
+  slice = sh::Shadow::make(source, nullptr, 0x10000c00, start, 1537);
+  slice->slice_at = 3072;
+  slice->slice_bytes = 3072;
+  slice->owned_memory = true;
+  auto hooks = draw;
+  hooks.shadow_find = [](u64, u64) { return slice; };
+  gpu::draw::set_draw_hooks(hooks);
+  {
+    ls::HostList list;
+    list.padding_zeros_ = ls::ScratchPlace{nullptr, 256, 0, nullptr};
+    gpu::draw::Memo memo;
+    const auto view = gpu::draw::root_view(&list, memo, start, 16);
+    CK(view == 0x100000);
+    CK(g_said == " uav copy0:3072:1537 copy1537:256:63999 t400>c1");
+    CK(list.card_reads.size() == 1 && std::get<2>(list.card_reads.front()) == start + 1537);
+  }
+  slice->owned_memory = false;
+  slice.reset();
+  gpu::draw::set_draw_hooks(draw);
+  restore(saved);
+}
+
 TEST(gpu_host_backs_card_constants) {
   const cb::readbacks::ReadbacksCalls saved = cb::readbacks::readbacks_calls();
   install();

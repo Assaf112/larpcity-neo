@@ -4,15 +4,20 @@
 // has_messages, dred_on), hostmem's (host_device, host_video_memory_groups), cardmem's (host_initialized,
 // host_video_memory), texheap's (host_device) and draw's (host_present, host_depth_bounds).
 #include <array>
+#include <cstdlib>
+#include <format>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 
+#include "larp/core/log.h"
 #include "larp/gpu/cardmem.h"
 #include "larp/gpu/draw.h"
 #include "larp/gpu/host.h"
 #include "larp/gpu/host_adapter.h"
 #include "larp/gpu/host_device.h"
+#include "larp/gpu/host_order.h"
 #include "larp/gpu/host_report.h"
 #include "larp/gpu/hostmem.h"
 #include "larp/gpu/texheap.h"
@@ -51,6 +56,19 @@ std::optional<u32> Host::nvidia_driver_version() {
   std::call_once(answers.version_asked,
                  [this] { answers.version = nvidia_driver_version_of(adapter, create_calls().on_wine()); });
   return answers.version;
+}
+
+bool Host::tiles_after_copies() {
+  std::call_once(answers.tiles_asked, [this] {
+    const bool amd = adapter != nullptr && is_amd(adapter);
+    const char* raw = std::getenv("LARP_TILES_AFTER_COPIES");  // NOLINT(concurrency-mt-unsafe): read once
+    answers.tiles_after_copies =
+        tiles_after_copies_allowed(amd, raw != nullptr ? std::optional<std::string_view>(raw) : std::nullopt);
+    if (answers.tiles_after_copies)
+      log_text(Level::Info, "larp_gpu::host",
+               std::format("tile mappings: new mappings wait for the copy queue's writes in flight (amd={})", amd));
+  });
+  return answers.tiles_after_copies;
 }
 
 // ---- the hooks ----

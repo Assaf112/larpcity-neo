@@ -13,6 +13,7 @@
 #include "larp/loader/crash.h"
 #include "larp/loader/fault_guard.h"
 #include "larp/loader/hooks.h"
+#include "larp/loader/image.h"
 #include "larp/loader/stacks.h"
 #include "larp/loader/thunks.h"
 
@@ -210,6 +211,27 @@ TEST(crash_unwind_into_respects_stack_bounds) {
   crash::unwind_into(context, 0, 8, frames);
   REQUIRE(frames.size() == 1);
   CHECK(frames[0] == context.Rip);
+}
+
+TEST(loader_pointer_slot_accepts_zero_virtual_size_section) {
+  u8* const module = static_cast<u8*>(VirtualAlloc(nullptr, 0x3000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  if (module == nullptr) {
+    CHECK(false);
+    return;
+  }
+
+  constexpr u64 expected = 0x123456789abcdef0;
+  std::memcpy(module + 0x1000, &expected, sizeof expected);
+  pe::Section data{".data", 0x1000, 0, 0, 0x1000, 0xC0000040};
+  pe::ImageInfo info{};
+  info.size_of_image = 0x3000;
+  info.sections = std::span<const pe::Section>(&data, 1);
+  const loader::LoadedImage image = loader::LoadedImage::adopt(module, Path(), info);
+  const auto value = image.read_pointer(0x1000);
+  VirtualFree(module, 0, MEM_RELEASE);
+
+  REQUIRE(value.has_value());
+  CHECK(*value == expected);
 }
 
 // larp-loader crash.rs tests at 06c7b857.
@@ -430,6 +452,53 @@ TEST(crash_metadata_can_cross_snapshot_boundaries) {
   CHECK(cd::read_cstr_if_readable(pages.at(0xf7f), 129) == std::optional<std::string>(std::string(128, 'a')));
   CHECK(!cd::read_cstr_if_readable(pages.at(0xf7f), 128));
   CHECK(!cd::read_cstr_if_readable(pages.at(0xf7f), 0));
+}
+
+// console_insn::emulate owns clzero, including refusing a line that may not
+// be written: the fallback must not emulate it again.
+TEST(crash_emulate_amd_only_leaves_clzero_to_console_insn) {
+  alignas(16) u8 code[64] = {0x0f, 0x01, 0xfc, 0x90};
+  alignas(64) u8 line[64];
+  std::memset(line, 0xAB, sizeof line);
+  EXCEPTION_RECORD record{};
+  record.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
+  alignas(16) CONTEXT context{};
+  context.Rip = reinterpret_cast<u64>(code);
+  context.Rax = reinterpret_cast<u64>(line) + 7;
+  EXCEPTION_POINTERS pointers{&record, &context};
+  CHECK(!cd::emulate_amd_only(&pointers));
+  CHECK(context.Rip == reinterpret_cast<u64>(code));
+  for (const u8 b : line) CHECK(b == 0xAB);
+}
+
+// A declined clzero stays declined in the handler: a read-only line must not
+// be written through and fault inside the handler.
+TEST(crash_handler_honors_a_declined_clzero) {
+  TwoPages pages;
+  REQUIRE(pages.base != nullptr);
+  std::memset(pages.base, 0xAB, 0x1000);
+  DWORD was = 0;
+  const BOOL protected_ok = VirtualProtect(pages.base, 0x1000, PAGE_READONLY, &was);
+  REQUIRE(protected_ok != 0);
+  alignas(16) u8 code[64] = {0x0f, 0x01, 0xfc, 0x90};
+  const u64 rip = reinterpret_cast<u64>(code);
+  EXCEPTION_RECORD record{};
+  record.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
+  record.ExceptionAddress = reinterpret_cast<void*>(rip);
+  alignas(16) CONTEXT context{};
+  RtlCaptureContext(&context);
+  context.Rip = rip;
+  context.Rax = pages.at(7);
+  EXCEPTION_POINTERS pointers{&record, &context};
+  long result = EXCEPTION_CONTINUE_EXECUTION;
+  std::string report;
+  crash::detail::capture_reports(&report);
+  const bool survived = loader::guarded([&] { result = cd::handler(&pointers); });
+  crash::detail::capture_reports(nullptr);
+  CHECK(survived);
+  CHECK(result == EXCEPTION_CONTINUE_SEARCH);
+  CHECK(context.Rip == rip);
+  CHECK(pages.base[0] == 0xAB);
 }
 
 TEST(crash_emulate_amd_only_reads_only_the_faulting_page) {

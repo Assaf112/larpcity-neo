@@ -61,8 +61,7 @@ struct RootsReal {
   static std::optional<u32> dynamic(const Host& h, u32 n) { return h.dynamic(n); }
   static u64 left(const ShadowRef& s, u64 address) { return s->left(address); }
   static u64 gpu(const ShadowRef& s, u64 address) { return s->gpu(address); }
-  // Shadow::gpu_base is the buffer's GetGPUVirtualAddress() kept when the copy was made.
-  static u64 buffer_gpu(const ShadowRef& s) { return s->gpu_base; }
+  static u64 buffer_gpu(const ShadowRef& s) { return s->gpu_base - s->slice_at; }
   static void raw_uav_at(const Host& h, u32 index, const ShadowRef& s, u64 offset, u64 len) {
     h.raw_uav_at(index, resource_of(s), offset, len);
   }

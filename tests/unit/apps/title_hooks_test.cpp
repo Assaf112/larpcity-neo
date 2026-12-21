@@ -386,3 +386,51 @@ TEST(mips_rows_from_the_placed_prefix) {
   CHECK(mp::detail::rows_memory_for_test(0x78, 16).size() == 32);
   mp::detail::set_for_test(nullptr, 0, nullptr);
 }
+
+namespace {
+int g_tls_inits = 0;
+void test_tls_init() { ++g_tls_inits; }
+alignas(8) u8 g_title_block[16];
+uptr title_block_for_test() noexcept { return reinterpret_cast<uptr>(g_title_block); }
+struct TitleBlockSeam {
+  explicit TitleBlockSeam(u8 initialized) {
+    std::memset(g_title_block, 0, sizeof g_title_block);
+    g_title_block[8] = initialized;
+    mp::detail::set_tls_block_for_test(&title_block_for_test);
+  }
+  ~TitleBlockSeam() {
+    mp::detail::set_tls_block_for_test(nullptr);
+    mp::detail::set_for_test(nullptr, 0, nullptr);
+  }
+};
+}  // namespace
+
+TEST(mips_readback_tls_initializes_the_title_block) {
+  TitleBlockSeam seam(0);
+  alignas(8) u8 host_block[16] = {};
+  host_block[8] = 1;
+  uptr title_global = reinterpret_cast<uptr>(host_block);
+  game::mips::Mips m{};
+  m.calls.tls_init = rva(&test_tls_init);
+  m.globals.tls_index = reinterpret_cast<usize>(&title_global);
+  mp::detail::set_for_test(&m, 0, nullptr);
+  g_tls_inits = 0;
+
+  mp::detail::tls_ready_for_test();
+  CHECK(g_tls_inits == 1);
+}
+
+TEST(mips_readback_tls_leaves_an_initialized_title_block) {
+  TitleBlockSeam seam(1);
+  alignas(8) u8 host_block[16] = {};
+  host_block[8] = 1;
+  uptr title_global = reinterpret_cast<uptr>(host_block);
+  game::mips::Mips m{};
+  m.calls.tls_init = rva(&test_tls_init);
+  m.globals.tls_index = reinterpret_cast<usize>(&title_global);
+  mp::detail::set_for_test(&m, 0, nullptr);
+  g_tls_inits = 0;
+
+  mp::detail::tls_ready_for_test();
+  CHECK(g_tls_inits == 0);
+}

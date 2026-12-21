@@ -27,7 +27,7 @@ namespace larp::after {
 // `target` is a call instruction of mapped title code with the bytes `old`;
 // the function it names returns to its caller (no jump out past it, no
 // exception through it); no title code runs yet.
-[[nodiscard]] detour::Res<> call_after(uptr target, std::span<const u8, 5> old, void (*after)(uptr, uptr),
-                                       uptr cookie) noexcept;
+[[nodiscard]] detour::Res<> call_after(uptr target, std::span<const u8, 5> old,
+                                       void LARP_TITLE_ABI (*after)(uptr, uptr), uptr cookie) noexcept;
 
 }  // namespace larp::after

@@ -6,6 +6,7 @@
 // heaps. (The graphics state itself is pipeline_state_win.cpp.)
 #include <windows.h>
 #include <d3d12.h>
+#include <psapi.h>
 
 #include <algorithm>
 #include <bit>
@@ -21,6 +22,7 @@
 #include "larp/core/pipeline_note.h"
 #include "larp/core/prof.h"
 #include "larp/gpu/pipeline_parts.h"
+#include "larp/gpu/pipeline_retry.h"
 #include "larp/gpu/mesh_pair.h"
 #include "larp/gpu/live_pipeline.h"
 #include "larp/gpu/pipeline_state.h"
@@ -107,6 +109,37 @@ Plan Plan::of(const Translated& t) {
 }
 
 namespace {
+
+bool pipeline_oom_retry_enabled() {
+  static const bool enabled = [] {
+    const auto value = detail::env("LARP_PIPELINE_OOM_RETRY");
+    return retry::enabled(value ? std::optional<std::string_view>(*value) : std::nullopt);
+  }();
+  return enabled;
+}
+
+retry::Admissions& pipeline_oom_retry_admissions() {
+  static retry::Admissions admissions;
+  return admissions;
+}
+
+template <class Make>
+Hresult make_with_oom_retry(ID3D12Device* device, Make&& make) {
+  const Hresult first = make();
+  if (!pipeline_oom_retry_enabled() || device == nullptr) return first;
+  return retry::after_oom(
+      first, [](Hresult hr) { return hr == E_OUTOFMEMORY; }, std::forward<Make>(make),
+      [device] { return SUCCEEDED(device->GetDeviceRemovedReason()); },
+      [] {
+        PERFORMANCE_INFORMATION info{};
+        info.cb = sizeof info;
+        if (!K32GetPerformanceInfo(&info, sizeof info) || info.PageSize == 0 || info.CommitLimit == 0) return false;
+        const u64 used = static_cast<u64>(info.CommitTotal) * info.PageSize;
+        const u64 limit = static_cast<u64>(info.CommitLimit) * info.PageSize;
+        return limit >= used && limit - used >= 1024ull * 1024 * 1024;
+      },
+      [] { Sleep(250); }, pipeline_oom_retry_admissions());
+}
 
 // Logs a pipeline that gets no host pipeline, once per reason.
 std::unique_ptr<HostPipeline> refuse(std::string_view reason, std::span<const std::shared_ptr<Shader>> shaders) {
@@ -674,8 +707,9 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
   using LiveKey = std::tuple<usize, usize, bool, u32, u32, std::string>;
   static detail::LivePipelines<LiveKey, ID3D12PipelineState> cache;
   const auto acquire = [&](const std::string& entry, ID3D12PipelineState** target, auto&& create_one) -> Hresult {
+    const auto make = [&] { return make_with_oom_retry(device, create_one); };
     if (!enabled || blobs::detail::warming().first || (hooks.pix_capturing && hooks.pix_capturing()))
-      return create_one();
+      return make();
     // The disk identity covers the serialized root, sampler places,
     // shaders, pipeline kind and graphics description. Also require the
     // same device, root object, actual depth-bounds mode and exact bias bits.
@@ -686,7 +720,7 @@ std::unique_ptr<HostPipeline> HostPipeline::make(std::span<const std::shared_ptr
     bool called = false;
     auto live = cache.acquire(key, [&]() -> ID3D12PipelineState* {
       called = true;
-      result = create_one();
+      result = make();
       return result >= 0 ? *target : nullptr;
     });
     if (live) {

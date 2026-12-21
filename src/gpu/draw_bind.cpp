@@ -36,6 +36,7 @@ void warn_once(std::once_flag& flag, const std::string& text) {
 struct BindReal {
   using Heap = ID3D12DescriptorHeap*;
   const DrawHooks& h = draw_hooks();
+  std::shared_ptr<host::PlaneRing> views;
 
   static descriptor::host::MemoScope memo_scope(const HostList* list) {
     return descriptor::host::memo_scope(reinterpret_cast<usize>(list));
@@ -59,9 +60,10 @@ struct BindReal {
     return reinterpret_cast<usize>(object);
   }
   static void cast_use_clear() noexcept { cast_use().clear(); }
-  static std::optional<Heap> heap_host(usize heap) {
+  std::optional<Heap> heap_host(usize heap) {
     const descriptor::host::HostHeap* host = descriptor::host_heap(descriptor::heap_of(reinterpret_cast<object::This>(heap)));
     if (host == nullptr) return std::nullopt;
+    if (auto ring = host->plane_ring()) views = std::move(ring);
     return host->heap();
   }
   // HostList::keep holds any host object (the Rust's keep takes an
@@ -71,7 +73,12 @@ struct BindReal {
     if (const auto f = list::list_hooks_view().host_list_keep) f(list, reinterpret_cast<ID3D12Resource*>(object));
   }
   void descriptor_heaps(const HostList* list, std::span<const Heap> heaps) const {
-    if (h.descriptor_heaps != nullptr) h.descriptor_heaps(list, heaps);
+    if (h.descriptor_heaps == nullptr) return;
+    h.descriptor_heaps(list, heaps);
+#ifdef _WIN32
+    if (list && list::list_hooks_view().host_list_commands == list::direct_host_commands)
+      list->note_views_bound(views);
+#endif
   }
   void root_signature(const HostList* list, bool compute, ID3D12RootSignature* root) const {
     if (h.root_signature != nullptr) h.root_signature(list, compute, root);

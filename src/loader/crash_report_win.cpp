@@ -259,12 +259,14 @@ std::string_view export_named(uptr base, u32 start) noexcept {
   if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return {};
   const u32 image_size = nt->OptionalHeader.SizeOfImage;
   const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-  if (dir.VirtualAddress == 0 || dir.Size < sizeof(IMAGE_EXPORT_DIRECTORY) || dir.VirtualAddress >= image_size) return {};
+  if (dir.Size < sizeof(IMAGE_EXPORT_DIRECTORY) ||
+      !detail::image_range_fits(image_size, dir.VirtualAddress, sizeof(IMAGE_EXPORT_DIRECTORY)))
+    return {};
   const auto* exports = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + dir.VirtualAddress);
   const u32 names = exports->NumberOfNames < 100'000 ? exports->NumberOfNames : 100'000;
-  const auto in_image = [image_size](u64 rva, u64 bytes) { return rva != 0 && rva + bytes <= image_size; };
-  if (!in_image(exports->AddressOfFunctions, u64{exports->NumberOfFunctions} * 4) ||
-      !in_image(exports->AddressOfNames, u64{names} * 4) || !in_image(exports->AddressOfNameOrdinals, u64{names} * 2)) {
+  if (!detail::image_range_fits(image_size, exports->AddressOfFunctions, u64{exports->NumberOfFunctions} * 4) ||
+      !detail::image_range_fits(image_size, exports->AddressOfNames, u64{names} * 4) ||
+      !detail::image_range_fits(image_size, exports->AddressOfNameOrdinals, u64{names} * 2)) {
     return {};
   }
   const auto* functions = reinterpret_cast<const u32*>(base + exports->AddressOfFunctions);
@@ -272,7 +274,7 @@ std::string_view export_named(uptr base, u32 start) noexcept {
   const auto* ordinals = reinterpret_cast<const u16*>(base + exports->AddressOfNameOrdinals);
   for (u32 i = 0; i < names; ++i) {
     if (ordinals[i] >= exports->NumberOfFunctions || functions[ordinals[i]] != start) continue;
-    if (!in_image(name_rvas[i], 1)) return {};
+    if (!detail::image_range_fits(image_size, name_rvas[i], 1)) return {};
     const char* name = reinterpret_cast<const char*>(base + name_rvas[i]);
     const usize room = image_size - name_rvas[i];
     return std::string_view(name, strnlen(name, room < 96 ? room : 96));

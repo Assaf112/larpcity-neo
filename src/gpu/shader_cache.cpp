@@ -4,6 +4,11 @@
 #include <cstring>
 #include <mutex>
 
+#ifdef _WIN32
+#include "larp/gpu/neo.h"
+#include "larp/gpu/pso_pack.h"
+#endif
+
 #include "larp/core/log.h"
 #include "larp/core/prof.h"
 #include "larp/pipeline/cache.h"
@@ -15,9 +20,19 @@ using Cache = larp::pipeline::Cache;
 
 TranslatorHooks g_hooks;
 
+struct Store {
+  explicit Store(Cache opened) : files(std::move(opened)) {}
+  Cache files;
+#ifdef _WIN32
+  std::unique_ptr<pso_pack::PsoPack> pack;
+  pso_pack::SingleFlight flights;
+  std::atomic<bool> write_failed{false};
+#endif
+};
+
 struct State {
   std::mutex mu;
-  std::optional<Cache> cache;
+  std::shared_ptr<Store> cache;
 };
 State& state() {
   static State& s = *new State;
@@ -63,6 +78,7 @@ struct Translate final : larp::pipeline::Converter {
   std::string_view name;
   mutable std::atomic<bool> ran{false};
   mutable std::string error;
+  mutable std::optional<HostShader> converted;
   explicit Translate(std::string_view id) : name(id) {}
   std::string_view id() const noexcept override { return name; }
   u32 version() const noexcept override { return kVersion; }
@@ -74,11 +90,84 @@ struct Translate final : larp::pipeline::Converter {
       return err(Errc::Unsupported);
     }
     LARP_ZONE("shader cache: encode");
-    return detail::encode(*translated);
+    converted = std::move(*translated);
+    return detail::encode(*converted);
   }
 };
 
-Translation cached(const Cache& cache, std::string_view id, const std::array<u8, 32>& build, bool wave32,
+#ifdef _WIN32
+// larp-more-better af6892c, larp-pipeline/cache.rs (CuddlyBlanket's larp-frontier, GPL-3.0-or-later).
+// Use Neo's recoverable pack format in its own directory. The index is 128 bits, so
+// verify the full shader key in the payload before decoding, including for waiters.
+using Blob = pso_pack::SingleFlight::BlobPtr;
+std::optional<HostShader> unpack(const Blob& record, const larp::pipeline::CacheKey& key) {
+  if (!record || record->size() < key.hash.size() ||
+      std::memcmp(record->data(), key.hash.data(), key.hash.size()) != 0)
+    return std::nullopt;
+  return detail::decode(std::span<const u8>(*record).subspan(key.hash.size()));
+}
+
+std::optional<Translation> packed(Store& store, const Translate& converter, std::span<const u8> input) {
+  const auto key = larp::pipeline::CacheKey::of(converter, input);
+  const Key128 index = blake3_128(key.hash);
+  const auto hit = [](HostShader shader) -> Translation {
+    g_hits.fetch_add(1, std::memory_order_relaxed);
+    return shader;
+  };
+  if (auto shader = unpack(store.pack->read(index).blob, key)) return hit(std::move(*shader));
+  if (store.write_failed.load(std::memory_order_relaxed)) return std::nullopt;
+
+  const auto ticket = store.flights.acquire(index);
+  if (!ticket.leader) {
+    if (auto shader = unpack(pso_pack::SingleFlight::wait(ticket.slot), key)) return hit(std::move(*shader));
+    return std::nullopt;
+  }
+  struct Leader {
+    pso_pack::SingleFlight& flights;
+    Key128 index;
+    std::shared_ptr<pso_pack::SingleFlight::Slot> slot;
+    Blob record;
+    ~Leader() { flights.finish(index, slot, std::move(record)); }
+  } leader{store.flights, index, ticket.slot, {}};
+  leader.record = store.pack->read(index).blob;
+  if (auto shader = unpack(leader.record, key)) return hit(std::move(*shader));
+
+  const auto path = store.files.path_for(key);
+  std::optional<HostShader> shader;
+  if (const auto file = MappedFile::open_read(path)) shader = detail::decode(file->bytes());
+  const bool translated = !shader;
+  if (translated) {
+    auto made = direct(converter.name, input.subspan(kKeyed));
+    if (!made)
+      return std::unexpected("converter " + std::string(converter.name) + " v" + std::to_string(kVersion) +
+                             ": " + made.error());
+    shader = std::move(*made);
+  }
+  auto bytes = detail::encode(*shader);
+  auto record = std::make_shared<std::vector<u8>>();
+  record->reserve(key.hash.size() + bytes.size());
+  record->insert(record->end(), key.hash.begin(), key.hash.end());
+  record->insert(record->end(), bytes.begin(), bytes.end());
+  leader.record = record;
+  const pso_pack::BatchItem item{index, *record, true};
+  bool ok = false;
+  store.pack->append_batch({&item, 1}, false, nullptr, &ok);
+  if (!ok) {
+    if (!store.write_failed.exchange(true, std::memory_order_relaxed))
+      LARP_LOG(Warn, "gpu", "shader cache: pack write failed, using loose files for subsequent misses");
+    if (translated) {
+      std::error_code ec;
+      std::filesystem::create_directories(path.parent_path(), ec);
+      if (ec || !write_file_atomic(path, bytes))
+        LARP_LOG_ONCE(Warn, "gpu", "shader cache: loose write also failed, keeping translation in memory");
+    }
+  }
+  (translated ? g_misses : g_hits).fetch_add(1, std::memory_order_relaxed);
+  return std::move(*shader);
+}
+#endif
+
+Translation cached(Store& store, std::string_view id, const std::array<u8, 32>& build, bool wave32,
                    bool diagnostics, const std::array<u8, 32>& rules, std::span<const u8> container) {
   std::vector<u8> input;
   input.reserve(kKeyed + container.size());
@@ -88,9 +177,19 @@ Translation cached(const Cache& cache, std::string_view id, const std::array<u8,
   input.insert(input.end(), rules.begin(), rules.end());
   input.insert(input.end(), container.begin(), container.end());
   const Translate converter(id);
+#ifdef _WIN32
+  if (store.pack)
+    if (auto result = packed(store, converter, input)) return std::move(*result);
+#endif
+  const auto& cache = store.files;
   for (int tries = 0; tries < 2; ++tries) {
     const auto path = cache.get_or_convert(converter, input);
     if (!path) {
+      if (converter.converted) {
+        g_misses.fetch_add(1, std::memory_order_relaxed);
+        LARP_LOG(Warn, "gpu", "shader cache: could not persist translation", log_arg("error", path.error().hr));
+        return std::move(*converter.converted);
+      }
       // (the Rust's `{e:#}`: the converter and its version, then the cause)
       if (!converter.error.empty())
         return std::unexpected("converter " + std::string(id) + " v" + std::to_string(kVersion) + ": " +
@@ -120,7 +219,7 @@ Translation cached(const Cache& cache, std::string_view id, const std::array<u8,
 
 Translation translation(std::span<const u8> container, std::string_view id) {
   State& s = state();
-  std::optional<Cache> cache;
+  std::shared_ptr<Store> cache;
   {
     std::lock_guard lock(s.mu);
     cache = s.cache;
@@ -189,6 +288,28 @@ void set_translator_hooks(const TranslatorHooks& hooks) noexcept { g_hooks = hoo
 const TranslatorHooks& translator_hooks() noexcept { return g_hooks; }
 
 void use_shader_cache(Path dir) {
+#ifdef _WIN32
+  static neo::Switch enabled{0};
+  detail::open_cache(std::move(dir), neo::opt_in(enabled, "LARP_NEO_SHADER_PACK", "pack translated shaders"));
+#else
+  detail::open_cache(std::move(dir), false);
+#endif
+}
+
+#ifdef _WIN32
+void checkpoint() {
+  State& s = state();
+  std::shared_ptr<Store> cache;
+  {
+    std::lock_guard lock(s.mu);
+    cache = s.cache;
+  }
+  if (cache && cache->pack && !cache->pack->flush_index())
+    LARP_LOG(Warn, "gpu", "shader cache: could not checkpoint the translation index");
+}
+#endif
+
+void detail::open_cache(Path dir, [[maybe_unused]] bool packed_shaders) {
   auto cache = Cache::open(std::move(dir));
   if (!cache) {
     LARP_LOG(Warn, "gpu", "shader cache: cannot be opened, every shader is translated afresh",
@@ -197,7 +318,15 @@ void use_shader_cache(Path dir) {
   }
   State& s = state();
   std::lock_guard lock(s.mu);
-  if (!s.cache) s.cache = std::move(*cache);
+  if (s.cache) return;
+  auto store = std::make_shared<Store>(std::move(*cache));
+#ifdef _WIN32
+  if (packed_shaders) {
+    store->pack = pso_pack::PsoPack::open(store->files.root() / "translated");
+    if (!store->pack) LARP_LOG(Warn, "gpu", "shader cache: pack unavailable, using loose files");
+  }
+#endif
+  s.cache = std::move(store);
 }
 
 std::pair<u64, u64> counts() noexcept {

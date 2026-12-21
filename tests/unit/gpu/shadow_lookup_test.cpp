@@ -376,6 +376,62 @@ TEST(gpu_shadow_lookup_losing_card_copy_drops_without_a_second_upload) {
   done();
 }
 
+TEST(gpu_shadow_lookup_direct_slabs_separate_ranges_and_lifetimes) {
+  namespace bo = larp::gpu::bufobj;
+  constexpr u64 start = 0x4100'0000, step = 0x10000;
+  static unsigned made;
+  fresh();
+  struct Cleanup {
+    ~Cleanup() { done(); }
+  } cleanup;
+  made = 0;
+  auto h = sh::lookup_hooks();
+  h.direct_slab = [] { return true; };
+  h.in_taken = [](usize, usize) { return true; };
+  h.card_mapped_buffer = [](u64 size) {
+    ++made;
+    return sh::Made{std::make_shared<int>(4), memory(size)};
+  };
+  h.gpu_address = [](const sh::HostRef&) -> u64 { return 0x1000'0000; };
+  h.readback_of = [](usize at, usize) -> sh::HostRef {
+    if (at == start + 3 * step) return std::make_shared<int>(5);
+    return {};
+  };
+  sh::set_lookup_hooks(h);
+  for (unsigned i = 0; i < 5; ++i)
+    sh::register_buffer(1, start + i * step, i == 4 ? 49153 : 1537);
+  {
+    auto first = sh::find(start, 16);
+    auto second = sh::find(start + step, 16);
+    REQUIRE(first && second);
+    CK(first->buffer == second->buffer && first->slice_bytes == 3072 && made == 1);
+    CK(second->slice_at == 3072 && second->offset(start + step + 4) == 3076);
+    CK(second->offset_in(start + step + 4) == 3076 && !second->offset_in(start + step + 1537));
+    CK(second->gpu(start + step) == first->gpu_base + 3072 && second->room(start + step + 4) == 3068);
+    sh::owned_upload(second, sh::Upload::Written);
+    auto sends = sh::owned_sends(1);
+    REQUIRE(!sends.empty());
+    CK(sends.back().dst_at == 3072 && sends.back().len == 1537);
+    sh::unregister(1, start);
+    first.reset();
+    auto third = sh::find(start + 2 * step, 16);
+    REQUIRE(third);
+    CK(third->buffer == second->buffer && third->slice_at == 6144);
+    auto readback = sh::find(start + 3 * step, 16);
+    auto large = sh::find(start + 4 * step, 16);
+    REQUIRE(readback && large);
+    CK(readback->readback && !readback->slice_bytes && !large->slice_bytes);
+    for (unsigned i = 5; i < 7; ++i) {
+      auto object = bo::Object::make(start + i * step, 49152, 1, 0, bo::Heap::WcHeap, false, false);
+      sh::register_object(object);
+      auto uploaded = sh::find(start + i * step, 16);
+      REQUIRE(uploaded);
+      CK(uploaded->uploaded == object && uploaded->buffer != second->buffer && made == 2);
+      CK(uploaded->slice_at == (i - 5) * 49152 && uploaded->slice_bytes == 49152);
+    }
+  }
+}
+
 TEST(gpu_shadow_lookup_owned_upload_queues_one_send) {
   fresh();
   constexpr u64 kStart = 0x4000'0000, kLen = 0x3000;

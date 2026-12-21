@@ -120,6 +120,17 @@ constexpr Result<To> try_narrow(From v) noexcept {
 #define LARP_ASSERT(c) ((void)0)
 #endif
 
+// The title's calling convention, for every function the title calls (exports, method tables, providers) and
+// every pointer through which we call the title's code. The title is Windows x64 code: on Windows (MSVC and
+// MinGW) that is the default and this says nothing; elsewhere it is GCC's ms_abi.
+#if defined(_WIN32)
+#define LARP_TITLE_ABI
+#elif defined(__linux__)
+#define LARP_TITLE_ABI __attribute__((ms_abi))
+#else
+#error "larpcity builds on Windows and Linux only"
+#endif
+
 constexpr u64 align_up(u64 v, u64 align) noexcept { return (v + align - 1) & ~(align - 1); }
 constexpr bool is_pow2(u64 v) noexcept { return v != 0 && (v & (v - 1)) == 0; }
 

@@ -1,6 +1,7 @@
 // Port of larp-hle modules/gameinput/script.rs.
 #include "larp/hle/modules/gameinput/script.h"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -116,6 +117,20 @@ Parsed<float> level(std::string_view word, float low) {
   return *v;
 }
 
+Parsed<u32> key(std::string_view word) {
+  if (word.size() == 1) {
+    const char c = upper(word[0]);
+    if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return static_cast<u32>(c);  // their virtual keys
+  }
+  if (word.size() > 2 && word[0] == '0' && (word[1] == 'x' || word[1] == 'X')) {
+    u32 value = 0;
+    const char* const end = word.data() + word.size();
+    const auto r = std::from_chars(word.data() + 2, end, value, 16);
+    if (r.ec == std::errc() && r.ptr == end && value >= 1 && value <= 0xFE) return value;
+  }
+  return std::unexpected(std::format("unknown key `{}` (a letter, a digit or 0x<virtual key>)", word));
+}
+
 Parsed<What> what(std::span<const std::string_view> words) {
   const usize n = words.size();
   const std::string_view verb = n != 0 ? words[0] : std::string_view();
@@ -159,7 +174,12 @@ Parsed<What> what(std::span<const std::string_view> words) {
     if (!v) return std::unexpected(v.error());
     return What::trigger(*s, *v);
   }
-  return std::unexpected(std::string("not a step (press, down, up, stick, trigger)"));
+  if ((verb == "key-down" || verb == "key-up") && n == 2) {
+    const auto k = key(words[1]);
+    if (!k) return std::unexpected(k.error());
+    return What::key(verb == "key-down" ? What::Kind::KeyDown : What::Kind::KeyUp, *k);
+  }
+  return std::unexpected(std::string("not a step (press, down, up, stick, trigger, key-down, key-up)"));
 }
 
 bool is_space(char c) noexcept { return c == ' ' || (c >= '\t' && c <= '\r'); }
@@ -176,7 +196,15 @@ class Scripted final : public Source {
     script_.advance(std::chrono::steady_clock::now(), script_.pending.empty() ? 0 : frame_current());
     return script_.over(host ? *host : PadState{});
   }
-  std::vector<KeyState> keys() override { return host_->keys(); }
+  // (The poll asks for the pads first, so the script is up to date here.)
+  std::vector<KeyState> keys() override {
+    std::vector<KeyState> held = host_->keys();
+    for (const KeyState& k : host::key_states(script_.keys)) {
+      const auto same = [&](const KeyState& h) { return h.virtual_key == k.virtual_key; };
+      if (std::none_of(held.begin(), held.end(), same)) held.push_back(k);
+    }
+    return held;
+  }
   Rumbler rumbler() const override { return host_->rumbler(); }
 
  private:
@@ -224,6 +252,8 @@ std::string to_string(const What& w) {
     case What::Kind::Up: return std::format("up {}", button_name(w.button));
     case What::Kind::Stick: return std::format("stick {} {} {}", side_name(w.side), w.x, w.y);
     case What::Kind::Trigger: return std::format("trigger {} {}", side_name(w.side), w.x);
+    case What::Kind::KeyDown: return std::format("key-down {:#x}", w.button);
+    case What::Kind::KeyUp: return std::format("key-up {:#x}", w.button);
   }
   return std::string();
 }
@@ -308,6 +338,10 @@ void Script::advance(Instant now, u64 frame) {
           triggers[w.side].reset();
         }
         break;
+      case What::Kind::KeyDown:
+        if (std::find(keys.begin(), keys.end(), w.button) == keys.end()) keys.push_back(static_cast<u8>(w.button));
+        break;
+      case What::Kind::KeyUp: std::erase(keys, static_cast<u8>(w.button)); break;
     }
   }
 }

@@ -1025,9 +1025,12 @@ struct WarmupCommit {
 // was pushed is passed over.
 struct Queue {
   std::deque<std::shared_ptr<Pending>> hot_queued, compute_queued, queued, requested;
+  std::unordered_set<const Pending*> historical_graphics;
+  u8 historical_streak = 0;
   // Queues a pipeline, or puts a queued one among those asked for. Whether
   // it is new to the queue, or none if nothing changed.
-  [[nodiscard]] std::optional<bool> push(const std::shared_ptr<Pending>& p, u8 priority, bool hot = false);
+  [[nodiscard]] std::optional<bool> push(const std::shared_ptr<Pending>& p, u8 priority, bool hot = false,
+                                         bool historical = false);
   void push_front_requested(const std::shared_ptr<Pending>& p);
   // The next pipeline for worker `worker` to make, marked as being made by it.
   [[nodiscard]] std::shared_ptr<Pending> pop(usize worker, bool requested_only = false);
@@ -1050,6 +1053,8 @@ struct BudgetedWait {
 [[nodiscard]] bool parse_keep_drawn_pipelines(std::optional<std::string_view> value);
 // LARP_PIPELINE_HOT: on only for 1 or on; off when unset or anything else.
 [[nodiscard]] bool parse_hot_pipelines(std::optional<std::string_view> value);
+// LARP_PIPELINE_HISTORY_PRIORITY: on only for 1 or on; off by default.
+[[nodiscard]] bool parse_pipeline_history_priority(std::optional<std::string_view> value);
 [[nodiscard]] constexpr bool drawn_commit_headroom_low(u64 headroom_bytes) noexcept {
   return headroom_bytes < kDrawnLowCommitHeadroomBytes;
 }

@@ -1137,7 +1137,7 @@ TEST(gpu_pipeline_warm_manifest) {
   for (const std::string_view name :
        {"LARP_PRELOAD", "LARP_PRELOAD_FLUSH_S", "LARP_KEEP_GRAPHICS_PIPELINES", "LARP_KEEP_DRAWN_PIPELINES",
         "LARP_KEEP_WORLD_LOAD", "LARP_QUAD_PREWARM", "LARP_QUAD_VARIANT_WAIT", "LARP_PIPELINE_BLOBS_MEMORY_MB",
-        "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG", "LARP_LOG_FILE",
+        "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_PIPELINE_HISTORY_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG", "LARP_LOG_FILE",
         "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "larp_log", "PATH", "LARPX", "LARP_SHADER_REPLACE", "VKD3D_CONFIG",
         "LARP_PRELOADX", "Larp_Pipeline_Blobs"})
     vars.emplace(vars.begin(), std::string(name), "v");
@@ -3278,4 +3278,31 @@ TEST(gpu_pipeline_hot_list_queue_priority_and_switch) {
   for (const std::string_view on : {"1", " 1 ", "on", " ON "}) CHECK(d::parse_hot_pipelines(on));
   for (const std::string_view off : {"", "0", " 0 ", "off", "FALSE", " no ", "true", "yes", "2"})
     CHECK(!d::parse_hot_pipelines(off));
+}
+
+TEST(gpu_pipeline_history_priority_is_bounded_and_opt_in) {
+  using namespace pl::make;
+  namespace d = pl::make::detail;
+  CHECK(!d::parse_pipeline_history_priority(std::nullopt));
+  CHECK(d::parse_pipeline_history_priority("1") && d::parse_pipeline_history_priority(" ON "));
+  for (const std::string_view off : {"", "0", "off", "true", "yes"}) CHECK(!d::parse_pipeline_history_priority(off));
+
+  d::Queue queue;
+  const auto ordinary = pending("vertex", "history-ordinary");
+  const auto hot1 = pending("pixel", "history-hot1");
+  const auto hot2 = pending("pixel", "history-hot2");
+  const auto hot3 = pending("pixel", "history-hot3");
+  const auto hot4 = pending("pixel", "history-hot4");
+  const auto compute = pending("compute", "history-compute");
+  CHECK(queue.push(ordinary, kQueued) == std::optional(true));
+  CHECK(queue.push(hot1, kQueued, false, true) == std::optional(true));
+  CHECK(queue.push(hot2, kQueued, false, true) == std::optional(true));
+  CHECK(queue.push(hot3, kQueued, false, true) == std::optional(true));
+  CHECK(queue.push(hot4, kQueued, false, true) == std::optional(true));
+  CHECK(queue.push(compute, kQueued) == std::optional(true));
+  CHECK(queue.pop(0) == compute);
+  CHECK(queue.pop(0) == hot1 && queue.pop(0) == hot2 && queue.pop(0) == hot3);
+  CHECK(queue.pop(0) == ordinary);
+  CHECK(queue.pop(0) == hot4);
+  CHECK(queue.pop(0) == nullptr);
 }

@@ -284,6 +284,12 @@ bool hot_pipelines_enabled() {
   return enabled;
 }
 
+// GPL-3.0-or-later: adapts larp/crates/larp-gpu/src/pipeline/make/history_policy.rs at dfd596a4.
+bool pipeline_history_priority_enabled() {
+  static const bool enabled = detail::parse_pipeline_history_priority(view(env("LARP_PIPELINE_HISTORY_PRIORITY")));
+  return enabled;
+}
+
 void refresh_drawn_commit_guard() {
   if (g_drawn_commit_low.load(kRelaxed)) return;
   const auto commit = SystemCommit::sample();
@@ -1113,7 +1119,7 @@ bool workers() {
 }
 
 // Queues `p`, or puts it ahead of the queued for a draw that asks.
-void start(const std::shared_ptr<Pending>& p, u8 priority, bool hot = false) {
+void start(const std::shared_ptr<Pending>& p, u8 priority, bool hot = false, bool historical = false) {
   // An ask looks under the lock (Queue::push): a worker may be about to
   // release the pipeline it is making (Pending::make).
   if (priority != kRequested && p->queue_state.load(kRelaxed) >= priority) return;
@@ -1123,7 +1129,7 @@ void start(const std::shared_ptr<Pending>& p, u8 priority, bool hot = false) {
   }
   State& s = state();
   std::lock_guard lock(s.queue_mu);
-  if (const auto is_new = s.queue.push(p, priority, hot)) {
+  if (const auto is_new = s.queue.push(p, priority, hot, historical)) {
     if (*is_new) {
       const u64 now_waiting = g_waiting.fetch_add(1, kRelaxed) + 1;
       fetch_max(g_peak, now_waiting);
@@ -1145,7 +1151,9 @@ void enqueue(const std::shared_ptr<Pending>& p) {
   // When a failed probe clears warmed, observe its deferral too.
   const bool warmed = p->warmed.load(std::memory_order_acquire);
   if (detail::queue_skips_warmed(warmed, resident, p->deferred.load(kRelaxed))) return;
-  if (!pipeline::detail::skipped(p->shaders) && !p->shaders.empty()) start(p, kQueued, hot);
+  const bool historical = pipeline_history_priority_enabled() && p->graphics != nullptr &&
+                          drawn_keys().contains(p->key());
+  if (!pipeline::detail::skipped(p->shaders) && !p->shaders.empty()) start(p, kQueued, hot, historical);
 }
 
 // LARP_PRELOAD=1 (off unless set): the run only makes the pipelines the list
@@ -2102,7 +2110,7 @@ ProgressPanel progress_panel(u64 made, u64 of, bool loading_cache) {
 
 namespace detail {
 
-std::optional<bool> Queue::push(const std::shared_ptr<Pending>& p, u8 priority, bool hot) {
+std::optional<bool> Queue::push(const std::shared_ptr<Pending>& p, u8 priority, bool hot, bool historical) {
   const u8 prev = p->queue_state.load(kRelaxed);
   if (prev >= priority) return std::nullopt;
   p->queue_state.store(priority, kRelaxed);
@@ -2111,6 +2119,8 @@ std::optional<bool> Queue::push(const std::shared_ptr<Pending>& p, u8 priority, 
                : p->computes()        ? compute_queued
                                       : queued;
   lane.push_back(p);
+  if (priority == kQueued && !hot && !p->computes() && historical) historical_graphics.insert(p.get());
+  if (priority == kRequested) historical_graphics.erase(p.get());
   return prev == kNotQueued;
 }
 
@@ -2133,7 +2143,35 @@ std::shared_ptr<Pending> Queue::pop(usize worker, bool requested_only) {
   if (p == nullptr) p = take(hot_queued, kQueued);
   // A queued entry can have been asked for since, and claimed.
   if (p == nullptr) p = take(compute_queued, kQueued);
-  if (p == nullptr) p = take(queued, kQueued);
+  if (p == nullptr) {
+    constexpr usize kHistoryScan = 256;
+    auto stale = queued.begin();
+    while (stale != queued.end() && (*stale)->queue_state.load(kRelaxed) != kQueued) {
+      historical_graphics.erase(stale->get());
+      stale = queued.erase(stale);
+    }
+    const usize count = std::min(kHistoryScan, queued.size());
+    auto chosen = queued.begin();
+    auto historical = queued.end();
+    auto ordinary = queued.end();
+    for (auto it = queued.begin(); it != queued.begin() + static_cast<std::ptrdiff_t>(count); ++it) {
+      if (historical_graphics.contains(it->get())) {
+        if (historical == queued.end()) historical = it;
+      } else if (ordinary == queued.end()) {
+        ordinary = it;
+      }
+    }
+    if (historical_streak < 3 && historical != queued.end()) chosen = historical;
+    else if (ordinary != queued.end()) chosen = ordinary;
+    else if (historical != queued.end()) chosen = historical;
+    if (chosen != queued.end()) {
+      historical_streak = historical_graphics.erase(chosen->get()) != 0
+                              ? static_cast<u8>(std::min<unsigned>(3, historical_streak + 1))
+                              : 0;
+      p = std::move(*chosen);
+      queued.erase(chosen);
+    }
+  }
   if (p != nullptr) {
     p->queue_state.store(kMaking, kRelaxed);
     p->maker.store(worker_id(worker), std::memory_order_release);
@@ -2164,6 +2202,12 @@ bool parse_keep_drawn_pipelines(std::optional<std::string_view> value) {
 }
 
 bool parse_hot_pipelines(std::optional<std::string_view> value) {
+  if (!value) return false;
+  const std::string v = lower(trim(*value));
+  return v == "1" || v == "on";
+}
+
+bool parse_pipeline_history_priority(std::optional<std::string_view> value) {
   if (!value) return false;
   const std::string v = lower(trim(*value));
   return v == "1" || v == "on";

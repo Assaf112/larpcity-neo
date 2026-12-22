@@ -1139,7 +1139,7 @@ TEST(gpu_pipeline_warm_manifest) {
         "LARP_KEEP_WORLD_LOAD", "LARP_QUAD_PREWARM", "LARP_QUAD_VARIANT_WAIT", "LARP_PIPELINE_BLOBS_MEMORY_MB",
         "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG", "LARP_LOG_FILE",
         "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "larp_log", "PATH", "LARPX", "LARP_SHADER_REPLACE", "VKD3D_CONFIG",
-        "LARP_PRELOADX", "Larp_Pipeline_Blobs"})
+        "LARP_PRELOADX", "Larp_Pipeline_Blobs", "LARP_BIND_SRV_READ_DEDUP"})
     vars.emplace(vars.begin(), std::string(name), "v");
   const auto env = mf::detail::blob_env(vars);
   REQUIRE(env.size() == 4);

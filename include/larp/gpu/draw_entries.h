@@ -90,7 +90,10 @@ template <class A>
   const std::optional<u32> index = a.single();
   if (!index) return std::nullopt;
   a.make_held(*index, *view);
-  (void)a.readable(kind, *view);
+  if constexpr (requires { a.readable_direct(kind, *view, handle); })
+    (void)a.readable_direct(kind, *view, handle);
+  else
+    (void)a.readable(kind, *view);
   a.add(filled::kByteViews, 1);
   return index;
 }
@@ -151,7 +154,10 @@ template <class A, class S>
   }
   const auto after = [&](const auto& view) -> std::optional<Steady> {
     if (!read) return std::nullopt;
-    return a.readable(kind, view);
+    if constexpr (requires { a.readable_direct(kind, view, handle); })
+      return a.readable_direct(kind, view, handle);
+    else
+      return a.readable(kind, view);
   };
   decltype(a.view(handle)) view;
   if (record && staged_here) {

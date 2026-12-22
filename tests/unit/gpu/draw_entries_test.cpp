@@ -86,6 +86,7 @@ struct Fake {
   static Got take(int) { return {}; }
   static bool is_texture_view(const V&) { return false; }
   static std::optional<dr::Steady> readable(dr::ViewKind, const V&) { return dr::Steady{}; }
+  static std::optional<dr::Steady> readable_direct(dr::ViewKind kind, const V& view, u64) { return readable(kind, view); }
   static std::optional<dr::Steady> readable_taken(dr::ViewKind, const Taken&) { return dr::Steady{}; }
   static void make_null_for(u32, const V&) {}
   void make_held(u32 index, const V&) { held.push_back(index); }

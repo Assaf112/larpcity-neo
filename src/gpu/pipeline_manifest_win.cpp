@@ -40,7 +40,7 @@ namespace {
 
 // Variables of these names change nothing a blob's name follows from: runtime
 // knobs, logging and this switch itself.
-constexpr std::array<std::string_view, 16> kRuntimeOnly = {
+constexpr std::array<std::string_view, 17> kRuntimeOnly = {
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -57,6 +57,7 @@ constexpr std::array<std::string_view, 16> kRuntimeOnly = {
     "LARP_TRACY_FINE",
     "LARP_TRACY_WAIT",
     "LARP_WARM_MANIFEST",
+    "LARP_BIND_SRV_READ_DEDUP",
 };
 // Nor do those with these prefixes.
 constexpr std::array<std::string_view, 2> kRuntimeOnlyPrefixes = {"LARP_PRELOAD_", "LARP_LOG_"};

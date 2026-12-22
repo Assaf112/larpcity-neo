@@ -117,6 +117,42 @@ TEST(draw_ready_shadow_borrows_until_first_hold_and_reuses_the_owner) {
     CK(&first == &second && first.use_count() == 1);
   }
   CK(lifetime.expired());
+  namespace d = dr::detail;
+  CK(!d::parse_srv_read_dedup(std::nullopt));
+  CK(!d::parse_srv_read_dedup("0") && !d::parse_srv_read_dedup("off"));
+  CK(d::parse_srv_read_dedup("1"));
+  d::SrvReadCache cache;
+  const d::SrvUse owned{d::SrvUse::Kind::Owned, 17, 0x1000, 64, 0, 0, false};
+  const auto steady = dr::Steady{dr::Steady::Kind::Held, false};
+  CK(!cache.find(owned, {5, 2}, 7));
+  cache.put(owned, {5, 2}, 7, steady);
+  const auto hit = cache.find(owned, {5, 2}, 7);
+  CK(hit && hit->kind == dr::Steady::Kind::Held && !hit->writes);
+  CK(!cache.find(owned, {6, 2}, 7));
+  CK(!cache.find(owned, {5, 2}, 8));
+  const d::SrvUse collided{d::SrvUse::Kind::Owned, 145, 0x1000, 64, 0, 0, false};
+  CK(owned.slot() == collided.slot());
+  cache.put(collided, {5, 2}, 7, steady);
+  CK(!cache.find(owned, {5, 2}, 7));
+  const d::SrvUse texture{d::SrvUse::Kind::Texture, 0x10000, 0, 0, 9, dr::kShaderRead, false};
+  cache.put(texture, {5, 2}, 7, dr::Steady{dr::Steady::Kind::Texture});
+  const auto texture_hit = cache.find(texture, {5, 2}, 7);
+  CK(texture_hit && texture_hit->kind == dr::Steady::Kind::Texture);
+  auto another_resource = texture;
+  another_resource.resource++;
+  CK(!cache.find(another_resource, {5, 2}, 7));
+
+  d::DirectReadCache direct;
+  const de::View direct_view = de::View{de::Shader{5, std::array<u32, 10>{}}};
+  direct.put(0x1000, direct_view, {5, 2}, 7, steady);
+  const auto direct_hit = direct.find(0x1000, direct_view, {5, 2}, 7);
+  CK(direct_hit && direct_hit->kind == dr::Steady::Kind::Held);
+  CK(!direct.find(0x1000, direct_view, {6, 2}, 7));
+  CK(!direct.find(0x1000, direct_view, {5, 2}, 8));
+  auto changed_view = direct_view;
+  std::get<de::Shader>(changed_view).resource++;
+  CK(!direct.find(0x1000, changed_view, {5, 2}, 7));
+  CK(!direct.find(0x1020, direct_view, {5, 2}, 7));
 }
 
 TEST(draw_ready_buffer_views) {

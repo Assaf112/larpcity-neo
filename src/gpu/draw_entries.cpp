@@ -48,6 +48,9 @@ struct EntriesReal {
   descriptor::stage::Got take(const descriptor::Record& r) const { return descriptor::stage::take(r, state->live); }
   bool is_texture_view(const View& v) const { return descriptor::host::is_texture_view(v); }
   std::optional<Steady> readable(ViewKind kind, const View& v) const { return draw::readable(list, kind, v, nullptr); }
+  std::optional<Steady> readable_direct(ViewKind kind, const View& v, u64 handle) const {
+    return draw::readable_direct(list, kind, v, handle);
+  }
   std::optional<Steady> readable_taken(ViewKind kind, const descriptor::stage::Taken& t) const {
     return draw::readable(list, kind, t.view(), &t);
   }

@@ -12,6 +12,7 @@
 #include "larp/gpu/heapfeed.h"
 #include "larp/gpu/host_list.h"
 #include "larp/gpu/pipeline.h"
+#include "larp/gpu/pipeline_parts.h"
 #include "larp/gpu/shadow_copy.h"
 #include "larp/gpu/skinstat.h"
 #include "larp/shader/emit/shader.h"
@@ -119,6 +120,10 @@ struct Real {
 
 }  // namespace
 
+bool detail::parse_srv_read_dedup(std::optional<std::string_view> value) noexcept {
+  return value == std::optional<std::string_view>("1");
+}
+
 bool& stores() noexcept {
   thread_local bool now = true;
   return now;
@@ -157,7 +162,54 @@ std::optional<Steady> readable(const HostList* list, ViewKind kind, const View& 
       answered.emplace(BindShadow(&r.copy), r.at, r.len);
     }
   }
-  return readable_by(a, list, kind, view, kept, std::move(answered));
+  static const bool dedup = [] {
+    const auto raw = pipeline::detail::env("LARP_BIND_SRV_READ_DEDUP");
+    return detail::parse_srv_read_dedup(raw ? std::optional<std::string_view>(*raw) : std::nullopt);
+  }();
+  if (!dedup || kind != ViewKind::Srv || staged == nullptr || list == nullptr)
+    return readable_by(a, list, kind, view, kept, std::move(answered));
+  std::optional<detail::SrvUse> use;
+  if (const auto answer = staged->answer(); answer && answer->resolved && answer->resolved->copy) {
+    BindShadow copy(&answer->resolved->copy);
+    if (copy && copy->only_held() && !copy->window && !copy->is_uploaded())
+      use = detail::SrvUse{detail::SrvUse::Kind::Owned, copy->id, answer->resolved->at, answer->resolved->len, 0, 0,
+                           copy->writes_stay()};
+  } else if (const auto* shader = std::get_if<descriptor::Shader>(&view); shader != nullptr && kept != nullptr &&
+             !kept->placed && kept->side.copy && !kept->side.cast && !kept->side.alias && !kept->side.twin &&
+             (kept->side.copy->flags() & kDepthStencilFlag) == 0) {
+    const u64 id = static_cast<u64>(reinterpret_cast<uptr>(kept->side.copy.get()));
+    use = detail::SrvUse{detail::SrvUse::Kind::Texture, id, 0, 0, shader->resource, kShaderRead, false};
+  }
+  if (!use) return readable_by(a, list, kind, view, kept, std::move(answered));
+  // Ported from larp-upstream (ExzoTikStyle, 1a991a0b349b1dc1a3f2ada26dc3b4a52e361c35; GPL-3.0-or-later): cache completed safe SRV reads only.
+  static thread_local detail::SrvReadCache cache;
+  const auto epoch = list->uses_key();
+  const u64 sequence = descriptor::stage::seq();
+  if (const auto hit = cache.find(*use, epoch, sequence)) return hit;
+  const auto result = readable_by(a, list, kind, view, kept, std::move(answered));
+  if (result && ((use->kind == detail::SrvUse::Kind::Owned && result->kind == Steady::Kind::Held &&
+                  result->writes == use->writes) ||
+                 (use->kind == detail::SrvUse::Kind::Texture && result->kind == Steady::Kind::Texture)))
+    cache.put(*use, epoch, sequence, *result);
+  return result;
+}
+
+std::optional<Steady> readable_direct(const HostList* list, ViewKind kind, const View& view, u64 record) {
+  static const bool dedup = [] {
+    const auto raw = pipeline::detail::env("LARP_BIND_SRV_READ_DEDUP");
+    return detail::parse_srv_read_dedup(raw ? std::optional<std::string_view>(*raw) : std::nullopt);
+  }();
+  if (!dedup || kind != ViewKind::Srv || list == nullptr || !descriptor::is_buffer(view))
+    return readable(list, kind, view, nullptr);
+  // Ported from larp-upstream (ExzoTikStyle, 1a991a0b349b1dc1a3f2ada26dc3b4a52e361c35; GPL-3.0-or-later): direct records are reusable only while their exact view and list/stage generations match.
+  static thread_local detail::DirectReadCache cache;
+  const auto uses = list->uses_key();
+  const u64 sequence = descriptor::stage::seq();
+  if (const auto hit = cache.find(record, view, uses, sequence)) return hit;
+  const auto result = readable(list, kind, view, nullptr);
+  if (result && result->kind == Steady::Kind::Held)
+    cache.put(record, view, uses, sequence, *result);
+  return result;
 }
 
 bool State::prepare(const HostList* list, bool indexed) { return prepare_for(list, indexed, false); }

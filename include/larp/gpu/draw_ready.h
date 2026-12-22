@@ -11,12 +11,14 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <optional>
 #include <span>
 #include <tuple>
 #include <utility>
 #include <vector>
+#include <string_view>
 
 #include "larp/gpu/descriptor.h"
 #include "larp/gpu/descriptor_stage.h"
@@ -59,6 +61,52 @@ class BindShadow {
   const std::shared_ptr<const void>* borrowed_ = nullptr;
   ShadowRef owned_;
 };
+
+struct SrvUse {
+  enum class Kind : u8 { Owned, Texture } kind = Kind::Owned;
+  u64 id = 0;
+  u64 address = 0;
+  u64 len = 0;
+  usize resource = 0;
+  u32 state = 0;
+  bool writes = false;
+  friend bool operator==(const SrvUse&, const SrvUse&) = default;
+  [[nodiscard]] usize slot() const noexcept {
+    const u64 index = kind == Kind::Owned ? id ^ (address >> 4) : id;
+    return static_cast<usize>(index % 128);
+  }
+};
+
+struct SrvReadCache {
+  struct Entry { SrvUse use; std::pair<u64, u64> uses; u64 sequence = 0; Steady steady; };
+  std::array<std::optional<Entry>, 128> slots{};
+  [[nodiscard]] std::optional<Steady> find(const SrvUse& use, std::pair<u64, u64> uses, u64 sequence) const noexcept {
+    const auto& entry = slots[use.slot()];
+    if (!entry || entry->use != use || entry->uses != uses || entry->sequence != sequence) return std::nullopt;
+    return entry->steady;
+  }
+  void put(const SrvUse& use, std::pair<u64, u64> uses, u64 sequence, Steady steady) noexcept {
+    slots[use.slot()] = Entry{use, uses, sequence, steady};
+  }
+};
+
+struct DirectReadCache {
+  struct Entry { u64 record; View view; std::pair<u64, u64> uses; u64 sequence; Steady steady; };
+  std::array<std::optional<Entry>, 32> slots{};
+  [[nodiscard]] usize slot(u64 record) const noexcept { return static_cast<usize>((record >> 4) % slots.size()); }
+  [[nodiscard]] std::optional<Steady> find(u64 record, const View& view, std::pair<u64, u64> uses,
+                                            u64 sequence) const noexcept {
+    const auto& entry = slots[slot(record)];
+    if (!entry || entry->record != record || entry->view != view || entry->uses != uses ||
+        entry->sequence != sequence) return std::nullopt;
+    return entry->steady;
+  }
+  void put(u64 record, const View& view, std::pair<u64, u64> uses, u64 sequence, Steady steady) {
+    slots[slot(record)] = Entry{record, view, uses, sequence, steady};
+  }
+};
+
+[[nodiscard]] bool parse_srv_read_dedup(std::optional<std::string_view> value) noexcept;
 
 }  // namespace detail
 
@@ -256,5 +304,7 @@ template <class A, class Kept, class Copy>
                                                const std::array<u64, 4>& record);
 [[nodiscard]] std::optional<Steady> readable(const HostList* list, ViewKind kind, const View& view,
                                              const descriptor::stage::Taken* staged);
+[[nodiscard]] std::optional<Steady> readable_direct(const HostList* list, ViewKind kind, const View& view,
+                                                    u64 record);
 
 }  // namespace larp::gpu::draw

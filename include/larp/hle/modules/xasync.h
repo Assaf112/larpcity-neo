@@ -95,6 +95,7 @@ void XTaskQueueSetCurrentProcessTaskQueue(Queue* handle);
 
 Hresult XAsyncBegin(AsyncBlock* block, void* context, const void* identity, const char* identity_name,
                     Provider* provider);
+void set_begin_published_hook_for_tests(std::function<void(AsyncBlock*)> hook);
 // Queues the provider's `DoWork` on the block's work port.
 Hresult XAsyncSchedule(AsyncBlock* block, u32 delay_ms);
 // Records the result (the first one wins), wakes waiters and queues the

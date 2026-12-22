@@ -557,6 +557,7 @@ Calls& calls() {
   return instance;
 }
 
+std::mutex begin_published_hook_lock;
 std::function<void(AsyncBlock*)> begin_published_hook;
 
 std::shared_ptr<Call> find_call(AsyncBlock* block) {
@@ -854,7 +855,12 @@ Hresult XAsyncBegin(AsyncBlock* block, void* context, const void* identity, cons
     size_word(block).store(0, std::memory_order_release);
     all.map.emplace(block, call);
   }
-  if (begin_published_hook) begin_published_hook(block);
+  std::function<void(AsyncBlock*)> hook;
+  {
+    const std::lock_guard guard(begin_published_hook_lock);
+    hook = begin_published_hook;
+  }
+  if (hook) hook(block);
   // A failed begin fails the call, so the completion routine still runs.
   const Hresult hr = call->invoke(kOpBegin, block, 0, nullptr);
   end_provider_call(*call);
@@ -863,6 +869,7 @@ Hresult XAsyncBegin(AsyncBlock* block, void* context, const void* identity, cons
 }
 
 void set_begin_published_hook_for_tests(std::function<void(AsyncBlock*)> hook) {
+  const std::lock_guard guard(begin_published_hook_lock);
   begin_published_hook = std::move(hook);
 }
 

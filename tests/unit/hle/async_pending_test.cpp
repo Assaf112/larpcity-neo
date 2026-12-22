@@ -9,8 +9,16 @@
 using namespace larp;
 using namespace larp::hle;
 namespace {
+struct QueueCleanup {
+  xasync::Queue*& queue;
+  ~QueueCleanup() {
+    if (queue != nullptr) xasync::XTaskQueueCloseHandle(queue);
+  }
+};
+
 void canceled_worker(bool succeeds) {
   xasync::Queue* queue = nullptr;
+  QueueCleanup cleanup{queue};
   REQUIRE(xasync::XTaskQueueCreate(3, 3, &queue) == xgameruntime::kOk);
   xasync::AsyncBlock block{};
   block.queue = queue;
@@ -39,7 +47,6 @@ void canceled_worker(bool succeeds) {
   REQUIRE(done.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
   CHECK(xasync::XAsyncGetStatus(&block, false) == xasync::kPending);
   xasync::XAsyncCancel(&block);
-  xasync::XTaskQueueCloseHandle(queue);
 }
 
 }  // namespace
@@ -65,6 +72,7 @@ xgameruntime::Hresult new_work(xasync::AsyncBlock* block) {
 
 TEST(xasync_canceled_run_task_is_ignored_after_block_reuse) {
   xasync::Queue* queue = nullptr;
+  QueueCleanup cleanup{queue};
   REQUIRE(xasync::XTaskQueueCreate(0, 0, &queue) == xgameruntime::kOk);
   RunState running;
   xasync::AsyncBlock block{};
@@ -77,16 +85,18 @@ TEST(xasync_canceled_run_task_is_ignored_after_block_reuse) {
   CHECK(xasync::XAsyncGetStatus(&block, false) == xasync::kPending);
 
   // The cancelled call's queue entry runs first and is ignored.
-  CHECK(xasync::XTaskQueueDispatch(queue, 0, 0));
+  const bool canceled_dispatched = xasync::XTaskQueueDispatch(queue, 0, 0);
+  CHECK(canceled_dispatched);
   CHECK(running.old_runs == 0);
   CHECK(running.new_runs == 0);
   CHECK(xasync::XAsyncGetStatus(&block, false) == xasync::kPending);
 
-  CHECK(xasync::XTaskQueueDispatch(queue, 0, 0));
+  const bool replacement_dispatched = xasync::XTaskQueueDispatch(queue, 0, 0);
+  CHECK(replacement_dispatched);
   CHECK(running.new_runs == 1);
   CHECK(xasync::XAsyncGetStatus(&block, false) == xgameruntime::kOk);
-  CHECK(!xasync::XTaskQueueDispatch(queue, 0, 0));
-  xasync::XTaskQueueCloseHandle(queue);
+  const bool queue_empty = !xasync::XTaskQueueDispatch(queue, 0, 0);
+  CHECK(queue_empty);
 }
 
 struct CancelState {
@@ -127,14 +137,16 @@ xgameruntime::Hresult cancel_provider(u32 op, const xasync::ProviderData* data) 
 
 TEST(xasync_cleanup_waits_for_a_cancel_callback_in_flight) {
   xasync::Queue* queue = nullptr;
+  QueueCleanup cleanup{queue};
   REQUIRE(xasync::XTaskQueueCreate(0, 0, &queue) == xgameruntime::kOk);
   CancelState state;
   xasync::AsyncBlock block{};
   block.queue = queue;
   const char identity = 0;
-  auto* context = new CancelContext{&state};
-  const auto begin_result = xasync::XAsyncBegin(&block, context, &identity, nullptr, &cancel_provider);
+  auto context = std::make_unique<CancelContext>(CancelContext{&state});
+  const auto begin_result = xasync::XAsyncBegin(&block, context.get(), &identity, nullptr, &cancel_provider);
   REQUIRE(begin_result == xgameruntime::kOk);
+  context.release();
   std::thread canceler([&] { xasync::XAsyncCancel(&block); });
   bool entered = false;
   {
@@ -152,7 +164,6 @@ TEST(xasync_cleanup_waits_for_a_cancel_callback_in_flight) {
   CHECK(!state.cleaned_during_cancel);
   CHECK(state.cleaned);
   CHECK(xasync::XAsyncGetStatus(&block, false) == xgameruntime::kOk);
-  xasync::XTaskQueueCloseHandle(queue);
 }
 
 struct HeldBeginState {
@@ -182,6 +193,7 @@ xgameruntime::Hresult held_begin_provider(u32 op, const xasync::ProviderData* da
 
 TEST(xasync_cancel_after_publication_waits_for_begin_to_return) {
   xasync::Queue* queue = nullptr;
+  QueueCleanup cleanup{queue};
   REQUIRE(xasync::XTaskQueueCreate(0, 0, &queue) == xgameruntime::kOk);
   HeldBeginState state;
   xasync::AsyncBlock block{};
@@ -221,7 +233,6 @@ TEST(xasync_cancel_after_publication_waits_for_begin_to_return) {
   CHECK(!state.cleaned_at_begin);
   CHECK(state.cleaned);
   CHECK(xasync::XAsyncGetStatus(&block, false) == xasync::kAbort);
-  xasync::XTaskQueueCloseHandle(queue);
 }
 
 TEST(xasync_canceled_failing_worker_cannot_complete_reused_block) { canceled_worker(false); }
@@ -229,6 +240,7 @@ TEST(xasync_canceled_successful_worker_keeps_state_alive) { canceled_worker(true
 
 TEST(xasync_pending_worker_returns_result) {
   xasync::Queue* queue = nullptr;
+  QueueCleanup cleanup{queue};
   REQUIRE(xasync::XTaskQueueCreate(3, 3, &queue) == xgameruntime::kOk);
   xasync::AsyncBlock block{};
   block.queue = queue;
@@ -242,10 +254,10 @@ TEST(xasync_pending_worker_returns_result) {
   CHECK(xasync::XAsyncGetResult(&block, &identity, result.size(), result.data(), &used) == xgameruntime::kOk);
   CHECK(result == std::vector<u8>({4, 5, 6}));
   CHECK(used == 3);
-  xasync::XTaskQueueCloseHandle(queue);
 }
 TEST(xasync_cancel_does_not_cancel_call_started_by_completion) {
   xasync::Queue* queue = nullptr;
+  QueueCleanup cleanup{queue};
   REQUIRE(xasync::XTaskQueueCreate(3, 3, &queue) == xgameruntime::kOk);
   xasync::AsyncBlock block{};
   block.queue = queue;
@@ -262,5 +274,4 @@ TEST(xasync_cancel_does_not_cancel_call_started_by_completion) {
   xasync::XAsyncCancel(&block);
   CHECK(xasync::XAsyncGetStatus(&block, false) == xasync::kPending);
   xasync::XAsyncCancel(&block);
-  xasync::XTaskQueueCloseHandle(queue);
 }
